@@ -173,9 +173,73 @@ needed because the system does not ship the `wlr-protocols` package here.
    Verification: `ninja -C build` with zero warnings; `meson test -C build
    --print-errorlogs` passes (foundation, bar, sidebar).
 
-4. **Booru service.** `services/Booru.qml` + `BooruResponseData.qml`: yande.re,
-   Konachan, Zerochan, Danbooru, Gelbooru; tag suggestions, pagination, NSFW state,
-   `/key` API suffix persisted, HTTP via `curl` (no QML `XMLHttpRequest`).
+4. **Booru service. DONE.** Port of `services/Booru.qml` + `BooruResponseData.qml`, plus the
+   input handling of `Anime.qml` (`handleInput` and its commands), which only drives this
+   service. The `dot-changes/` arch and gentoo copies and the live `ii/` file are identical.
+
+   - Providers: all 7 in the QML's `providerList` order. This plan originally listed 5;
+     waifu.im and Alcy (`t.alcy.cc`, fixed tag list, line-based responses, `Qt.md5` ids via
+     GLib) are in the source too.
+     - `constructRequestUrl` per provider: the NSFW rating tag, Zerochan's unencoded colour,
+       waifu.im's repeated `included_tags` with a limit of 30, Alcy's path tags,
+       Gelbooru's `pid` and API suffix.
+     - Tag-search templates, and every `mapFunc`/`tagMapFunc` with JavaScript semantics:
+       `??` fallbacks, `/` number coercion, and the cases where the JS throws (non-string
+       `source`, missing `post`/`items`, `.map` on an object), all of which become the fail
+       message.
+     - `getWorkingImageSource` for pixiv links.
+   - Service:
+     - `setProvider` (with the Zerochan note and the invalid-provider list),
+       `setGelbooruApiKey` (persisted to `booru.gelbooruApiSuffix`), `clearResponses` and
+       `addSystemMessage`.
+     - `makeRequest`: responses are appended in completion order, `runningRequests`
+       counts curl children, and only HTTP 200 succeeds.
+     - `triggerTagSearch`: aborts the previous search; fixed tags are answered at once.
+     - QML quirks kept: the mapping uses the provider current at completion, and Gelbooru's
+       `is_nsfw` compares the unmapped rating.
+   - Input (`handleInput`): `/mode /clear /next /safe /lewd /key`, `+`, and "Unknown
+     command". The first all-digit word is the page, which `/next` re-applies (so `tag 7`
+     followed by `+` asks for page 8; a stray numeric tag swaps in, as in the QML).
+     `/mode` without an argument does nothing, matching the QML's thrown TypeError.
+     NSFW state is `booru.allowNsfw`.
+   - HTTP (`src/services/http`): one short-lived `curl` child per request, read from the
+     main poll loop. Behaves like XHR:
+     - follows redirects that stay on https
+     - accepts compressed bodies
+     - sends Qt's implicit `User-Agent: Mozilla/5.0`, except for Danbooru, which gets
+       `networking.userAgent`, and Zerochan posts, where any non-empty username is
+       truthy, including the default `[unset]`
+     - QUrl-tolerant encoding (spaces, quotes, stray `%`)
+     - safety limits not in the QML: `--max-time 120` and a 16 MB body cap.
+   - IPC, until the Anime UI (Module 5): `booru input TEXT`, `booru tags QUERY`, `booru
+     suggestions`, `booru state`.
+   - Verified live (safe-mode requests):
+     - yande.re, Konachan, Gelbooru and Alcy return 20 mapped posts each. Tag suggestions
+       work for yande.re, Konachan and Alcy.
+     - Six concurrent yande.re pages all succeeded; responses arrive in completion order.
+     - Danbooru (Cloudflare 403 challenge), Zerochan (HTTP 500 with a JSON body) and
+       waifu.im (connection fails) fail the same way through Qt's `XMLHttpRequest`
+       (checked with a scratch `qs` probe), so the QML rice has the same failures today.
+   - Memory (daemon RSS):
+
+     | State | RSS |
+     |---|---|
+     | Before first use (service not created) | 31.7 MB (5.1 MB anonymous) |
+     | During a request | 33.9 MB, plus the curl child at 11.7 MB while it runs |
+     | After responses, and after `/clear` | 34.2 MB (6.1 MB anonymous) |
+
+     The service is created on first use. Nothing runs between requests: no child process,
+     thread or timer, and no zombies after a 10-request burst. Responses are plain structs
+     (about 20 short strings per post), held until `/clear`, as in the QML.
+     - Tradeoff: about 12 MB transient per in-flight request (a curl process) instead of
+       linking libcurl, OpenSSL and nghttp2 into the daemon permanently.
+   - Deferred to Module 5: the Anime tab UI, previews and downloads (`Directories.booru*`),
+     the 210 ms tag-suggestion debounce and the fuzzy command/provider suggestions,
+     Ctrl+Shift+O, and pull-to-load.
+
+   Verification: `ninja -C build` with zero warnings; `meson test -C build
+   --print-errorlogs` passes (foundation, bar, sidebar, booru).
+
 5. **Anime tab.** `Anime.qml`, `BooruImage.qml`, `BooruResponse.qml`,
    `MaterialLoadingIndicator.qml`: `/mode /clear /next /safe /lewd /key` commands,
    `sample_url` previews, curl `Referer` hotlink fix, mpv video playback.

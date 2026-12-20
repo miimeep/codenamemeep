@@ -39,6 +39,7 @@
 #include "foundation/paths.h"
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
+#include "services/booru.h"
 #include "sidebar/left.h"
 #include "sidebar/left_render.h"
 #include "ui/keyboard.h"
@@ -238,6 +239,12 @@ struct App {
     int netlinkFd = -1;
     bool networkDirty = true;
     Clock::time_point networkDue{};
+
+    // Booru.qml singleton: created on first use, then holds the session's
+    // responses like the QML (cleared with /clear).
+    std::unique_ptr<BooruService> booru;
+    std::string booruSuggestionQuery;
+    std::vector<BooruTag> booruSuggestions;
 
     AudioInfo audio;
     StreamProcess pactlSubscribe;
@@ -1335,6 +1342,48 @@ std::string barSummary(const App& app) {
     return out;
 }
 
+BooruService& booruService(App& app) {
+    if (!app.booru) {
+        app.booru = std::make_unique<BooruService>(app.config, app.persistent, app.translation);
+        app.booru->onChanged = [&app] { markRedraw(app); };
+        app.booru->onTagSuggestion = [&app](const std::string& query, const std::vector<BooruTag>& suggestions) {
+            app.booruSuggestionQuery = query;
+            app.booruSuggestions = suggestions;
+            markRedraw(app);
+        };
+    }
+    return *app.booru;
+}
+
+std::string oneLine(std::string text) {
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    return text;
+}
+
+std::string booruSummary(App& app) {
+    BooruService& booru = booruService(app);
+    std::string out = "provider=" + booru.currentProvider() + "\n"
+                    + "allowNsfw=" + boolText(app.persistent.getBool("booru.allowNsfw", false)) + "\n"
+                    + "gelbooruApiSuffix=" + std::string(booru.gelbooruApiSuffix().empty() ? "(unset)" : "(set)") + "\n"
+                    + "runningRequests=" + std::to_string(booru.runningRequests()) + "\n"
+                    + "tagSearchRunning=" + boolText(booru.tagSearchRunning()) + "\n"
+                    + "responses=" + std::to_string(booru.responses().size()) + "\n";
+    for (const BooruResponse& r : booru.responses()) {
+        std::string tags;
+        for (const auto& tag : r.tags) tags += (tags.empty() ? "" : " ") + tag;
+        out += "- " + r.provider + " page=" + std::to_string(r.page) + " tags=[" + tags + "] images="
+             + std::to_string(r.images.size()) + (r.message.empty() ? "" : " message=\"" + oneLine(r.message) + "\"")
+             + "\n";
+        if (!r.images.empty()) {
+            const BooruImage& i = r.images.front();
+            out += "  first: id=" + i.id + " " + std::to_string(static_cast<int>(i.width)) + "x"
+                 + std::to_string(static_cast<int>(i.height)) + " rating=" + i.rating
+                 + " nsfw=" + boolText(i.isNsfw) + " ext=" + i.fileExt + " preview=" + i.previewUrl + "\n";
+        }
+    }
+    return out;
+}
+
 std::string sidebarLeftSummary(const App& app) {
     const SidebarLeftState& state = app.sidebarLeftState;
     std::string out = "open=" + boolText(app.sidebarLeftOpen) + "\n"
@@ -1411,6 +1460,23 @@ std::string handleCommand(App& app, const std::string& command) {
     if (command == "sidebarLeft detach") {
         toggleSidebarDetach(app);
         return "ok\n";
+    }
+
+    // Booru.qml / Anime.qml handleInput, until the Anime tab UI (Module 5).
+    if (command == "booru state") return booruSummary(app);
+    if (command == "booru input" || command.compare(0, 12, "booru input ") == 0) {
+        booruService(app).handleInput(command.size() > 12 ? command.substr(12) : std::string{});
+        return "ok\n";
+    }
+    if (command.compare(0, 11, "booru tags ") == 0) {
+        app.booruSuggestions.clear();
+        booruService(app).triggerTagSearch(command.substr(11));
+        return "ok\n";
+    }
+    if (command == "booru suggestions") {
+        std::string out = "query=" + app.booruSuggestionQuery + "\n";
+        for (const BooruTag& tag : app.booruSuggestions) out += tag.name + " " + tag.count + "\n";
+        return out;
     }
 
     if (command.compare(0, 11, "config get ") == 0) return commandGet(app.config, afterPrefix(command, "config get "));
@@ -1501,7 +1567,8 @@ void printUsage() {
         "  state get KEY  | state set KEY VALUE  | state save  | state reload\n"
         "  theme ROLE | theme colors | theme reload | tr TEXT | foundation\n"
         "  bar state | bar toggle | bar open | bar close | bar superdown | bar superup\n"
-        "  sidebarLeft state | sidebarLeft toggle | sidebarLeft open | sidebarLeft close | sidebarLeft detach\n");
+        "  sidebarLeft state | sidebarLeft toggle | sidebarLeft open | sidebarLeft close | sidebarLeft detach\n"
+        "  booru state | booru input TEXT | booru tags QUERY | booru suggestions\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -1704,6 +1771,8 @@ int main(int argc, char** argv) {
             {app.netlinkFd, POLLIN, 0},
             {app.pactlSubscribe.fd(), POLLIN, 0},
         };
+        constexpr size_t kBooruFds = 6;
+        if (app.booru) app.booru->appendPollFds(fds);
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
             wl_display_cancel_read(app.display);
             break;
@@ -1717,6 +1786,8 @@ int main(int argc, char** argv) {
         if (wl_display_dispatch_pending(app.display) < 0) break;
         if (fds[0].revents & (POLLERR | POLLHUP)) break;
 
+        // Before IPC, which can start requests and change the fd list.
+        if (app.booru) app.booru->dispatch(fds, kBooruFds);
         if (fds[1].revents & POLLIN) ipcReady(app, ipcFd);
         if (fds[2].revents & POLLIN) app.running = false;
         if (fds[3].revents & (POLLIN | POLLHUP | POLLERR)) consumeHyprlandEvents(app);
@@ -1734,6 +1805,7 @@ int main(int argc, char** argv) {
     if (app.config.dirty()) app.config.save();
     if (app.persistent.dirty()) app.persistent.save();
     if (app.netlinkFd >= 0) close(app.netlinkFd);
+    app.booru.reset();  // stops any curl children
     app.pactlSubscribe.stop();
 
     if (app.cursorRestorePending) {

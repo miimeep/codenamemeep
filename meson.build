@@ -75,10 +75,23 @@ ui_dep = declare_dependency(
   dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
 )
 
+glib = dependency('glib-2.0')
+
+services_lib = static_library('services',
+  files('src/services/booru.cpp', 'src/services/http.cpp', 'src/bar/process.cpp'),
+  dependencies: [foundation_dep, glib],
+  include_directories: include_directories('src'),
+)
+
+services_dep = declare_dependency(
+  link_with: services_lib,
+  include_directories: include_directories('src'),
+  dependencies: [foundation_dep, glib],
+)
+
 bar_sources = files(
   'src/bar/hyprland.cpp',
   'src/bar/layout.cpp',
-  'src/bar/process.cpp',
   'src/bar/render.cpp',
   'src/bar/svgicon.cpp',
   'src/bar/system.cpp',
@@ -86,14 +99,14 @@ bar_sources = files(
 
 bar_lib = static_library('bar',
   bar_sources,
-  dependencies: [ui_dep],
+  dependencies: [ui_dep, services_dep],
   include_directories: include_directories('src'),
 )
 
 bar_dep = declare_dependency(
   link_with: bar_lib,
   include_directories: include_directories('src'),
-  dependencies: [ui_dep],
+  dependencies: [ui_dep, services_dep],
 )
 
 sidebar_lib = static_library('sidebar',
@@ -113,7 +126,7 @@ executable('codenamemeep',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -146,3 +159,9 @@ install_data('data/translations/en_US.json',
 install_subdir('assets/icons',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )
+
+booru_test = executable('booru-test',
+  'tests/booru_test.cpp',
+  dependencies: [services_dep],
+)
+test('booru', booru_test)
