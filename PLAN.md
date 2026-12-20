@@ -330,8 +330,103 @@ needed because the system does not ship the `wlr-protocols` package here.
    --print-errorlogs` passes (foundation, bar, sidebar, booru, anime). Compared against
    live QML screenshots: the empty tab, command suggestions, the controls row (within
    1–2 px), and the Gelbooru failure card.
-6. **Converter container + AudioConverter.** `Converter.qml`, `AudioConverter.qml`:
-   ffmpeg/lame encoder detection, drag-and-drop, progress, cancelable process groups.
+6. **Converter container + AudioConverter. DONE.** Port of `Converter.qml`,
+   `AudioConverter.qml` and `SelectionGroupButton`/`GroupButton` (the `dot-changes/` arch and
+   gentoo copies and the live `ii/` files are identical). Sidebar tab 1 on the Module 3 host.
+   - Reference: an isolated offscreen Quickshell instance with scratch XDG dirs, a stubbed
+     `qs.services` and only the Converter component, which dumped the QML item tree. The
+     live `qs` was not touched.
+   - Layout (`src/sidebar/converter`), equal to the QML item tree at page heights 957, 958,
+     959 and 1000:
+     - Three fillHeight slots with zero implicit height, split evenly with fractional edges
+       rounded. The Image and Video slots stay empty until Modules 7 and 8.
+     - 1 px `colOutlineVariant` lines between the slots.
+     - The AudioConverter column gives its spare height to each cell in proportion to the
+       cell's preferred height, rounds the cell edges, and centres each item half-up.
+     - `anchors.centerIn` rule: an odd integral size centres on `(size+1)/2`, and the
+       offset is `qRound`ed.
+     - Format buttons in a 2 px Flow: 33 px tall, padding 12/8, content height 17
+       (`TextMetrics("Abc")`), cell widths rounded up. Radius is 16.5 when toggled or at a
+       row end, 6 otherwise.
+   - Shared text metrics, also used by Module 5:
+     - `TextMeasurer::naturalWidth` and `lineHeight` use unhinted design metrics, as Qt
+       does: 12 px lines are 15 (Pango's hinted 16 was off by one), and widths agree within
+       0.05 px.
+     - MaterialSymbol widths are one 26.6 unit under the em, as Qt reports them.
+     - The loading indicator moved to `src/ui/loading` and is shared with the Anime tab.
+   - Service (`src/services/audioconvert`): the QML root's state, which outlives the
+     closed sidebar like the QML content does.
+     - Created the first time the tab is shown. The lame check is a PATH lookup, and
+       `ffmpeg -hide_banner -encoders` runs once as a child process.
+     - Status: idle, hover, converting, done or error, with the QML messages. Done and
+       error go back to idle after 3.5 s.
+     - The queue converts files one at a time. Output is `<name>_converted.<ext>` next to
+       the input. MP3 uses `bash -c 'ffmpeg … -f wav - | lame - "$1"'`; the other formats
+       call ffmpeg directly.
+     - Accepted extensions and URL decoding as in the QML.
+   - `ChildProcess` (`src/bar/process`):
+     - The child leads its own process group, with stdin and stderr on `/dev/null` and
+       stdout optionally captured.
+     - Its exit is watched through a pidfd in the poll loop: no SIGCHLD handler and no
+       polling.
+     - Terminating it, or destroying it, ends the whole group, including the ffmpeg and
+       lame grandchildren.
+   - FileDialog: `kdialog --getopenfilename --multiple --separate-output`, the same KDE
+     dialog Qt shows with `QT_QPA_PLATFORMTHEME=kde`; `zenity` if kdialog is missing.
+     - The name filter is in KDE's `patterns|label` form.
+     - `fileDialogActive` follows the child, so the focus grab is released and an outside
+       click does not close the sidebar.
+     - A cancelled dialog changes nothing.
+   - Drag and drop through `wl_data_device` (DropArea with `keys: ["text/uri-list"]`):
+     - The offer is accepted with the copy action only over the drop zone.
+     - On drop, the URI list is read through a pipe in the poll loop (256 KB cap), then
+       the offer is finished.
+     - A drag that arrives before the page's first frame creates the page.
+   - IPC: `converter state`, `converter format FMT`, `converter drop URL…`, `converter
+     dialog`.
+   - Deviations from the QML:
+     - **Drag over a running queue:** the QML lets a drag hover overwrite `dropStatus`, so
+       the indicator falls to idle mid-queue and a drop could start a second converter
+       that overwrites the first queue. Here the indicator comes back after the hover, and
+       a drop while busy says "Already converting, please wait...".
+     - **Encoder probes:** the QML runs `which lame` and the ffmpeg probe in parallel, so
+       MP3 can disappear if ffmpeg finishes first. Here the lame check is done first.
+     - **Quitting:** quitting ends the conversion's whole process group; Quickshell leaves
+       ffmpeg orphaned.
+     - **Animations:** none for the colour, radius and opacity Behaviors. The
+       pointing-hand cursor is still deferred (as in Module 3).
+   - Verified live (scratch config and state):
+     - Screenshots and pixel extents of the idle and converting states match the QML
+       within 1 px; text still sits 1 px low, the known Module 5 follow-up.
+     - Queue runs: a 2-file MP3 queue, OGG, OPUS and WAV, a broken file ("Failed:
+       broken.mp3") and an unsupported file. A conversion kept running with the sidebar
+       closed.
+     - Group termination checked on quit.
+     - kdialog opened from a drop-zone click. Typing into KDE's dialog with `wtype` was
+       unreliable, so the accept path was driven by a scratch stub `kdialog` on PATH.
+     - Drag and drop with a scratch Wayland drag source: hover state, `target
+       text/uri-list`, drop, `dnd_finished`, conversion. Non-audio URIs are filtered out.
+   - Memory (daemon RSS; the conversion runs as transient children):
+
+     | State | RSS | Anonymous |
+     |---|---|---|
+     | Closed (fresh daemon, converter unused) | 32.7 MB | 5.2 MB |
+     | Open on the Converter tab | 37.8 MB | 7.1 MB |
+     | During a FLAC→MP3 conversion | 37.9 MB, plus bash 5.7 / ffmpeg 39.0 / lame 7.6 MB while it runs | 7.1 MB |
+     | Sidebar closed after the conversion | 36.1 MB | 7.1 MB |
+     | After 6 more open/close cycles | 36.3 MB | 7.3 MB |
+
+     - The page is freed with the window. The service holds a few strings and no
+       processes when idle.
+     - No zombies and a constant fd count. Frames are drawn only while the indicator is
+       visible.
+     - The extra RSS after the first open is shared Pango and font maps (Material
+       Symbols) plus the heap high-water mark.
+     - Tradeoff: about 52 MB transient per running conversion (bash, ffmpeg, lame), the
+       same processes the QML runs.
+
+   Verification: `ninja -C build` with zero warnings; `meson test -C build
+   --print-errorlogs` passes (foundation, bar, sidebar, booru, anime, converter).
 7. **ImageConverter.** Modes convert/resize; full-size picker; stacked X/Y/lock/resize/cancel
    controls; live ratio-stretch preview; GIF frame splitting into a sibling folder with
    format fallback notice; real-ESRGAN upscale hook; mixed-drop queue ordering.

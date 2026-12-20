@@ -45,8 +45,10 @@
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
 #include "services/booru.h"
+#include "services/audioconvert.h"
 #include "services/previews.h"
 #include "sidebar/anime.h"
+#include "sidebar/converter.h"
 #include "sidebar/left.h"
 #include "sidebar/left_render.h"
 #include "ui/keyboard.h"
@@ -200,6 +202,16 @@ struct Seat {
     std::map<wl_data_offer*, std::vector<std::string>> offers;
     wl_data_offer* selection = nullptr;
     wl_data_offer* dragOffer = nullptr;
+    // Drag and drop (Converter DropAreas): the surface and serial of the
+    // current drag, and whether it carries text/uri-list.
+    wl_surface* dragSurface = nullptr;
+    uint32_t dragSerial = 0;
+    bool dragHasUriList = false;
+    bool dragAccepted = false;
+    // A dropped offer whose text/uri-list is being read (finish() after).
+    wl_data_offer* dropOffer = nullptr;
+    int dropFd = -1;
+    std::string dropBuffer;
 };
 
 struct App {
@@ -279,6 +291,12 @@ struct App {
     bool previewsWiped = false;
     int pasteFd = -1;
     std::string pasteBuffer;
+
+    // Converter tab (Module 6). The AudioConverter state lives on once
+    // created (the QML content outlives the closed sidebar); the drawn page
+    // exists only while the window does and the tab has been shown.
+    std::unique_ptr<AudioConverterService> audioConverter;
+    std::unique_ptr<ConverterTab> converter;
 
     AudioInfo audio;
     StreamProcess pactlSubscribe;
@@ -614,6 +632,27 @@ void createAnimeTab(App& app) {
     app.anime = std::make_unique<AnimeTab>(std::move(env), std::move(host));
 }
 
+// Converter.qml: AudioConverter's Component.onCompleted runs the encoder
+// probes once; created the first time the tab is shown.
+AudioConverterService& audioConverterService(App& app) {
+    if (!app.audioConverter) {
+        app.audioConverter = std::make_unique<AudioConverterService>();
+        app.audioConverter->onChanged = [&app] { markSidebarRedraw(app); };
+        app.audioConverter->detectFormats();
+    }
+    return *app.audioConverter;
+}
+
+ConverterTab& ensureConverterTab(App& app) {
+    if (!app.converter) {
+        ConverterTab::Env env{app.theme, app.renderer->textMeasurer(), audioConverterService(app)};
+        ConverterTab::Host host;
+        host.redraw = [&app] { markSidebarRedraw(app); };
+        app.converter = std::make_unique<ConverterTab>(env, std::move(host));
+    }
+    return *app.converter;
+}
+
 void destroySidebarGrab(SidebarLeftWindow& win) {
     if (win.grab) hyprland_focus_grab_v1_destroy(win.grab);
     win.grab = nullptr;
@@ -664,6 +703,7 @@ void destroySidebarLeft(App& app) {
     if (!app.sidebarLeft) return;
     // Page first: it drops its decoded previews; the store then stops downloads.
     app.anime.reset();
+    app.converter.reset();  // conversions keep running in app.audioConverter
     app.previews.reset();
     closePaste(app);
     SidebarLeftWindow& win = *app.sidebarLeft;
@@ -735,6 +775,11 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
                            scale);
         app.anime->setFocused(win.keyboardFocus);
         app.anime->draw(cr);
+    }
+    if (app.sidebarLeftState.currentTab == 1) {
+        ConverterTab& converter = ensureConverterTab(app);
+        converter.setPage(layout.page, scale);
+        converter.draw(cr);
     }
     cairo_destroy(cr);
     cairo_surface_flush(buffer->surface);
@@ -885,6 +930,10 @@ void sidebarPointerMoved(App& app, SidebarLeftWindow& win) {
         if (win.pointerInside) app.anime->pointerMotion(win.pointerX, win.pointerY);
         else app.anime->pointerLeave();
     }
+    if (app.converter && app.sidebarLeftState.currentTab == 1) {
+        if (win.pointerInside) app.converter->pointerMotion(win.pointerX, win.pointerY);
+        else app.converter->pointerLeave();
+    }
 }
 
 void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
@@ -909,11 +958,17 @@ void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
     if (app.anime && app.sidebarLeftState.currentTab == 0 && hit.region == SidebarLeftRegion::Page) {
         app.anime->pointerButton(win.pointerX, win.pointerY, button, true);
     }
+    if (app.converter && app.sidebarLeftState.currentTab == 1 && hit.region == SidebarLeftRegion::Page) {
+        app.converter->pointerButton(win.pointerX, win.pointerY, button, true);
+    }
 }
 
 void handleSidebarRelease(App& app, SidebarLeftWindow& win, uint32_t button) {
     if (app.anime && app.sidebarLeftState.currentTab == 0) {
         app.anime->pointerButton(win.pointerX, win.pointerY, button, false);
+    }
+    if (app.converter && app.sidebarLeftState.currentTab == 1) {
+        app.converter->pointerButton(win.pointerX, win.pointerY, button, false);
     }
 }
 
@@ -1255,19 +1310,87 @@ void dataDeviceDataOffer(void* data, wl_data_device*, wl_data_offer* offer) {
     seat.offers[offer] = {};
     wl_data_offer_add_listener(offer, &kDataOfferListener, &seat);
 }
-void dataDeviceEnter(void* data, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer* offer) {
+// The Converter's DropArea { keys: ["text/uri-list"] } under the drag?
+ConverterTab* dropTarget(Seat& seat) {
+    App& app = *seat.app;
+    if (!app.sidebarLeft || seat.dragSurface != app.sidebarLeft->surface) return nullptr;
+    if (app.sidebarLeftState.currentTab != 1) return nullptr;
+    // A drag can arrive before the page's first frame.
+    ConverterTab& converter = ensureConverterTab(app);
+    converter.setPage(sidebarLayoutFor(app, *app.sidebarLeft).page, std::max(1, app.sidebarLeft->outputScale));
+    return &converter;
+}
+
+void dragUpdate(Seat& seat, double x, double y) {
+    if (!seat.dragOffer) return;
+    ConverterTab* target = dropTarget(seat);
+    const bool accepted = target && target->dragMotion(x, y, seat.dragHasUriList);
+    if (accepted != seat.dragAccepted) {
+        wl_data_offer_accept(seat.dragOffer, seat.dragSerial, accepted ? "text/uri-list" : nullptr);
+        if (wl_data_offer_get_version(seat.dragOffer) >= 3) {
+            const uint32_t copy = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+            wl_data_offer_set_actions(seat.dragOffer, accepted ? copy : 0, accepted ? copy : 0);
+        }
+        seat.dragAccepted = accepted;
+    }
+}
+
+void dragEnd(Seat& seat) {
+    if (ConverterTab* target = dropTarget(seat)) target->dragLeave();
+    seat.dragSurface = nullptr;
+    seat.dragAccepted = false;
+    seat.dragHasUriList = false;
+}
+
+void dataDeviceEnter(void* data, wl_data_device*, uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y,
+                     wl_data_offer* offer) {
     auto& seat = *static_cast<Seat*>(data);
     dropOffer(seat, seat.dragOffer);
-    seat.dragOffer = offer;  // drag and drop is not used; released on leave
+    seat.dragOffer = offer;
+    seat.dragSurface = surface;
+    seat.dragSerial = serial;
+    seat.dragAccepted = false;
+    seat.dragHasUriList = false;
+    if (offer) {
+        const auto& mimes = seat.offers[offer];
+        seat.dragHasUriList = std::find(mimes.begin(), mimes.end(), "text/uri-list") != mimes.end();
+        // Not accepted until the pointer is over a DropArea.
+        wl_data_offer_accept(offer, serial, nullptr);
+        dragUpdate(seat, wl_fixed_to_double(x), wl_fixed_to_double(y));
+    }
 }
 void dataDeviceLeave(void* data, wl_data_device*) {
     auto& seat = *static_cast<Seat*>(data);
+    dragEnd(seat);
     dropOffer(seat, seat.dragOffer);
 }
-void dataDeviceMotion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t) {}
+void dataDeviceMotion(void* data, wl_data_device*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+    dragUpdate(*static_cast<Seat*>(data), wl_fixed_to_double(x), wl_fixed_to_double(y));
+}
 void dataDeviceDrop(void* data, wl_data_device*) {
     auto& seat = *static_cast<Seat*>(data);
-    dropOffer(seat, seat.dragOffer);
+    if (!seat.dragOffer || !seat.dragAccepted || seat.dropOffer) {
+        dragEnd(seat);
+        dropOffer(seat, seat.dragOffer);
+        return;
+    }
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
+        dragEnd(seat);
+        dropOffer(seat, seat.dragOffer);
+        return;
+    }
+    // DropArea.onDropped: read the URLs; the DropArea gets no onExited.
+    if (ConverterTab* target = dropTarget(seat)) target->dropBegin();
+    wl_data_offer_receive(seat.dragOffer, "text/uri-list", fds[1]);
+    close(fds[1]);
+    wl_display_flush(seat.app->display);
+    seat.dropOffer = seat.dragOffer;  // kept for finish(); leave must not destroy it
+    seat.dragOffer = nullptr;
+    seat.dropFd = fds[0];
+    seat.dropBuffer.clear();
+    seat.dragSurface = nullptr;
+    seat.dragAccepted = false;
 }
 void dataDeviceSelection(void* data, wl_data_device*, wl_data_offer* offer) {
     auto& seat = *static_cast<Seat*>(data);
@@ -1304,6 +1427,42 @@ void requestPaste(App& app) {
     }
 }
 
+// The dropped text/uri-list: hand the URLs to the AudioConverter (also when
+// the sidebar closed meanwhile), then finish the offer.
+void finishDrop(Seat& seat, bool deliver) {
+    if (seat.dropFd >= 0) close(seat.dropFd);
+    seat.dropFd = -1;
+    if (deliver) {
+        App& app = *seat.app;
+        const std::vector<std::string> urls = parseUriList(seat.dropBuffer);
+        if (app.converter) app.converter->drop(urls);
+        else if (urls.empty()) audioConverterService(app).dropFailed();
+        else audioConverterService(app).enqueueUrls(urls);
+    }
+    seat.dropBuffer.clear();
+    seat.dropBuffer.shrink_to_fit();
+    if (seat.dropOffer) {
+        if (deliver && wl_data_offer_get_version(seat.dropOffer) >= 3) wl_data_offer_finish(seat.dropOffer);
+        dropOffer(seat, seat.dropOffer);
+    }
+}
+
+void readDrop(Seat& seat) {
+    constexpr size_t kMaxUriList = 256 * 1024;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(seat.dropFd, buf, sizeof buf);
+        if (n > 0) {
+            if (seat.dropBuffer.size() < kMaxUriList) seat.dropBuffer.append(buf, static_cast<size_t>(n));
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        break;  // EOF or error
+    }
+    finishDrop(seat, true);
+}
+
 void readPaste(App& app) {
     constexpr size_t kMaxPaste = 64 * 1024;
     char buf[4096];
@@ -1322,7 +1481,10 @@ void readPaste(App& app) {
     closePaste(app);
 }
 
+void finishDrop(Seat& seat, bool deliver);
+
 void releaseDataDevice(Seat& seat) {
+    finishDrop(seat, false);
     dropOffer(seat, seat.selection);
     dropOffer(seat, seat.dragOffer);
     for (auto& [offer, mimes] : seat.offers) wl_data_offer_destroy(offer);
@@ -1753,6 +1915,33 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // The Converter tab's AudioConverter (state outlives the sidebar).
+    if (command == "converter state") {
+        if (!app.audioConverter) return "converter=unused\n";
+        if (app.converter) return app.converter->summary();
+        std::string out = "page=closed\nstatus=";
+        static const char* const kStatus[] = {"idle", "hover", "converting", "done", "error"};
+        out += kStatus[static_cast<int>(app.audioConverter->status())];
+        return out + "\nmessage=" + app.audioConverter->statusMessage() + "\n";
+    }
+    if (command.compare(0, 17, "converter format ") == 0) {
+        audioConverterService(app).selectFormat(command.substr(17));
+        markSidebarRedraw(app);
+        return "ok\n";
+    }
+    if (command.compare(0, 15, "converter drop ") == 0) {
+        // Space-separated file:// URLs, as a text/uri-list drop would give them.
+        std::vector<std::string> urls;
+        std::istringstream in(command.substr(15));
+        for (std::string url; in >> url;) urls.push_back(url);
+        audioConverterService(app).enqueueUrls(urls);
+        return "ok\n";
+    }
+    if (command == "converter dialog") {
+        audioConverterService(app).openFileDialog();
+        return "ok\n";
+    }
+
     // Booru.qml / Anime.qml handleInput without the UI.
     if (command == "booru state") return booruSummary(app);
     if (command == "booru input" || command.compare(0, 12, "booru input ") == 0) {
@@ -1996,6 +2185,18 @@ int main(int argc, char** argv) {
             seat->repeatDue = std::max(seat->repeatDue + interval, now);
             sidebarKey(*seat, seat->repeatKey);
         }
+        if (app.audioConverter) {
+            app.audioConverter->tick(now);
+            // Converter.fileDialogActive: the focus grab is released while it is open.
+            const bool dialog = app.audioConverter->fileDialogActive();
+            if (dialog != app.sidebarLeftState.fileDialogActive) {
+                app.sidebarLeftState.fileDialogActive = dialog;
+                markSidebarRedraw(app);
+            }
+            if (app.converter && app.converter->animating() && app.sidebarLeftState.currentTab == 1) {
+                markSidebarRedraw(app);
+            }
+        }
         if (app.anime) {
             app.anime->tick(now);
             // MaterialLoadingIndicator animates only while visible and loading;
@@ -2069,6 +2270,7 @@ int main(int argc, char** argv) {
             if (seat->repeating) consider(msUntil(now, seat->repeatDue));
         }
         if (app.anime) consider(app.anime->timeoutMs(now));
+        if (app.audioConverter) consider(app.audioConverter->timeoutMs(now));
 
         std::vector<pollfd> fds = {
             {wl_display_get_fd(app.display), POLLIN, 0},
@@ -2084,6 +2286,10 @@ int main(int argc, char** argv) {
         if (app.previews) app.previews->appendPollFds(fds);
         const size_t pasteIndex = fds.size();
         fds.push_back({app.pasteFd, POLLIN, 0});
+        const size_t converterFds = fds.size();
+        if (app.audioConverter) app.audioConverter->appendPollFds(fds);
+        const size_t dropFds = fds.size();
+        for (const auto& seat : app.seats) fds.push_back({seat->dropFd, POLLIN, 0});
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
             wl_display_cancel_read(app.display);
             break;
@@ -2104,6 +2310,12 @@ int main(int argc, char** argv) {
             && (fds[pasteIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
             readPaste(app);
         }
+        if (app.audioConverter) app.audioConverter->dispatch(fds, converterFds);
+        for (size_t i = 0; i < app.seats.size() && dropFds + i < fds.size(); ++i) {
+            Seat& seat = *app.seats[i];
+            const pollfd& p = fds[dropFds + i];
+            if (seat.dropFd >= 0 && p.fd == seat.dropFd && (p.revents & (POLLIN | POLLHUP | POLLERR))) readDrop(seat);
+        }
         if (fds[1].revents & POLLIN) ipcReady(app, ipcFd);
         if (fds[2].revents & POLLIN) app.running = false;
         if (fds[3].revents & (POLLIN | POLLHUP | POLLERR)) consumeHyprlandEvents(app);
@@ -2122,6 +2334,8 @@ int main(int argc, char** argv) {
     if (app.persistent.dirty()) app.persistent.save();
     if (app.netlinkFd >= 0) close(app.netlinkFd);
     app.booru.reset();  // stops any curl children
+    app.converter.reset();
+    app.audioConverter.reset();  // terminates a running conversion's process group
     app.pactlSubscribe.stop();
 
     if (app.cursorRestorePending) {

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include <poll.h>
 #include <sys/types.h>
 
 namespace codenamemeep {
@@ -35,6 +36,50 @@ public:
 private:
     pid_t pid_ = -1;
     int fd_ = -1;
+};
+
+// Quickshell `Process` for jobs that can be cancelled as a whole: the child
+// leads its own process group (so `bash -c 'a | b'` and its pipeline die
+// together), stdin/stderr are /dev/null, stdout is optionally collected
+// (StdioCollector), and the exit is observed through a pidfd in the main
+// poll loop -- no SIGCHLD handler, no polling. Destroying a running process
+// terminates its group.
+class ChildProcess {
+public:
+    static constexpr size_t kMaxOutput = 4 * 1024 * 1024;
+
+    ChildProcess() = default;
+    ChildProcess(const ChildProcess&) = delete;
+    ChildProcess& operator=(const ChildProcess&) = delete;
+    ~ChildProcess();
+
+    // Returns false if nothing could be started (fork/pipe failure). A
+    // missing program still starts and exits with 127, like a shell.
+    bool start(const std::vector<std::string>& argv, bool captureStdout = false);
+    // SIGTERM to the whole process group; the exit still arrives via dispatch().
+    void terminate();
+    bool running() const { return pid_ > 0; }
+    pid_t pid() const { return pid_; }
+
+    void appendPollFds(std::vector<pollfd>& fds) const;
+    // Handles the fds appended by appendPollFds (starting at `index`, which
+    // is advanced past them). Returns true once the child has exited and its
+    // output is complete; exitCode() and output() are then valid.
+    bool dispatch(const std::vector<pollfd>& fds, size_t& index);
+
+    int exitCode() const { return exitCode_; }
+    std::string takeOutput();
+
+private:
+    void reap(bool block);
+    void closeFds();
+
+    pid_t pid_ = -1;
+    int pidFd_ = -1;
+    int outFd_ = -1;
+    bool exited_ = false;
+    int exitCode_ = -1;
+    std::string output_;
 };
 
 }  // namespace codenamemeep

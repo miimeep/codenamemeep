@@ -67,7 +67,8 @@ foundation_dep = declare_dependency(
 libjpeg = dependency('libjpeg')
 libwebp = dependency('libwebp')
 ui_lib = static_library('ui',
-  files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp'),
+  files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
+  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp'),
   dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp],
   include_directories: include_directories('src'),
 )
@@ -81,7 +82,7 @@ ui_dep = declare_dependency(
 glib = dependency('glib-2.0')
 
 services_lib = static_library('services',
-  files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/bar/process.cpp'),
+  files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/bar/process.cpp'),
   dependencies: [ui_dep, glib],
   include_directories: include_directories('src'),
 )
@@ -114,7 +115,7 @@ bar_dep = declare_dependency(
 
 sidebar_lib = static_library('sidebar',
   files('src/sidebar/left.cpp', 'src/sidebar/left_render.cpp', 'src/sidebar/anime.cpp',
-        'src/sidebar/anime_render.cpp'),
+        'src/sidebar/anime_render.cpp', 'src/sidebar/converter.cpp', 'src/sidebar/converter_render.cpp'),
   dependencies: [ui_dep, services_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -174,3 +175,9 @@ anime_test = executable('anime-test',
   dependencies: [sidebar_dep, services_dep],
 )
 test('anime', anime_test)
+
+converter_test = executable('converter-test',
+  'tests/converter_test.cpp',
+  dependencies: [sidebar_dep, services_dep],
+)
+test('converter', converter_test)

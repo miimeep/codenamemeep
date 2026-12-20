@@ -8,17 +8,12 @@
 #include "services/previews.h"
 #include "sidebar/anime.h"
 #include "ui/paint.h"
+#include "ui/loading.h"
 #include "ui/shapes.h"
 
 namespace codenamemeep {
 
 namespace {
-
-constexpr MaterialShapeKind kLoadingShapes[] = {
-    MaterialShapeKind::SoftBurst, MaterialShapeKind::Cookie9Sided, MaterialShapeKind::Pentagon,
-    MaterialShapeKind::Pill,      MaterialShapeKind::Sunny,        MaterialShapeKind::Cookie4Sided,
-    MaterialShapeKind::Oval,
-};
 
 void showLayout(cairo_t* cr, PangoLayout* layout, double x, double y, const Color& color) {
     cairo_save(cr);
@@ -26,27 +21,6 @@ void showLayout(cairo_t* cr, PangoLayout* layout, double x, double y, const Colo
     cairo_move_to(cr, std::round(x), std::round(y));
     pango_cairo_show_layout(cr, layout);
     cairo_restore(cr);
-}
-
-// Cubic bezier easing (x1, y1, x2, y2) evaluated at progress t.
-double bezierEase(double x1, double y1, double x2, double y2, double t) {
-    if (t <= 0) return 0;
-    if (t >= 1) return 1;
-    double lo = 0;
-    double hi = 1;
-    double u = t;
-    for (int i = 0; i < 40; ++i) {
-        u = (lo + hi) / 2;
-        const double x = 3 * (1 - u) * (1 - u) * u * x1 + 3 * (1 - u) * u * u * x2 + u * u * u;
-        if (x < t) lo = u;
-        else hi = u;
-    }
-    return 3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u;
-}
-
-double easeInOutQuad(double t) {
-    t = std::clamp(t, 0.0, 1.0);
-    return t < 0.5 ? 2 * t * t : 1 - std::pow(-2 * t + 2, 2) / 2;
 }
 
 }  // namespace
@@ -317,37 +291,13 @@ void AnimeTab::drawLoadingIndicator(cairo_t* cr) {
     const double size = 48;
     const Rect box{content_.cx() - size / 2, content_.bottom() - bottomMargin - size, size, size};
 
-    double rotation = loadingActive_ ? 0 : -(pullProgress * 360);
-    size_t shapeIndex = 0;
-    double zoom = 0;
-    if (loadingActive_) {
-        const double t = std::chrono::duration<double, std::milli>(Clock::now() - loadingStart_).count();
-        rotation += std::fmod(t / 12000.0, 1.0) * 360;  // continuousRotation
-        const long leaps = static_cast<long>(t / 800);
-        const double since = t - static_cast<double>(leaps) * 800;
-        if (leaps > 0) {
-            rotation += static_cast<double>(leaps - 1) * 90 + easeInOutQuad(since / 350) * 90;
-            shapeIndex = static_cast<size_t>(leaps) % std::size(kLoadingShapes);
-            const auto& standard = theme.animationCurves.standard;
-            zoom = bezierEase(standard[0], standard[1], standard[2], standard[3], std::min(1.0, since / 750));
-        }
-    }
-    const double base = size * 0.7;
-    const double diff = base * 1.2 - base;
-    const double shapeSize = base + diff * std::min(zoom, 0.5) * 2 - diff * std::max(zoom - 0.5, 0.0) * 2;
-
-    cairo_save(cr);
-    cairo_translate(cr, box.cx(), box.cy());
-    cairo_scale(cr, scale, scale);
-    cairo_rotate(cr, rotation * M_PI / 180);
-    cairo_translate(cr, -box.cx(), -box.cy());
-    fillRounded(cr, box, size / 2, color("colPrimaryContainer"));
-    cairo_new_path(cr);
-    appendMaterialShape(cr, kLoadingShapes[shapeIndex],
-                        {box.cx() - shapeSize / 2, box.cy() - shapeSize / 2, shapeSize, shapeSize});
-    setColor(cr, color("colOnPrimaryContainer"));
-    cairo_fill(cr);
-    cairo_restore(cr);
+    LoadingIndicatorState state;
+    state.loading = loadingActive_;
+    state.elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - loadingStart_).count();
+    state.pullProgress = pullProgress;
+    state.scale = scale;
+    drawMaterialLoadingIndicator(cr, box, state, color("colPrimaryContainer"), color("colOnPrimaryContainer"),
+                                 theme.animationCurves.standard);
 }
 
 // ------------------------------------------------------------------ column below the list

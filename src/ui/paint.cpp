@@ -171,6 +171,22 @@ void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, 
     }
 }
 
+namespace {
+
+// Unhinted, unrounded font metrics for a measuring layout.
+void useDesignMetrics(PangoLayout* layout) {
+    PangoContext* context = pango_layout_get_context(layout);
+    cairo_font_options_t* options = cairo_font_options_create();
+    cairo_font_options_set_hint_metrics(options, CAIRO_HINT_METRICS_OFF);
+    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_NONE);
+    pango_cairo_context_set_font_options(context, options);
+    cairo_font_options_destroy(options);
+    pango_context_set_round_glyph_positions(context, FALSE);
+    pango_layout_context_changed(layout);
+}
+
+}  // namespace
+
 TextMeasurer::TextMeasurer() {
     surface_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
     cr_ = cairo_create(surface_);
@@ -199,7 +215,11 @@ TextSize TextMeasurer::measureWrapped(const std::string& text, const TextStyle& 
 }
 
 double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& style) const {
-    PangoLayout* layout = makeLayout(cr_, text, style);
+    // QtQuick Text's implicitWidth sums unhinted (26.6) advances: hinted
+    // Pango metrics round each glyph and come out up to a pixel off.
+    PangoLayout* layout = makeLayout(cr_, std::string{}, style);
+    useDesignMetrics(layout);
+    pango_layout_set_text(layout, text.c_str(), -1);
     PangoRectangle logical;
     pango_layout_get_extents(layout, nullptr, &logical);
     g_object_unref(layout);
@@ -212,6 +232,9 @@ double TextMeasurer::lineHeight(const TextStyle& style) const {
         if (k == key) return v;
     }
     PangoLayout* layout = makeLayout(cr_, "", style);
+    // QFontMetricsF::height(): design metrics, not hinted ones (Pango rounds
+    // the ascent and descent separately: 16 instead of Qt's 15 at 12 px).
+    useDesignMetrics(layout);
     PangoContext* context = pango_layout_get_context(layout);
     const PangoFontDescription* desc = pango_layout_get_font_description(layout);
     PangoFontMetrics* metrics = pango_context_get_metrics(context, desc, nullptr);
@@ -222,7 +245,9 @@ double TextMeasurer::lineHeight(const TextStyle& style) const {
     }
     pango_font_metrics_unref(metrics);
     g_object_unref(layout);
-    height = std::ceil(height - 0.01);
+    // Qt's Text height is the ceiling of the design height; Pango's
+    // unhinted sum differs from FreeType's by a few hundredths.
+    height = std::ceil(height - 0.05);
     if (lineHeights_.size() >= 32) lineHeights_.erase(lineHeights_.begin());
     lineHeights_.emplace_back(key, height);
     return height;

@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -172,6 +173,118 @@ bool StreamProcess::readAvailable(std::string& out) {
         stop();  // EOF or error: the child exited
         return false;
     }
+}
+
+ChildProcess::~ChildProcess() {
+    if (pid_ > 0) {
+        terminate();
+        reap(true);
+    }
+    closeFds();
+}
+
+bool ChildProcess::start(const std::vector<std::string>& argv, bool captureStdout) {
+    if (pid_ > 0 || argv.empty()) return false;
+    int pipeFds[2] = {-1, -1};
+    if (captureStdout && pipe2(pipeFds, O_CLOEXEC) != 0) return false;
+    auto args = toArgv(argv);
+    const pid_t child = fork();
+    if (child < 0) {
+        if (captureStdout) {
+            close(pipeFds[0]);
+            close(pipeFds[1]);
+        }
+        return false;
+    }
+    if (child == 0) {
+        resetChildSignals();
+        setpgid(0, 0);
+        redirectNull(STDIN_FILENO, O_RDONLY);
+        if (captureStdout) dup2(pipeFds[1], STDOUT_FILENO);
+        else redirectNull(STDOUT_FILENO, O_WRONLY);
+        redirectNull(STDERR_FILENO, O_WRONLY);
+        execvp(args[0], args.data());
+        _exit(127);
+    }
+    setpgid(child, child);  // also from the parent, so terminate() cannot race the exec
+    pid_ = child;
+    exited_ = false;
+    exitCode_ = -1;
+    output_.clear();
+    pidFd_ = static_cast<int>(syscall(SYS_pidfd_open, child, 0));
+    if (captureStdout) {
+        close(pipeFds[1]);
+        const int flags = fcntl(pipeFds[0], F_GETFL);
+        if (flags >= 0) fcntl(pipeFds[0], F_SETFL, flags | O_NONBLOCK);
+        outFd_ = pipeFds[0];
+    }
+    return true;
+}
+
+void ChildProcess::terminate() {
+    if (pid_ > 0 && !exited_) kill(-pid_, SIGTERM);
+}
+
+void ChildProcess::appendPollFds(std::vector<pollfd>& fds) const {
+    // Fixed two slots so indices stay aligned; -1 entries are ignored by poll().
+    fds.push_back({pid_ > 0 && !exited_ ? pidFd_ : -1, POLLIN, 0});
+    fds.push_back({outFd_, POLLIN, 0});
+}
+
+bool ChildProcess::dispatch(const std::vector<pollfd>& fds, size_t& index) {
+    const pollfd pidPoll = fds[index];
+    const pollfd outPoll = fds[index + 1];
+    index += 2;
+    if (pid_ <= 0) return false;
+    if (outFd_ >= 0 && outPoll.fd == outFd_ && (outPoll.revents & (POLLIN | POLLHUP | POLLERR))) {
+        char buf[8192];
+        for (;;) {
+            const ssize_t n = read(outFd_, buf, sizeof buf);
+            if (n > 0) {
+                if (output_.size() < kMaxOutput) output_.append(buf, static_cast<size_t>(n));
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+            close(outFd_);  // EOF
+            outFd_ = -1;
+            break;
+        }
+    }
+    if (!exited_) {
+        if (pidFd_ >= 0) {
+            if (pidPoll.fd == pidFd_ && (pidPoll.revents & (POLLIN | POLLHUP | POLLERR))) reap(false);
+        } else {
+            reap(false);  // no pidfd (pre-5.3 kernel): checked whenever the loop wakes
+        }
+    }
+    if (!exited_ || outFd_ >= 0) return false;
+    closeFds();
+    pid_ = -1;
+    return true;
+}
+
+void ChildProcess::reap(bool block) {
+    int status = 0;
+    pid_t r;
+    while ((r = waitpid(pid_, &status, block ? 0 : WNOHANG)) < 0 && errno == EINTR) {}
+    if (r != pid_) return;
+    exited_ = true;
+    exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    if (block) pid_ = -1;
+}
+
+void ChildProcess::closeFds() {
+    if (pidFd_ >= 0) close(pidFd_);
+    pidFd_ = -1;
+    if (outFd_ >= 0) close(outFd_);
+    outFd_ = -1;
+}
+
+std::string ChildProcess::takeOutput() {
+    std::string out = std::move(output_);
+    output_ = {};
+    return out;
 }
 
 }  // namespace codenamemeep
