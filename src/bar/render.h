@@ -33,6 +33,7 @@ public:
 
     TextSize measure(const std::string& text, const TextStyle& style) const;
     TextMeasure measurer() const;
+    const TextMeasurer& textMeasurer() const { return textMeasurer_; }
 
     void render(cairo_t* cr, const BarLayout& layout, const BarInputs& inputs, const RenderContext& ctx);
 

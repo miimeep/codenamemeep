@@ -240,9 +240,96 @@ needed because the system does not ship the `wlr-protocols` package here.
    Verification: `ninja -C build` with zero warnings; `meson test -C build
    --print-errorlogs` passes (foundation, bar, sidebar, booru).
 
-5. **Anime tab.** `Anime.qml`, `BooruImage.qml`, `BooruResponse.qml`,
-   `MaterialLoadingIndicator.qml`: `/mode /clear /next /safe /lewd /key` commands,
-   `sample_url` previews, curl `Referer` hotlink fix, mpv video playback.
+5. **Anime tab. DONE.** Port of `Anime.qml`, `BooruResponse.qml`, `BooruImage.qml`,
+   `MaterialLoadingIndicator.qml`/`MaterialShape.qml`, `DescriptionBox`, `ApiCommandButton`
+   and the tab's `StyledToolTip`/`ScrollToBottomButton`. The `dot-changes/` and `ii/` files
+   are identical. Wired to the Module 3 host (tab 0) and the Module 4 service.
+   - Layout, built bottom-up like the QML:
+     - Input box: `max(text + 5 + controls + 10, 45)`, 86 px empty. Text area is `w - 45`
+       wide, padded 14/10/10/10. The 40×40 send button.
+     - Controls row: provider indicator, bullet, NSFW switch (31.2×19.2), and the `/mode`
+       `/clear` buttons. `/mode` is 5 px wider, because `ButtonGroup` counts its Repeater.
+     - Suggestion flow (at most 10), then the description box (↑ ↓ or Tab), then the
+       message list.
+     - Placeholder: Bun shape, `bookmark_heart`, "Anime boorus".
+     - Edge fades, scroll-to-bottom button, scrollbar on hover.
+   - Cards:
+     - Provider pill, "Page N", tag strip.
+     - Markdown message as Qt `MarkdownText` lays it out, measured from Qt 6: one block
+       per paragraph or list item, 7 px apart; list items hang 40 px in, with the disc
+       one space-advance before the text.
+     - Justified image rows: minimum height 190; radius 50 for a lone image, else 17.
+     - "Next page" button.
+     - Per-image ⋮ menu: Open file link / Go to source (domain) / Download.
+     - Tag tooltip, wrapped at 50.
+   - `MaterialLoadingIndicator`: the androidx `RoundedPolygon` port in `src/ui/shapes` for
+     all nine shapes. Leaps every 800 ms while requests run; scales with pull distance
+     while pulling.
+   - Interactions:
+     - Text input: `src/ui/textedit`, UTF-8 with word moves and line-aware Home/End.
+     - Keyboard: xkb repeat; Tab, ↑/↓ and Enter pick suggestions; Shift+Enter inserts a
+       newline. PageUp/PageDown scroll. Ctrl+V and Shift+Insert paste through
+       `wl_data_device` (read in the poll loop, 64 KB cap). Ctrl+Shift+O clears.
+     - Tag suggestions after the 210 ms debounce. `/` commands and `/mode` providers
+       filter fuzzily: prefix, then substring, then subsequence.
+     - Command buttons, tag buttons, NSFW switch.
+     - Wheel: Qt's ~255 px flick per notch. Touchpad scrolls 1:1.
+     - Drag with half-rate overshoot past the end. Releasing after more than 80 px
+       loads `/next` (pull-to-load).
+     - Image click: curl into `swappy`; videos open in mpv. Links use `xdg-open` and close
+       the sidebar.
+     - Downloads: curl into `Pictures/homework` (`🌶️` subfolder for NSFW), then
+       `notify-send`.
+   - Previews (`src/services/previews`, `src/ui/image`):
+     - Download: `preview_url`, falling back to `sample_url`, through short-lived curl
+       children. At most 6 at once, with `--max-time 120`, a 32 MB cap and the provider
+       `Referer`. Each writes to a `.part` file, renamed on success.
+     - Cache dir: `$XDG_CACHE_HOME/codenamemeep/media/boorus`, wiped once per daemon run.
+     - Decode only what is on screen, at its on-screen pixel size: libjpeg DCT scaling to
+       BGRA, libwebp scaled decode, and PNG through cairo (8192 px cap).
+     - Decoded bitmaps sit in an LRU. Anything not drawn in a frame is evicted beyond a
+       4 MB idle budget.
+     - Everything decoded is dropped on tab switch, `/clear` and Ctrl+Shift+O. Closing the
+       sidebar destroys the store, which also cancels downloads, then runs `malloc_trim`.
+   - IPC: `anime state` (text, suggestions, geometry, decoded bytes, downloads, visible
+     image rects), `anime text TEXT`, `anime send`.
+   - Memory (daemon RSS, yande.re `hatsune_miku`, scrolled through about 20 previews):
+
+     | State | RSS | Anonymous |
+     |---|---|---|
+     | Closed (fresh daemon) | 31.9 MB | 6.1 MB |
+     | Open, empty tab | 35.4 MB | 6.7 MB |
+     | Open, 20 results loaded (9 previews decoded, 3.7 MB) | 40.2 MB | 10.8 MB |
+     | Closed again (response structs kept, as in the QML) | 34.2 MB | 6.7 MB |
+
+     - Decoded previews peaked at about 5.9 MB while scrolling a whole page.
+     - Eight open/scroll/close cycles plateau at 34.6 MB closed.
+     - No zombies, a constant fd count, and no idle timers. The only other thread is
+       Pango's own fontconfig loader.
+     - For reference, the Quickshell process measured 474 MB RSS (330 MB anonymous) at
+       the same time.
+     - Tradeoffs: about 1.3 MB of libjpeg and libwebp code is mapped (shared). Each
+       preview download is a transient curl process. Preview files stay on disk until the
+       next daemon run.
+   - Deviations and approximations:
+     - No ripple, bounce or shape-morph animations: the loading indicator leaps between
+       shapes instead of morphing.
+     - The wheel flick is applied at once, not animated.
+     - No text selection or copy in messages.
+     - The cursor stops blinking after 10 s idle.
+     - A tag click puts the cursor at the end.
+     - Hyprland's `keyword cursor:no_warps` from the QML has no equivalent and is dropped.
+     - Preview cache is separate from Quickshell's.
+     - Text sits about 1 px lower than Qt. Pango's hinted metrics round the ascent (15
+       vs Qt's 14.48 at 15 px). The cause is shared with the bar and host, so it is left
+       as a cross-module follow-up (`CAIRO_HINT_METRICS_OFF`).
+     - Ctrl+Shift+O is covered by the unit test. It could not be sent live: wtype
+       Ctrl+Shift chords did not reach the surface.
+
+   Verification: `ninja -C build` with zero warnings; `meson test -C build
+   --print-errorlogs` passes (foundation, bar, sidebar, booru, anime). Compared against
+   live QML screenshots: the empty tab, command suggestions, the controls row (within
+   1–2 px), and the Gelbooru failure card.
 6. **Converter container + AudioConverter.** `Converter.qml`, `AudioConverter.qml`:
    ffmpeg/lame encoder detection, drag-and-drop, progress, cancelable process groups.
 7. **ImageConverter.** Modes convert/resize; full-size picker; stacked X/Y/lock/resize/cancel

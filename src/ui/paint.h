@@ -4,6 +4,8 @@
 #include <cairo/cairo.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "foundation/color.h"
 #include "ui/types.h"
@@ -36,6 +38,11 @@ void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, 
 // Pango layout for `style`, with the font's default optical size pinned the
 // way Qt renders variable fonts. Caller unrefs.
 PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& style);
+// A layout wrapped at `width` (Text.Wrap; Text.WordWrap when `wordOnly`).
+// `markup`: the text is Pango markup. Caller unrefs.
+PangoLayout* makeWrappedLayout(cairo_t* cr, const std::string& text, const TextStyle& style, double width,
+                               bool markup = false, bool wordOnly = false);
+
 // StyledText: vertically centred in `box`; elided on the right when `elide`.
 void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
               const Color& color, HAlign align, bool elide);
@@ -49,11 +56,21 @@ public:
     TextMeasurer& operator=(const TextMeasurer&) = delete;
 
     TextSize measure(const std::string& text, const TextStyle& style) const;
+    TextSize measureWrapped(const std::string& text, const TextStyle& style, double width, bool markup = false,
+                            bool wordOnly = false) const;
+    // Unrounded logical width (QtQuick Text's implicitWidth is its ceiling).
+    double naturalWidth(const std::string& text, const TextStyle& style) const;
+    // Qt's line height for the font (QFontMetrics ascent + descent, as the
+    // font's own unrounded metrics give it): what QtQuick Text lays lines out by.
+    double lineHeight(const TextStyle& style) const;
+    // Scratch context for layout queries (hit testing text).
+    cairo_t* context() const { return cr_; }
     TextMeasure measurer() const;
 
 private:
     cairo_surface_t* surface_ = nullptr;
     cairo_t* cr_ = nullptr;
+    mutable std::vector<std::pair<std::string, double>> lineHeights_;  // a few styles; bounded
 };
 
 }  // namespace codenamemeep

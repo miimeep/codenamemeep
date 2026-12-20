@@ -63,30 +63,33 @@ foundation_dep = declare_dependency(
   compile_args: foundation_args,
 )
 
+# Preview decoding only (scaled decodes); PNG goes through cairo.
+libjpeg = dependency('libjpeg')
+libwebp = dependency('libwebp')
 ui_lib = static_library('ui',
-  files('src/ui/types.cpp', 'src/ui/paint.cpp'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+  files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp'),
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp],
   include_directories: include_directories('src'),
 )
 
 ui_dep = declare_dependency(
   link_with: ui_lib,
   include_directories: include_directories('src'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp],
 )
 
 glib = dependency('glib-2.0')
 
 services_lib = static_library('services',
-  files('src/services/booru.cpp', 'src/services/http.cpp', 'src/bar/process.cpp'),
-  dependencies: [foundation_dep, glib],
+  files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/bar/process.cpp'),
+  dependencies: [ui_dep, glib],
   include_directories: include_directories('src'),
 )
 
 services_dep = declare_dependency(
   link_with: services_lib,
   include_directories: include_directories('src'),
-  dependencies: [foundation_dep, glib],
+  dependencies: [ui_dep, glib],
 )
 
 bar_sources = files(
@@ -110,15 +113,16 @@ bar_dep = declare_dependency(
 )
 
 sidebar_lib = static_library('sidebar',
-  files('src/sidebar/left.cpp', 'src/sidebar/left_render.cpp'),
-  dependencies: [ui_dep, xkbcommon],
+  files('src/sidebar/left.cpp', 'src/sidebar/left_render.cpp', 'src/sidebar/anime.cpp',
+        'src/sidebar/anime_render.cpp'),
+  dependencies: [ui_dep, services_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
 
 sidebar_dep = declare_dependency(
   link_with: sidebar_lib,
   include_directories: include_directories('src'),
-  dependencies: [ui_dep, xkbcommon],
+  dependencies: [ui_dep, services_dep, xkbcommon],
 )
 
 executable('codenamemeep',
@@ -165,3 +169,8 @@ booru_test = executable('booru-test',
   dependencies: [services_dep],
 )
 test('booru', booru_test)
+anime_test = executable('anime-test',
+  'tests/anime_test.cpp',
+  dependencies: [sidebar_dep, services_dep],
+)
+test('anime', anime_test)

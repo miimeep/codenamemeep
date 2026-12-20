@@ -12,13 +12,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <fcntl.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <linux/input-event-codes.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -40,9 +45,12 @@
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
 #include "services/booru.h"
+#include "services/previews.h"
+#include "sidebar/anime.h"
 #include "sidebar/left.h"
 #include "sidebar/left_render.h"
 #include "ui/keyboard.h"
+#include "ui/paint.h"
 #include "ui/shm.h"
 
 using namespace codenamemeep;
@@ -129,7 +137,10 @@ struct Surface {
     double pointerX = -1;
     double pointerY = -1;
     bool pointerPressed = false;
-    double axisAccumulator = 0;
+    double axisAccumulator = 0;   // vertical, wl_pointer.axis units
+    double axisAccumulatorX = 0;  // horizontal
+    double axisDiscrete = 0;      // wheel detents (axis_discrete), vertical
+    double axisDiscreteX = 0;
 };
 
 struct BarWindow : Surface {
@@ -175,6 +186,20 @@ struct Seat {
     wl_keyboard* keyboard = nullptr;
     std::unique_ptr<XkbKeyboard> xkb;
     Surface* keyboardFocus = nullptr;
+    uint32_t axisSource = WL_POINTER_AXIS_SOURCE_WHEEL;
+
+    // Key repeat (wl_keyboard.repeat_info), driven by the poll timeout.
+    int32_t repeatRate = 25;
+    int32_t repeatDelay = 600;
+    uint32_t repeatKey = 0;
+    bool repeating = false;
+    Clock::time_point repeatDue{};
+
+    // Clipboard (wl_data_device), alive with the keyboard. Offer -> mime types.
+    wl_data_device* dataDevice = nullptr;
+    std::map<wl_data_offer*, std::vector<std::string>> offers;
+    wl_data_offer* selection = nullptr;
+    wl_data_offer* dragOffer = nullptr;
 };
 
 struct App {
@@ -185,6 +210,7 @@ struct App {
     zwlr_layer_shell_v1* layerShell = nullptr;
     xdg_wm_base* wmBase = nullptr;
     hyprland_focus_grab_manager_v1* focusGrabManager = nullptr;
+    wl_data_device_manager* dataDeviceManager = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<BarWindow>> bars;
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
@@ -245,6 +271,14 @@ struct App {
     std::unique_ptr<BooruService> booru;
     std::string booruSuggestionQuery;
     std::vector<BooruTag> booruSuggestions;
+
+    // Anime tab (Module 5): the page and its preview store exist only while
+    // the sidebar window does; the responses stay in `booru`.
+    std::unique_ptr<PreviewStore> previews;
+    std::unique_ptr<AnimeTab> anime;
+    bool previewsWiped = false;
+    int pasteFd = -1;
+    std::string pasteBuffer;
 
     AudioInfo audio;
     StreamProcess pactlSubscribe;
@@ -535,6 +569,51 @@ void wmBasePing(void*, xdg_wm_base* base, uint32_t serial) {
 }
 const xdg_wm_base_listener kWmBaseListener = {wmBasePing};
 
+BooruService& booruService(App& app);
+void requestPaste(App& app);
+
+void closePaste(App& app) {
+    if (app.pasteFd >= 0) close(app.pasteFd);
+    app.pasteFd = -1;
+    app.pasteBuffer.clear();
+    app.pasteBuffer.shrink_to_fit();
+}
+
+void markSidebarRedraw(App& app) {
+    if (app.sidebarLeft) app.sidebarLeft->needsDraw = true;
+}
+
+// Anime.qml lives in the sidebar's SwipeView: created with the window,
+// destroyed with it (text, scroll and decoded previews go too).
+void createAnimeTab(App& app) {
+    if (!app.previews) {
+        const std::filesystem::path dir = app.paths.booruPreviewsDir();
+        if (!app.previewsWiped) {
+            // Directories.qml: `rm -rf booruPreviews; mkdir -p` once per shell run.
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+            app.previewsWiped = true;
+        }
+        app.previews = std::make_unique<PreviewStore>(dir);
+        app.previews->onChanged = [&app] { markSidebarRedraw(app); };
+    }
+    AnimeTab::Env env{app.theme,
+                      app.translation,
+                      app.config,
+                      app.persistent,
+                      booruService(app),
+                      *app.previews,
+                      app.renderer->textMeasurer(),
+                      app.paths.booruDownloadsDir().string(),
+                      app.paths.booruDownloadsNsfwDir().string()};
+    AnimeTab::Host host;
+    host.redraw = [&app] { markSidebarRedraw(app); };
+    host.closeSidebar = [&app] { app.sidebarLeftOpen = false; };
+    host.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
+    host.requestPaste = [&app] { requestPaste(app); };
+    app.anime = std::make_unique<AnimeTab>(std::move(env), std::move(host));
+}
+
 void destroySidebarGrab(SidebarLeftWindow& win) {
     if (win.grab) hyprland_focus_grab_v1_destroy(win.grab);
     win.grab = nullptr;
@@ -578,10 +657,15 @@ void createSidebarLeft(App& app) {
     }
     wl_surface_commit(win->surface);
     app.sidebarLeft = std::move(win);
+    createAnimeTab(app);
 }
 
 void destroySidebarLeft(App& app) {
     if (!app.sidebarLeft) return;
+    // Page first: it drops its decoded previews; the store then stops downloads.
+    app.anime.reset();
+    app.previews.reset();
+    closePaste(app);
     SidebarLeftWindow& win = *app.sidebarLeft;
     for (auto& seat : app.seats) {
         if (seat->focus == &win) seat->focus = nullptr;
@@ -595,6 +679,10 @@ void destroySidebarLeft(App& app) {
     win.buffers.clear();
     if (win.surface) wl_surface_destroy(win.surface);
     app.sidebarLeft.reset();  // nothing of the window stays allocated while closed
+#ifdef __GLIBC__
+    // Hand the page's freed heap (layouts, decoded previews) back to the system.
+    malloc_trim(0);
+#endif
 }
 
 // Loader/visible semantics: the window exists only while open, and is
@@ -642,6 +730,12 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     cairo_scale(cr, scale, scale);
     renderSidebarLeft(cr, layout, app.sidebarLeftState, app.sidebarLeftTabList,
                       SidebarLeftPointer{win.pointerInside, win.pointerX, win.pointerY}, app.theme);
+    if (app.anime && app.sidebarLeftState.currentTab == 0) {
+        app.anime->setPage(layout.page, {0, 0, static_cast<double>(win.width), static_cast<double>(win.height)},
+                           scale);
+        app.anime->setFocused(win.keyboardFocus);
+        app.anime->draw(cr);
+    }
     cairo_destroy(cr);
     cairo_surface_flush(buffer->surface);
 
@@ -748,6 +842,7 @@ void stepSidebarTab(App& app, int step) {
     const int next = sidebarLeftStepTab(state.currentTab, static_cast<int>(app.sidebarLeftTabList.size()), step);
     if (next != state.currentTab) {
         state.currentTab = next;
+        if (app.previews) app.previews->dropDecoded();  // leaving the Anime tab frees its bitmaps
         markRedraw(app);
     }
 }
@@ -786,6 +881,10 @@ void sidebarPointerMoved(App& app, SidebarLeftWindow& win) {
         win.hoveredTab = hovered;
         win.needsDraw = true;
     }
+    if (app.anime && app.sidebarLeftState.currentTab == 0) {
+        if (win.pointerInside) app.anime->pointerMotion(win.pointerX, win.pointerY);
+        else app.anime->pointerLeave();
+    }
 }
 
 void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
@@ -803,17 +902,31 @@ void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
     if (hit.region == SidebarLeftRegion::TabButton && button == BTN_LEFT
         && hit.index != app.sidebarLeftState.currentTab) {
         app.sidebarLeftState.currentTab = hit.index;  // TabButton clicks on press
+        if (app.previews) app.previews->dropDecoded();
         markRedraw(app);
+        return;
+    }
+    if (app.anime && app.sidebarLeftState.currentTab == 0 && hit.region == SidebarLeftRegion::Page) {
+        app.anime->pointerButton(win.pointerX, win.pointerY, button, true);
     }
 }
 
-void handleSidebarScroll(App& app, SidebarLeftWindow& win, double delta) {
+void handleSidebarRelease(App& app, SidebarLeftWindow& win, uint32_t button) {
+    if (app.anime && app.sidebarLeftState.currentTab == 0) {
+        app.anime->pointerButton(win.pointerX, win.pointerY, button, false);
+    }
+}
+
+// `wheel`: dx/dy are detents; otherwise pixels (touchpad).
+void handleSidebarScroll(App& app, SidebarLeftWindow& win, double dx, double dy, bool wheel) {
     const SidebarLeftHit hit = hitTestSidebarLeft(sidebarLayoutFor(app, win), app.sidebarLeftState, win.pointerX,
                                                   win.pointerY);
     // SecondaryTabBar WheelHandler: angleDelta.y < 0 (down) -> increment.
     if (hit.region == SidebarLeftRegion::TabButton || hit.region == SidebarLeftRegion::TabBar) {
-        stepSidebarTab(app, delta > 0 ? 1 : -1);
+        if (dy != 0) stepSidebarTab(app, dy > 0 ? 1 : -1);
+        return;
     }
+    if (app.anime && app.sidebarLeftState.currentTab == 0) app.anime->scroll(dx, dy, wheel);
 }
 
 // ---------------------------------------------------------------- actions
@@ -988,30 +1101,55 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         markRedraw(*seat.app);
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
+    } else {
+        handleSidebarRelease(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     }
 }
 
 void pointerAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value) {
     auto& seat = *static_cast<Seat*>(data);
-    if (seat.focus && axis == WL_POINTER_AXIS_VERTICAL_SCROLL) seat.focus->axisAccumulator += wl_fixed_to_double(value);
+    if (!seat.focus) return;
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) seat.focus->axisAccumulator += wl_fixed_to_double(value);
+    else seat.focus->axisAccumulatorX += wl_fixed_to_double(value);
 }
 
 void pointerFrame(void* data, wl_pointer*) {
     auto& seat = *static_cast<Seat*>(data);
-    if (!seat.focus || seat.focus->axisAccumulator == 0) return;
-    const double delta = seat.focus->axisAccumulator;
-    seat.focus->axisAccumulator = 0;
-    if (seat.focus->kind == SurfaceKind::Bar) {
-        handleScroll(*seat.app, static_cast<BarWindow&>(*seat.focus), delta);
+    Surface* focus = seat.focus;
+    const uint32_t source = seat.axisSource;
+    seat.axisSource = WL_POINTER_AXIS_SOURCE_WHEEL;
+    if (!focus || (focus->axisAccumulator == 0 && focus->axisAccumulatorX == 0)) return;
+    const double delta = focus->axisAccumulator;
+    const double deltaX = focus->axisAccumulatorX;
+    const double steps = focus->axisDiscrete;
+    const double stepsX = focus->axisDiscreteX;
+    focus->axisAccumulator = focus->axisAccumulatorX = focus->axisDiscrete = focus->axisDiscreteX = 0;
+    if (focus->kind == SurfaceKind::Bar) {
+        if (delta != 0) handleScroll(*seat.app, static_cast<BarWindow&>(*focus), delta);
         markRedraw(*seat.app);
+        return;
+    }
+    // A wheel scrolls in detents (15 axis units each when no discrete event
+    // came); touchpads and the like scroll in pixels.
+    const bool wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
+    if (wheel) {
+        handleSidebarScroll(*seat.app, static_cast<SidebarLeftWindow&>(*focus), stepsX != 0 ? stepsX : deltaX / 15,
+                            steps != 0 ? steps : delta / 15, true);
     } else {
-        handleSidebarScroll(*seat.app, static_cast<SidebarLeftWindow&>(*seat.focus), delta);
+        handleSidebarScroll(*seat.app, static_cast<SidebarLeftWindow&>(*focus), deltaX, delta, false);
     }
 }
 
-void pointerAxisSource(void*, wl_pointer*, uint32_t) {}
+void pointerAxisSource(void* data, wl_pointer*, uint32_t source) {
+    static_cast<Seat*>(data)->axisSource = source;
+}
 void pointerAxisStop(void*, wl_pointer*, uint32_t, uint32_t) {}
-void pointerAxisDiscrete(void*, wl_pointer*, uint32_t, int32_t) {}
+void pointerAxisDiscrete(void* data, wl_pointer*, uint32_t axis, int32_t discrete) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (!seat.focus) return;
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) seat.focus->axisDiscrete += discrete;
+    else seat.focus->axisDiscreteX += discrete;
+}
 void pointerAxisValue120(void*, wl_pointer*, uint32_t, int32_t) {}
 void pointerAxisRelativeDirection(void*, wl_pointer*, uint32_t, uint32_t) {}
 void pointerWarp(void*, wl_pointer*, wl_fixed_t, wl_fixed_t) {}  // v10, never sent at the v7 we bind
@@ -1034,7 +1172,11 @@ void keyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint3
 }
 
 void setSidebarKeyboardFocus(Surface* target, bool focused) {
-    if (target && target->kind == SurfaceKind::SidebarLeft) static_cast<SidebarLeftWindow*>(target)->keyboardFocus = focused;
+    if (target && target->kind == SurfaceKind::SidebarLeft) {
+        auto* win = static_cast<SidebarLeftWindow*>(target);
+        win->keyboardFocus = focused;
+        win->needsDraw = true;  // the text cursor and input colours follow focus
+    }
 }
 
 void keyboardEnter(void* data, wl_keyboard*, uint32_t, wl_surface* surface, wl_array*) {
@@ -1047,14 +1189,31 @@ void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
     auto& seat = *static_cast<Seat*>(data);
     setSidebarKeyboardFocus(seat.keyboardFocus, false);
     seat.keyboardFocus = nullptr;
+    seat.repeating = false;
+}
+
+// Focused item first (the Anime TextArea and page), then the sidebar's keys.
+void sidebarKey(Seat& seat, uint32_t key) {
+    if (!seat.xkb || !seat.keyboardFocus || seat.keyboardFocus->kind != SurfaceKind::SidebarLeft) return;
+    App& app = *seat.app;
+    const bool detached = static_cast<const SidebarLeftWindow&>(*seat.keyboardFocus).detached;
+    const uint32_t sym = seat.xkb->keysym(key);
+    const KeyModifiers mods = seat.xkb->modifiers();
+    if (app.anime && app.sidebarLeftState.currentTab == 0 && app.anime->key(sym, seat.xkb->utf8(key), mods)) return;
+    runSidebarKeyAction(app, sidebarLeftKeyAction(sym, mods, detached));
 }
 
 void keyboardKey(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state) {
     auto& seat = *static_cast<Seat*>(data);
-    if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !seat.xkb || !seat.keyboardFocus) return;
-    if (seat.keyboardFocus->kind != SurfaceKind::SidebarLeft) return;
-    const auto& win = static_cast<const SidebarLeftWindow&>(*seat.keyboardFocus);
-    runSidebarKeyAction(*seat.app, sidebarLeftKeyAction(seat.xkb->keysym(key), seat.xkb->modifiers(), win.detached));
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) {
+        if (seat.repeating && seat.repeatKey == key) seat.repeating = false;
+        return;
+    }
+    if (!seat.xkb || !seat.keyboardFocus) return;
+    seat.repeating = seat.repeatRate > 0 && seat.xkb->repeats(key);
+    seat.repeatKey = key;
+    seat.repeatDue = Clock::now() + std::chrono::milliseconds(seat.repeatDelay);
+    sidebarKey(seat, key);
 }
 
 void keyboardModifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32_t latched, uint32_t locked,
@@ -1063,13 +1222,118 @@ void keyboardModifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed, u
     if (seat.xkb) seat.xkb->updateModifiers(depressed, latched, locked, group);
 }
 
-void keyboardRepeatInfo(void*, wl_keyboard*, int32_t, int32_t) {}
+void keyboardRepeatInfo(void* data, wl_keyboard*, int32_t rate, int32_t delay) {
+    auto& seat = *static_cast<Seat*>(data);
+    seat.repeatRate = std::max(0, rate);
+    seat.repeatDelay = std::max(0, delay);
+}
 
 const wl_keyboard_listener kKeyboardListener = {
     keyboardKeymap, keyboardEnter, keyboardLeave, keyboardKey, keyboardModifiers, keyboardRepeatInfo,
 };
 
+// ---------------------------------------------------------------- clipboard
+
+void dataOfferOffer(void* data, wl_data_offer* offer, const char* mime) {
+    auto& seat = *static_cast<Seat*>(data);
+    auto it = seat.offers.find(offer);
+    if (it != seat.offers.end() && it->second.size() < 64) it->second.emplace_back(mime);
+}
+void dataOfferSourceActions(void*, wl_data_offer*, uint32_t) {}
+void dataOfferAction(void*, wl_data_offer*, uint32_t) {}
+const wl_data_offer_listener kDataOfferListener = {dataOfferOffer, dataOfferSourceActions, dataOfferAction};
+
+void dropOffer(Seat& seat, wl_data_offer*& offer) {
+    if (!offer) return;
+    seat.offers.erase(offer);
+    wl_data_offer_destroy(offer);
+    offer = nullptr;
+}
+
+void dataDeviceDataOffer(void* data, wl_data_device*, wl_data_offer* offer) {
+    auto& seat = *static_cast<Seat*>(data);
+    seat.offers[offer] = {};
+    wl_data_offer_add_listener(offer, &kDataOfferListener, &seat);
+}
+void dataDeviceEnter(void* data, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer* offer) {
+    auto& seat = *static_cast<Seat*>(data);
+    dropOffer(seat, seat.dragOffer);
+    seat.dragOffer = offer;  // drag and drop is not used; released on leave
+}
+void dataDeviceLeave(void* data, wl_data_device*) {
+    auto& seat = *static_cast<Seat*>(data);
+    dropOffer(seat, seat.dragOffer);
+}
+void dataDeviceMotion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t) {}
+void dataDeviceDrop(void* data, wl_data_device*) {
+    auto& seat = *static_cast<Seat*>(data);
+    dropOffer(seat, seat.dragOffer);
+}
+void dataDeviceSelection(void* data, wl_data_device*, wl_data_offer* offer) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (seat.selection != offer) dropOffer(seat, seat.selection);
+    seat.selection = offer;
+}
+const wl_data_device_listener kDataDeviceListener = {
+    dataDeviceDataOffer, dataDeviceEnter, dataDeviceLeave, dataDeviceMotion, dataDeviceDrop, dataDeviceSelection,
+};
+
+// Ctrl+V in the Anime input: read the clipboard's text through a pipe polled
+// by the main loop (QQuickTextEdit::paste).
+void requestPaste(App& app) {
+    if (app.pasteFd >= 0) return;
+    for (auto& seat : app.seats) {
+        if (!seat->selection) continue;
+        const auto& mimes = seat->offers[seat->selection];
+        const char* wanted = nullptr;
+        for (const char* mime : {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"}) {
+            if (std::find(mimes.begin(), mimes.end(), mime) != mimes.end()) {
+                wanted = mime;
+                break;
+            }
+        }
+        if (!wanted) continue;
+        int fds[2];
+        if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) return;
+        wl_data_offer_receive(seat->selection, wanted, fds[1]);
+        close(fds[1]);
+        wl_display_flush(app.display);
+        app.pasteFd = fds[0];
+        app.pasteBuffer.clear();
+        return;
+    }
+}
+
+void readPaste(App& app) {
+    constexpr size_t kMaxPaste = 64 * 1024;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(app.pasteFd, buf, sizeof buf);
+        if (n > 0) {
+            if (app.pasteBuffer.size() < kMaxPaste) app.pasteBuffer.append(buf, static_cast<size_t>(n));
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+        break;  // EOF or error
+    }
+    if (app.pasteBuffer.size() > kMaxPaste) app.pasteBuffer.resize(kMaxPaste);
+    if (app.anime) app.anime->paste(app.pasteBuffer);
+    closePaste(app);
+}
+
+void releaseDataDevice(Seat& seat) {
+    dropOffer(seat, seat.selection);
+    dropOffer(seat, seat.dragOffer);
+    for (auto& [offer, mimes] : seat.offers) wl_data_offer_destroy(offer);
+    seat.offers.clear();
+    if (seat.dataDevice) wl_data_device_release(seat.dataDevice);
+    seat.dataDevice = nullptr;
+}
+
 void releaseKeyboard(Seat& seat) {
+    releaseDataDevice(seat);
+    seat.repeating = false;
     if (seat.keyboard) wl_keyboard_release(seat.keyboard);
     seat.keyboard = nullptr;
     seat.keyboardFocus = nullptr;
@@ -1086,6 +1350,10 @@ void syncKeyboards(App& app) {
             seat->xkb = std::make_unique<XkbKeyboard>();
             seat->keyboard = wl_seat_get_keyboard(seat->seat);
             wl_keyboard_add_listener(seat->keyboard, &kKeyboardListener, seat.get());
+            if (app.dataDeviceManager && !seat->dataDevice) {
+                seat->dataDevice = wl_data_device_manager_get_data_device(app.dataDeviceManager, seat->seat);
+                wl_data_device_add_listener(seat->dataDevice, &kDataDeviceListener, seat.get());
+            }
         } else if ((!wanted || !can) && seat->keyboard) {
             releaseKeyboard(*seat);
         }
@@ -1143,6 +1411,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
         app.wmBase = static_cast<xdg_wm_base*>(
             wl_registry_bind(registry, name, &xdg_wm_base_interface, std::min<uint32_t>(version, 5)));
         xdg_wm_base_add_listener(app.wmBase, &kWmBaseListener, &app);
+    } else if (std::strcmp(iface, wl_data_device_manager_interface.name) == 0 && version >= 2) {
+        app.dataDeviceManager = static_cast<wl_data_device_manager*>(
+            wl_registry_bind(registry, name, &wl_data_device_manager_interface, std::min<uint32_t>(version, 3)));
     } else if (std::strcmp(iface, hyprland_focus_grab_manager_v1_interface.name) == 0) {
         app.focusGrabManager = static_cast<hyprland_focus_grab_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_focus_grab_manager_v1_interface, 1));
@@ -1345,10 +1616,14 @@ std::string barSummary(const App& app) {
 BooruService& booruService(App& app) {
     if (!app.booru) {
         app.booru = std::make_unique<BooruService>(app.config, app.persistent, app.translation);
-        app.booru->onChanged = [&app] { markRedraw(app); };
+        app.booru->onChanged = [&app] {
+            if (app.anime) app.anime->responsesChanged();
+            markRedraw(app);
+        };
         app.booru->onTagSuggestion = [&app](const std::string& query, const std::vector<BooruTag>& suggestions) {
             app.booruSuggestionQuery = query;
             app.booruSuggestions = suggestions;
+            if (app.anime) app.anime->tagSuggestion(query, suggestions);
             markRedraw(app);
         };
     }
@@ -1462,7 +1737,23 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
-    // Booru.qml / Anime.qml handleInput, until the Anime tab UI (Module 5).
+    // The Anime tab (sidebar tab 0) while the sidebar is open.
+    if (command == "anime state") {
+        if (!app.anime) return "anime=closed\n";
+        return app.anime->summary();
+    }
+    if (command == "anime text" || command.compare(0, 11, "anime text ") == 0) {
+        if (!app.anime) return "error: sidebar closed\n";
+        app.anime->setText(command.size() > 11 ? command.substr(11) : std::string{});
+        return "ok\n";
+    }
+    if (command == "anime send") {
+        if (!app.anime) return "error: sidebar closed\n";
+        app.anime->accept();
+        return "ok\n";
+    }
+
+    // Booru.qml / Anime.qml handleInput without the UI.
     if (command == "booru state") return booruSummary(app);
     if (command == "booru input" || command.compare(0, 12, "booru input ") == 0) {
         booruService(app).handleInput(command.size() > 12 ? command.substr(12) : std::string{});
@@ -1699,6 +1990,18 @@ int main(int argc, char** argv) {
         }
         syncBars(app);  // picks up layer surfaces the compositor closed
         syncSidebarLeft(app);
+        for (auto& seat : app.seats) {
+            if (!seat->repeating || now < seat->repeatDue) continue;
+            const auto interval = std::chrono::milliseconds(1000 / std::max(1, seat->repeatRate));
+            seat->repeatDue = std::max(seat->repeatDue + interval, now);
+            sidebarKey(*seat, seat->repeatKey);
+        }
+        if (app.anime) {
+            app.anime->tick(now);
+            // MaterialLoadingIndicator animates only while visible and loading;
+            // frames are paced by the frame callback.
+            if (app.anime->animating() && app.sidebarLeftState.currentTab == 0) markSidebarRedraw(app);
+        }
         if (app.cursorRestorePending && now >= app.cursorRestoreAt) {
             app.cursorRestorePending = false;
             hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
@@ -1762,6 +2065,10 @@ int main(int argc, char** argv) {
             if (win->needsDraw && !win->frame && win->configured) consider(0);
         }
         if (app.cursorRestorePending) consider(msUntil(now, app.cursorRestoreAt));
+        for (const auto& seat : app.seats) {
+            if (seat->repeating) consider(msUntil(now, seat->repeatDue));
+        }
+        if (app.anime) consider(app.anime->timeoutMs(now));
 
         std::vector<pollfd> fds = {
             {wl_display_get_fd(app.display), POLLIN, 0},
@@ -1773,6 +2080,10 @@ int main(int argc, char** argv) {
         };
         constexpr size_t kBooruFds = 6;
         if (app.booru) app.booru->appendPollFds(fds);
+        const size_t previewFds = fds.size();
+        if (app.previews) app.previews->appendPollFds(fds);
+        const size_t pasteIndex = fds.size();
+        fds.push_back({app.pasteFd, POLLIN, 0});
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
             wl_display_cancel_read(app.display);
             break;
@@ -1788,6 +2099,11 @@ int main(int argc, char** argv) {
 
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
+        if (app.previews) app.previews->dispatch(fds, previewFds);
+        if (app.pasteFd >= 0 && fds[pasteIndex].fd == app.pasteFd
+            && (fds[pasteIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
+            readPaste(app);
+        }
         if (fds[1].revents & POLLIN) ipcReady(app, ipcFd);
         if (fds[2].revents & POLLIN) app.running = false;
         if (fds[3].revents & (POLLIN | POLLHUP | POLLERR)) consumeHyprlandEvents(app);
@@ -1824,6 +2140,7 @@ int main(int argc, char** argv) {
     app.outputs.clear();
     if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
+    if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
     if (app.wmBase) xdg_wm_base_destroy(app.wmBase);
     if (app.layerShell) zwlr_layer_shell_v1_destroy(app.layerShell);
     if (app.shm) wl_shm_destroy(app.shm);

@@ -129,6 +129,17 @@ PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& s
     return layout;
 }
 
+PangoLayout* makeWrappedLayout(cairo_t* cr, const std::string& text, const TextStyle& style, double width,
+                               bool markup, bool wordOnly) {
+    PangoLayout* layout = makeLayout(cr, markup ? std::string{} : text, style);
+    if (markup) pango_layout_set_markup(layout, text.c_str(), -1);
+    pango_layout_set_width(layout, static_cast<int>(std::max(1.0, width) * PANGO_SCALE));
+    pango_layout_set_wrap(layout, wordOnly ? PANGO_WRAP_WORD : PANGO_WRAP_WORD_CHAR);
+    // Baselines one font height apart, like QTextLayout (no rounded-up line boxes).
+    pango_layout_set_line_spacing(layout, 1.0f);
+    return layout;
+}
+
 void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
               const Color& color, HAlign align, bool elide) {
     if (text.empty() || box.w <= 0) return;
@@ -176,6 +187,45 @@ TextSize TextMeasurer::measure(const std::string& text, const TextStyle& style) 
     pango_layout_get_pixel_extents(layout, nullptr, &logical);
     g_object_unref(layout);
     return {static_cast<double>(logical.width), static_cast<double>(logical.height)};
+}
+
+TextSize TextMeasurer::measureWrapped(const std::string& text, const TextStyle& style, double width, bool markup,
+                                      bool wordOnly) const {
+    PangoLayout* layout = makeWrappedLayout(cr_, text, style, width, markup, wordOnly);
+    PangoRectangle logical;
+    pango_layout_get_pixel_extents(layout, nullptr, &logical);
+    g_object_unref(layout);
+    return {static_cast<double>(logical.width), static_cast<double>(logical.height)};
+}
+
+double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& style) const {
+    PangoLayout* layout = makeLayout(cr_, text, style);
+    PangoRectangle logical;
+    pango_layout_get_extents(layout, nullptr, &logical);
+    g_object_unref(layout);
+    return logical.width / static_cast<double>(PANGO_SCALE);
+}
+
+double TextMeasurer::lineHeight(const TextStyle& style) const {
+    const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations;
+    for (const auto& [k, v] : lineHeights_) {
+        if (k == key) return v;
+    }
+    PangoLayout* layout = makeLayout(cr_, "", style);
+    PangoContext* context = pango_layout_get_context(layout);
+    const PangoFontDescription* desc = pango_layout_get_font_description(layout);
+    PangoFontMetrics* metrics = pango_context_get_metrics(context, desc, nullptr);
+    double height = pango_font_metrics_get_height(metrics) / static_cast<double>(PANGO_SCALE);
+    if (height <= 0) {
+        height = (pango_font_metrics_get_ascent(metrics) + pango_font_metrics_get_descent(metrics))
+               / static_cast<double>(PANGO_SCALE);
+    }
+    pango_font_metrics_unref(metrics);
+    g_object_unref(layout);
+    height = std::ceil(height - 0.01);
+    if (lineHeights_.size() >= 32) lineHeights_.erase(lineHeights_.begin());
+    lineHeights_.emplace_back(key, height);
+    return height;
 }
 
 TextMeasure TextMeasurer::measurer() const {

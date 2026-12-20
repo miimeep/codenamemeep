@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 struct xkb_context;
 struct xkb_keymap;
@@ -25,6 +26,10 @@ public:
     // Keysym for an evdev key code, or 0 without a keymap.
     uint32_t keysym(uint32_t evdevKey) const;
     KeyModifiers modifiers() const;
+    // Text the key produces (UTF-8), empty for none.
+    std::string utf8(uint32_t evdevKey) const;
+    // Whether the keymap marks the key as repeating.
+    bool repeats(uint32_t evdevKey) const;
     bool ready() const { return state_ != nullptr; }
 
 private:

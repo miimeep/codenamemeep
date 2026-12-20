@@ -44,6 +44,17 @@ void XkbKeyboard::updateModifiers(uint32_t depressed, uint32_t latched, uint32_t
     if (state_) xkb_state_update_mask(state_, depressed, latched, locked, 0, 0, group);
 }
 
+std::string XkbKeyboard::utf8(uint32_t evdevKey) const {
+    if (!state_) return {};
+    char buf[64];
+    const int n = xkb_state_key_get_utf8(state_, evdevKey + 8, buf, sizeof buf);
+    return n > 0 && static_cast<size_t>(n) < sizeof buf ? std::string(buf, static_cast<size_t>(n)) : std::string{};
+}
+
+bool XkbKeyboard::repeats(uint32_t evdevKey) const {
+    return keymap_ && xkb_keymap_key_repeats(keymap_, evdevKey + 8);
+}
+
 uint32_t XkbKeyboard::keysym(uint32_t evdevKey) const {
     return state_ ? xkb_state_key_get_one_sym(state_, evdevKey + 8) : 0;
 }

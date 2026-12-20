@@ -25,6 +25,14 @@ public:
     std::filesystem::path generatedColorsFile() const;
     std::filesystem::path videosDir() const;
     std::filesystem::path ipcSocket() const;
+    // xdg-user-dirs PICTURES (Directories.pictures).
+    std::filesystem::path picturesDir() const;
+    // Directories.booruPreviews/booruDownloads/booruDownloadsNsfw. Previews
+    // use this daemon's own cache dir so a running Quickshell (which wipes its
+    // copy on start) never races it.
+    std::filesystem::path booruPreviewsDir() const;
+    std::filesystem::path booruDownloadsDir() const;
+    std::filesystem::path booruDownloadsNsfwDir() const;
 
     // Bundled data (config/state defaults and translations).
     std::filesystem::path dataDir() const;

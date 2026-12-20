@@ -1,6 +1,8 @@
 #include "foundation/paths.h"
 
 #include <cstdlib>
+#include <fstream>
+#include <string>
 
 namespace codenamemeep {
 
@@ -54,6 +56,33 @@ fs::path Paths::videosDir() const {
 
 fs::path Paths::ipcSocket() const {
     return runtimeDir / "codenamemeep.sock";
+}
+
+// $XDG_CONFIG_HOME/user-dirs.dirs: XDG_PICTURES_DIR="$HOME/Pictures"
+fs::path Paths::picturesDir() const {
+    std::ifstream in(configHome / "user-dirs.dirs");
+    std::string line;
+    const std::string key = "XDG_PICTURES_DIR=";
+    while (std::getline(in, line)) {
+        if (line.rfind(key, 0) != 0) continue;
+        std::string value = line.substr(key.size());
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
+        if (value.rfind("$HOME", 0) == 0) value = home.string() + value.substr(5);
+        if (!value.empty() && value.front() == '/') return fs::path(value);
+    }
+    return home / "Pictures";
+}
+
+fs::path Paths::booruPreviewsDir() const {
+    return cacheHome / "codenamemeep" / "media" / "boorus";
+}
+
+fs::path Paths::booruDownloadsDir() const {
+    return picturesDir() / "homework";
+}
+
+fs::path Paths::booruDownloadsNsfwDir() const {
+    return picturesDir() / "homework" / "🌶️";
 }
 
 fs::path Paths::dataDir() const {
