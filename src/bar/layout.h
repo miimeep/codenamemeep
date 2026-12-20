@@ -14,39 +14,9 @@
 #include "bar/system.h"
 #include "foundation/store.h"
 #include "foundation/theme.h"
+#include "ui/types.h"
 
 namespace codenamemeep {
-
-struct Rect {
-    double x = 0;
-    double y = 0;
-    double w = 0;
-    double h = 0;
-
-    bool contains(double px, double py) const;
-    double right() const { return x + w; }
-    double bottom() const { return y + h; }
-    double cx() const { return x + w / 2; }
-    double cy() const { return y + h / 2; }
-};
-
-struct TextStyle {
-    std::string family;
-    double pixelSize = 15;
-    std::string variations;  // "wght=450,wdth=100" style; empty for none
-};
-
-struct TextSize {
-    double width = 0;
-    double height = 0;
-};
-
-using TextMeasure = std::function<TextSize(const std::string& text, const TextStyle& style)>;
-
-// StyledText: digit-only strings use the numbers family without axes.
-TextStyle styledText(const Theme& theme, const std::string& text, double pixelSize);
-// MaterialSymbol: FILL/opsz axes and the fill-dependent weight.
-TextStyle materialSymbol(const Theme& theme, double iconSize, double fill, int weightOverride = 0);
 
 // Everything the bar shows that is not config/theme.
 struct BarInputs {

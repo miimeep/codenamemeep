@@ -10,6 +10,7 @@
 
 #include "bar/layout.h"
 #include "bar/svgicon.h"
+#include "ui/paint.h"
 #include "foundation/i18n.h"
 #include "foundation/store.h"
 #include "foundation/theme.h"
@@ -27,7 +28,6 @@ struct RenderContext {
 class BarRenderer {
 public:
     explicit BarRenderer(std::filesystem::path iconsDir);
-    ~BarRenderer();
     BarRenderer(const BarRenderer&) = delete;
     BarRenderer& operator=(const BarRenderer&) = delete;
 
@@ -38,8 +38,7 @@ public:
 
 private:
     std::filesystem::path iconsDir_;
-    cairo_surface_t* measureSurface_ = nullptr;
-    cairo_t* measureCr_ = nullptr;
+    TextMeasurer textMeasurer_;
     // Single-entry icon cache: the bar shows one SVG icon at a time.
     std::string iconName_;
     SvgIcon icon_;

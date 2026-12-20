@@ -98,9 +98,81 @@ needed because the system does not ship the `wlr-protocols` package here.
    Verification: `meson setup --reconfigure build && ninja -C build` with zero warnings;
    `meson test -C build --print-errorlogs` passes (foundation, bar).
 
-3. **Left sidebar host.** `SidebarLeft.qml` + `SidebarLeftContent.qml`: two tabs
-   (Anime, Converter), Ctrl+PageUp/Down tab switching, file-dialog guard, custom-size
-   overlay click-to-commit.
+3. **Left sidebar host. DONE.** Port of `SidebarLeft.qml`, `SidebarLeftContent.qml` and
+   `common/widgets/SecondaryTab{Bar,Button}.qml` (the `dot-changes/` arch and gentoo copies
+   and the live `ii/` files are identical). Sizes, colors and fonts come from the Module 1
+   `Theme`.
+
+   - `src/sidebar/left`: pure geometry, hit testing and key mapping.
+     - Background inset `hyprlandGapsOut` on top and left, `sidebarWidth - gapsOut -
+       elevationMargin` wide, radius `screenRounding - gapsOut + 1`, `colLayer0Border` border,
+       and the shadow.
+     - Content uses 10 px padding and spacing. The tab bar is 42 px with Basic-style
+       1 px spacing between tabs; each tab background is inset 3 px.
+     - The indicator uses `width / count` with 8 px padding, is 3 px tall with rounded top
+       corners, and sits on a 1 px `colOutlineVariant` line. The page backdrop is
+       `colLayer1` at `rounding.normal`.
+   - `src/sidebar/left_render`: Cairo drawing. Hover tint is `colOnSurface` at 5% on
+     unchecked tabs; checked tabs use `colPrimary` with a filled icon.
+   - Window (`main.cpp`):
+     - layer-shell TOP, namespace `quickshell:sidebarLeft` (your Hyprland "slide left" and
+       blur rules apply), anchored top/left/bottom, no output (the compositor picks the
+       focused one).
+     - Keyboard is OnDemand; the input mask is the background; scale comes from
+       `wl_surface.enter`.
+     - Exclusive zone is `pin ? sidebarWidth : 0`.
+   - Behavior:
+     - Esc closes; Ctrl+O extends; Ctrl+D detaches; Ctrl+P pins, including the
+       cursor-dodge workaround via `j/cursorpos` and `hl.dsp.cursor.move`, restored 10 ms
+       later.
+     - Ctrl+PageUp/PageDown and the tab-bar wheel switch tabs without wrapping; tabs
+       switch on press.
+   - Detached `FloatingWindow`: an xdg toplevel. It handles only Ctrl+D plus the tab keys;
+     closing it closes the sidebar, and `extend` resets on detach and reattach.
+   - `GlobalFocusGrab` via `hyprland_focus_grab_v1`:
+     - The sidebar is dismissable, and the bars join the grab while the sidebar has
+       keyboard focus.
+     - `cleared` closes the sidebar unless `fileDialogActive`, and a file dialog removes
+       the grab.
+     - While `editingCustomSize` is set, the overlay turns any press inside the sidebar
+       into a commit. The flag's owner (VideoCompressor) arrives in Module 8.
+   - IPC: `sidebarLeft toggle|open|close` (the QML IpcHandler), `sidebarLeft detach` (the
+     `sidebarLeftToggleDetach` shortcut, until Module 12 binds the global shortcuts), and
+     `sidebarLeft state`. The bar's left-side click opens and closes it.
+   - Shared code moved to `src/ui/`: `types` (Rect, text styles, key modifiers), `paint`
+     (rounded rects, per-corner radii, borders, shadow, Pango text with the pinned opsz,
+     `TextMeasurer`), `shm` (memfd buffer sets), `keyboard` (xkbcommon).
+   - Verified live on Hyprland:
+     - Pixel edges match the QML sidebar within 1 px: background, border, tab
+       icons/text, indicator rows 94–96, line, page top.
+     - Every key path was driven with `wtype`.
+     - Hover, tab click, wheel, bar toggle and click-outside dismiss were driven with a
+       scratch virtual-pointer client.
+     - Detach and reattach checked against `hyprctl clients`; pin reserved
+       `[750,40,0,0]` and the cursor returned to its original position.
+   - Memory (RSS, daemon alone):
+     - Closed: 33.3 MB (5.9 MB anonymous). No sidebar surface, buffer, `wl_keyboard` or
+       xkb keymap exists while closed.
+     - Open: 36.0 MB (one 470×1000 shm buffer, about 1.9 MB). Open and extended: 37.3 MB.
+     - After closing: 34.4 MB. The buffer and keymap are freed; anonymous memory
+       plateaus at about 6.7 MB over 150 open/close cycles (heap high-water mark, no
+       growth).
+     - Tradeoff: the layer surface's width follows `extend` (470 px, or 760 px when
+       extended) instead of always being 760 px wide like the QML PanelWindow. This saves
+       about 1.1 MB per buffer at the same visible result.
+   - Deferred:
+     - Tab pages (Anime: Modules 4–5; Converter: Modules 6–8) and SwipeView drag.
+     - Animations (ripple, indicator slide, width Behavior); Hyprland's layer animation
+       covers open and close.
+     - Pointing-hand cursor (cursor-shape-v1) and key repeat (needed only once text
+       fields exist; will use timerfd).
+     - Global shortcuts (Module 12).
+     - The detached window uses app id and title `codenamemeep` instead of
+       `org.quickshell`/`quickshell`; no rule matches either.
+
+   Verification: `ninja -C build` with zero warnings; `meson test -C build
+   --print-errorlogs` passes (foundation, bar, sidebar).
+
 4. **Booru service.** `services/Booru.qml` + `BooruResponseData.qml`: yande.re,
    Konachan, Zerochan, Danbooru, Gelbooru; tag suggestions, pagination, NSFW state,
    `/key` API suffix persisted, HTTP via `curl` (no QML `XMLHttpRequest`).
@@ -139,3 +211,6 @@ needed because the system does not ship the `wlr-protocols` package here.
   hidden surfaces, avoid heavy dependencies, keep caches bounded, and drive everything from
   fds in the single poll() loop. Call out memory tradeoffs at visual milestones. Current
   tradeoff: `pactl subscribe` (5 MB) for event-driven mute state instead of polling `wpctl`.
+  Popup-like surfaces (sidebar, later overlays) are created on open and destroyed on
+  close together with their buffers; `wl_keyboard` and the xkb keymap are only bound
+  while such a surface exists.

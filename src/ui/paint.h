@@ -1,0 +1,59 @@
+// Cairo/Pango drawing primitives shared by all surfaces.
+#pragma once
+
+#include <cairo/cairo.h>
+
+#include <string>
+
+#include "foundation/color.h"
+#include "ui/types.h"
+
+typedef struct _PangoLayout PangoLayout;
+
+namespace codenamemeep {
+
+enum class HAlign { Left, Center };
+
+struct CornerRadii {
+    double topLeft = 0;
+    double topRight = 0;
+    double bottomRight = 0;
+    double bottomLeft = 0;
+};
+
+void setColor(cairo_t* cr, const Color& c);
+Color withAlpha(Color c, double factor);
+// Rectangle radius, clamped to half the smaller side like QtQuick.
+void roundedRect(cairo_t* cr, const Rect& r, double radius);
+void roundedRect(cairo_t* cr, const Rect& r, CornerRadii radii);
+void fillRounded(cairo_t* cr, const Rect& r, double radius, const Color& c);
+void fillRounded(cairo_t* cr, const Rect& r, CornerRadii radii, const Color& c);
+// Rectangle { border.width: 1 }: the border is drawn inside the item.
+void strokeRoundedBorder(cairo_t* cr, const Rect& r, double radius, const Color& c);
+// Approximates StyledRectangularShadow (blur 9, spread 1, offset 0,1).
+void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, double blur);
+
+// Pango layout for `style`, with the font's default optical size pinned the
+// way Qt renders variable fonts. Caller unrefs.
+PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& style);
+// StyledText: vertically centred in `box`; elided on the right when `elide`.
+void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
+              const Color& color, HAlign align, bool elide);
+
+// Pango metrics on a 1x1 scratch surface.
+class TextMeasurer {
+public:
+    TextMeasurer();
+    ~TextMeasurer();
+    TextMeasurer(const TextMeasurer&) = delete;
+    TextMeasurer& operator=(const TextMeasurer&) = delete;
+
+    TextSize measure(const std::string& text, const TextStyle& style) const;
+    TextMeasure measurer() const;
+
+private:
+    cairo_surface_t* surface_ = nullptr;
+    cairo_t* cr_ = nullptr;
+};
+
+}  // namespace codenamemeep

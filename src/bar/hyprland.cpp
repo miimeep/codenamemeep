@@ -333,4 +333,17 @@ std::string focusRelativeWorkspaceDispatch(int delta) {
     return std::string("hl.dsp.focus({workspace = \"") + (delta > 0 ? "r+1" : "r-1") + "\"})";
 }
 
+std::string moveCursorDispatch(int x, int y) {
+    return "hl.dsp.cursor.move({x = " + std::to_string(x) + ", y = " + std::to_string(y) + "})";
+}
+
+bool parseCursorPosJson(const std::string& text, int& x, int& y) {
+    const json value = json::parse(text, nullptr, false);
+    if (!value.is_object() || !value.contains("x") || !value.contains("y")) return false;
+    if (!value["x"].is_number() || !value["y"].is_number()) return false;
+    x = value["x"].get<int>();
+    y = value["y"].get<int>();
+    return true;
+}
+
 }  // namespace codenamemeep

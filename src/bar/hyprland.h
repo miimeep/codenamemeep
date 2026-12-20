@@ -97,5 +97,9 @@ bool hyprlandDispatch(const std::filesystem::path& runtimeDir, const std::string
 // The exact dispatch strings used by Workspaces.qml (Lua config syntax).
 std::string focusWorkspaceDispatch(int workspaceId);
 std::string focusRelativeWorkspaceDispatch(int delta);
+// `hyprctl dispatch movecursor X Y` in Lua syntax (SidebarLeft pin workaround).
+std::string moveCursorDispatch(int x, int y);
+// `j/cursorpos` reply: {"x": .., "y": ..}.
+bool parseCursorPosJson(const std::string& text, int& x, int& y);
 
 }  // namespace codenamemeep

@@ -9,14 +9,19 @@ wayland_client = dependency('wayland-client')
 cairo = dependency('cairo')
 pangocairo = dependency('pangocairo')
 harfbuzz = dependency('harfbuzz')
+xkbcommon = dependency('xkbcommon')
 nlohmann_json = dependency('nlohmann_json')
 scanner = find_program('wayland-scanner')
 
-xdg_xml = '/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml'
+# Protocol XML only (build time); no runtime libraries.
+wayland_protocols_dir = dependency('wayland-protocols').get_variable(pkgconfig: 'pkgdatadir')
+hyprland_protocols_dir = dependency('hyprland-protocols').get_variable(pkgconfig: 'pkgdatadir')
+xdg_xml = wayland_protocols_dir / 'stable/xdg-shell/xdg-shell.xml'
 layer_xml = meson.project_source_root() / 'protocols/wlr-layer-shell-unstable-v1.xml'
+focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
 
 generated = []
-foreach xml : [xdg_xml, layer_xml]
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -58,6 +63,18 @@ foundation_dep = declare_dependency(
   compile_args: foundation_args,
 )
 
+ui_lib = static_library('ui',
+  files('src/ui/types.cpp', 'src/ui/paint.cpp'),
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+  include_directories: include_directories('src'),
+)
+
+ui_dep = declare_dependency(
+  link_with: ui_lib,
+  include_directories: include_directories('src'),
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+)
+
 bar_sources = files(
   'src/bar/hyprland.cpp',
   'src/bar/layout.cpp',
@@ -69,20 +86,34 @@ bar_sources = files(
 
 bar_lib = static_library('bar',
   bar_sources,
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+  dependencies: [ui_dep],
   include_directories: include_directories('src'),
 )
 
 bar_dep = declare_dependency(
   link_with: bar_lib,
   include_directories: include_directories('src'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+  dependencies: [ui_dep],
+)
+
+sidebar_lib = static_library('sidebar',
+  files('src/sidebar/left.cpp', 'src/sidebar/left_render.cpp'),
+  dependencies: [ui_dep, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+sidebar_dep = declare_dependency(
+  link_with: sidebar_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, xkbcommon],
 )
 
 executable('codenamemeep',
   'src/main.cpp',
+  'src/ui/keyboard.cpp',
+  'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -96,6 +127,12 @@ bar_test = executable('bar-test',
   dependencies: [bar_dep],
 )
 test('bar', bar_test)
+
+sidebar_test = executable('sidebar-test',
+  'tests/sidebar_test.cpp',
+  dependencies: [bar_dep, sidebar_dep],
+)
+test('sidebar', sidebar_test)
 
 install_data(
   'data/config.default.json',

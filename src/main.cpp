@@ -21,7 +21,6 @@
 #include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/signalfd.h>
 #include <sys/un.h>
@@ -40,6 +39,10 @@
 #include "foundation/paths.h"
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
+#include "sidebar/left.h"
+#include "sidebar/left_render.h"
+#include "ui/keyboard.h"
+#include "ui/shm.h"
 
 using namespace codenamemeep;
 
@@ -49,6 +52,7 @@ using namespace codenamemeep;
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #undef namespace
 #include "xdg-shell-client-protocol.h"
+#include "hyprland-focus-grab-v1-client-protocol.h"
 
 namespace {
 
@@ -100,29 +104,37 @@ struct Output {
     bool done = false;
 };
 
-struct ShmBuffer {
-    wl_buffer* buffer = nullptr;
-    cairo_surface_t* surface = nullptr;
-    void* memory = nullptr;
-    size_t size = 0;
-    int width = 0;
-    int height = 0;
-    bool busy = false;
-};
+enum class SurfaceKind { Bar, SidebarLeft };
 
-struct BarWindow {
+// Per-wl_surface drawing and pointer state shared by every window type.
+struct Surface {
+    explicit Surface(SurfaceKind k) : kind(k) {}
+    virtual ~Surface() = default;
+
+    SurfaceKind kind;
     App* app = nullptr;
-    Output* output = nullptr;
     wl_surface* surface = nullptr;
-    zwlr_layer_surface_v1* layer = nullptr;
     wl_callback* frame = nullptr;
-    std::vector<std::unique_ptr<ShmBuffer>> buffers;
+    ShmBufferSet buffers;
 
     uint32_t width = 0;
     uint32_t height = 0;
     bool configured = false;
     bool needsDraw = true;
     int32_t bufferScale = 1;
+
+    // Pointer over this surface.
+    bool pointerInside = false;
+    double pointerX = -1;
+    double pointerY = -1;
+    bool pointerPressed = false;
+    double axisAccumulator = 0;
+};
+
+struct BarWindow : Surface {
+    BarWindow() : Surface(SurfaceKind::Bar) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
 
     // Applied layer-shell state, to avoid re-sending unchanged requests.
     int appliedHeight = -1;
@@ -131,20 +143,37 @@ struct BarWindow {
     int appliedMarginRight = 0;
     int appliedMarginBottom = 0;
 
-    // Pointer over this surface.
-    bool pointerInside = false;
-    double pointerX = -1;
-    double pointerY = -1;
-    bool pointerPressed = false;
     BarHit pressedHit;
-    double axisAccumulator = 0;
+};
+
+// SidebarLeft.qml: the PanelWindow (attached) or the FloatingWindow
+// (detached). Exists only while GlobalStates.sidebarLeftOpen.
+struct SidebarLeftWindow : Surface {
+    SidebarLeftWindow() : Surface(SurfaceKind::SidebarLeft) {}
+    bool detached = false;
+    zwlr_layer_surface_v1* layer = nullptr;
+    xdg_surface* xdgSurface = nullptr;
+    xdg_toplevel* toplevel = nullptr;
+    int32_t outputScale = 1;  // from wl_surface.enter (no fixed output)
+    double appliedWidth = -1;
+    int appliedZone = -1;
+    bool mapped = false;
+    bool keyboardFocus = false;
+    int hoveredTab = -1;
+    hyprland_focus_grab_v1* grab = nullptr;
+    std::vector<wl_surface*> grabSurfaces;
 };
 
 struct Seat {
     App* app = nullptr;
     wl_seat* seat = nullptr;
+    uint32_t capabilities = 0;
     wl_pointer* pointer = nullptr;
-    BarWindow* focus = nullptr;
+    Surface* focus = nullptr;
+    // Bound only while a keyboard-interactive surface exists.
+    wl_keyboard* keyboard = nullptr;
+    std::unique_ptr<XkbKeyboard> xkb;
+    Surface* keyboardFocus = nullptr;
 };
 
 struct App {
@@ -153,8 +182,11 @@ struct App {
     wl_compositor* compositor = nullptr;
     wl_shm* shm = nullptr;
     zwlr_layer_shell_v1* layerShell = nullptr;
+    xdg_wm_base* wmBase = nullptr;
+    hyprland_focus_grab_manager_v1* focusGrabManager = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<BarWindow>> bars;
+    std::unique_ptr<SidebarLeftWindow> sidebarLeft;
     std::vector<std::unique_ptr<Seat>> seats;
     bool running = true;
 
@@ -178,6 +210,14 @@ struct App {
     bool superHeld = false;
     bool superTimerActive = false;
     Clock::time_point superDeadline{};
+
+    // SidebarLeft.qml state and the pin cursor-dodge workaround.
+    SidebarLeftState sidebarLeftState;
+    std::vector<SidebarLeftTab> sidebarLeftTabList;
+    bool cursorRestorePending = false;
+    Clock::time_point cursorRestoreAt{};
+    int cursorRestoreX = 0;
+    int cursorRestoreY = 0;
 
     // Services.
     HyprlandSnapshot hypr;
@@ -211,6 +251,7 @@ struct App {
 
 void markRedraw(App& app) {
     for (auto& bar : app.bars) bar->needsDraw = true;
+    if (app.sidebarLeft) app.sidebarLeft->needsDraw = true;
 }
 
 // ---------------------------------------------------------------- layout
@@ -250,70 +291,15 @@ std::string leftIconName(const App& app) {
 
 // ---------------------------------------------------------------- buffers
 
-void destroyBuffer(ShmBuffer& buffer) {
-    if (buffer.surface) cairo_surface_destroy(buffer.surface);
-    if (buffer.buffer) wl_buffer_destroy(buffer.buffer);
-    if (buffer.memory) munmap(buffer.memory, buffer.size);
-    buffer = ShmBuffer{};
-}
-
-void bufferRelease(void* data, wl_buffer*) {
-    static_cast<ShmBuffer*>(data)->busy = false;
-}
-const wl_buffer_listener kBufferListener = {bufferRelease};
-
-ShmBuffer* acquireBuffer(App& app, BarWindow& bar, int width, int height) {
-    for (auto& buffer : bar.buffers) {
-        if (!buffer->busy && buffer->width == width && buffer->height == height) return buffer.get();
-    }
-    // Drop idle buffers of a stale size before allocating.
-    bar.buffers.erase(std::remove_if(bar.buffers.begin(), bar.buffers.end(),
-                                     [](const std::unique_ptr<ShmBuffer>& b) {
-                                         if (b->busy) return false;
-                                         destroyBuffer(*b);
-                                         return true;
-                                     }),
-                      bar.buffers.end());
-
-    const int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, width);
-    if (stride <= 0 || height <= 0) return nullptr;
-    const size_t size = static_cast<size_t>(stride) * static_cast<size_t>(height);
-    const int fd = memfd_create("codenamemeep-bar", MFD_CLOEXEC);
-    if (fd < 0) return nullptr;
-    if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
-        close(fd);
-        return nullptr;
-    }
-    void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (memory == MAP_FAILED) {
-        close(fd);
-        return nullptr;
-    }
-    wl_shm_pool* pool = wl_shm_create_pool(app.shm, fd, static_cast<int32_t>(size));
-    close(fd);
-    auto buffer = std::make_unique<ShmBuffer>();
-    buffer->buffer = wl_shm_pool_create_buffer(pool, 0, width, height, stride, WL_SHM_FORMAT_ARGB8888);
-    wl_shm_pool_destroy(pool);
-    buffer->surface = cairo_image_surface_create_for_data(static_cast<unsigned char*>(memory),
-                                                          CAIRO_FORMAT_ARGB32, width, height, stride);
-    buffer->memory = memory;
-    buffer->size = size;
-    buffer->width = width;
-    buffer->height = height;
-    wl_buffer_add_listener(buffer->buffer, &kBufferListener, buffer.get());
-    bar.buffers.push_back(std::move(buffer));
-    return bar.buffers.back().get();
-}
-
 // ---------------------------------------------------------------- drawing
 
 void frameDone(void* data, wl_callback* callback, uint32_t);
 const wl_callback_listener kFrameListener = {frameDone};
 
 void frameDone(void* data, wl_callback* callback, uint32_t) {
-    auto* bar = static_cast<BarWindow*>(data);
+    auto* target = static_cast<Surface*>(data);
     wl_callback_destroy(callback);
-    bar->frame = nullptr;
+    target->frame = nullptr;
 }
 
 // Sends anchor/size/margins/zone when they changed. Returns true if the
@@ -358,7 +344,7 @@ void drawBar(App& app, BarWindow& bar) {
     const int32_t scale = bar.output ? std::max(1, bar.output->scale) : 1;
     const int width = static_cast<int>(bar.width) * scale;
     const int height = layout.windowHeight * scale;
-    ShmBuffer* buffer = acquireBuffer(app, bar, width, height);
+    ShmBuffer* buffer = bar.buffers.acquire(app.shm, width, height);
     if (!buffer) return;
 
     cairo_t* cr = cairo_create(buffer->surface);
@@ -381,7 +367,7 @@ void drawBar(App& app, BarWindow& bar) {
         bar.bufferScale = scale;
     }
     bar.frame = wl_surface_frame(bar.surface);
-    wl_callback_add_listener(bar.frame, &kFrameListener, &bar);
+    wl_callback_add_listener(bar.frame, &kFrameListener, static_cast<Surface*>(&bar));
     wl_surface_attach(bar.surface, buffer->buffer, 0, 0);
     wl_surface_damage_buffer(bar.surface, 0, 0, width, height);
     wl_surface_commit(bar.surface);
@@ -440,7 +426,6 @@ void destroyBarWindow(App& app, BarWindow& bar) {
     if (bar.frame) wl_callback_destroy(bar.frame);
     if (bar.layer) zwlr_layer_surface_v1_destroy(bar.layer);
     if (bar.surface) wl_surface_destroy(bar.surface);
-    for (auto& buffer : bar.buffers) destroyBuffer(*buffer);
     bar.frame = nullptr;
     bar.layer = nullptr;
     bar.surface = nullptr;
@@ -467,6 +452,360 @@ void syncBars(App& app) {
         const bool exists = std::any_of(app.bars.begin(), app.bars.end(),
                                         [&](const auto& bar) { return bar->output == output.get(); });
         if (!exists) createBarWindow(app, *output);
+    }
+}
+
+// ---------------------------------------------------------------- left sidebar
+
+void syncKeyboards(App& app);
+
+Output* outputFor(App& app, wl_output* output) {
+    for (auto& candidate : app.outputs) {
+        if (candidate->output == output) return candidate.get();
+    }
+    return nullptr;
+}
+
+void sidebarSurfaceEnter(void* data, wl_surface*, wl_output* output) {
+    auto& win = *static_cast<SidebarLeftWindow*>(data);
+    if (Output* entered = outputFor(*win.app, output)) {
+        const int32_t scale = std::max(1, entered->scale);
+        if (scale != win.outputScale) {
+            win.outputScale = scale;
+            win.needsDraw = true;
+        }
+    }
+}
+void sidebarSurfaceLeave(void*, wl_surface*, wl_output*) {}
+void sidebarPreferredScale(void*, wl_surface*, int32_t) {}        // wl_surface v6; we bind v4
+void sidebarPreferredTransform(void*, wl_surface*, uint32_t) {}  // wl_surface v6
+const wl_surface_listener kSidebarSurfaceListener = {
+    sidebarSurfaceEnter, sidebarSurfaceLeave, sidebarPreferredScale, sidebarPreferredTransform,
+};
+
+void sidebarLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<SidebarLeftWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+
+void sidebarLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<SidebarLeftWindow*>(data)->app->sidebarLeftOpen = false;
+}
+
+const zwlr_layer_surface_v1_listener kSidebarLayerListener = {sidebarLayerConfigure, sidebarLayerClosed};
+
+void sidebarXdgConfigure(void* data, xdg_surface* surface, uint32_t serial) {
+    auto& win = *static_cast<SidebarLeftWindow*>(data);
+    xdg_surface_ack_configure(surface, serial);
+    win.configured = true;
+    win.needsDraw = true;
+}
+const xdg_surface_listener kSidebarXdgListener = {sidebarXdgConfigure};
+
+void sidebarToplevelConfigure(void* data, xdg_toplevel*, int32_t width, int32_t height, wl_array*) {
+    auto& win = *static_cast<SidebarLeftWindow*>(data);
+    // 0 means "client decides": FloatingWindow then uses its content size,
+    // which for this sidebar is the attached panel's.
+    if (width > 0) win.width = static_cast<uint32_t>(width);
+    if (height > 0) win.height = static_cast<uint32_t>(height);
+}
+void sidebarToplevelClose(void* data, xdg_toplevel*) {
+    // FloatingWindow.onVisibleChanged: closing the window closes the sidebar.
+    static_cast<SidebarLeftWindow*>(data)->app->sidebarLeftOpen = false;
+}
+void sidebarToplevelBounds(void*, xdg_toplevel*, int32_t, int32_t) {}
+void sidebarToplevelCapabilities(void*, xdg_toplevel*, wl_array*) {}
+const xdg_toplevel_listener kSidebarToplevelListener = {
+    sidebarToplevelConfigure, sidebarToplevelClose, sidebarToplevelBounds, sidebarToplevelCapabilities,
+};
+
+void wmBasePing(void*, xdg_wm_base* base, uint32_t serial) {
+    xdg_wm_base_pong(base, serial);
+}
+const xdg_wm_base_listener kWmBaseListener = {wmBasePing};
+
+void destroySidebarGrab(SidebarLeftWindow& win) {
+    if (win.grab) hyprland_focus_grab_v1_destroy(win.grab);
+    win.grab = nullptr;
+    win.grabSurfaces.clear();
+}
+
+void createSidebarLeft(App& app) {
+    const SidebarLeftState& state = app.sidebarLeftState;
+    if (state.detach && !app.wmBase) return;
+    auto win = std::make_unique<SidebarLeftWindow>();
+    win->app = &app;
+    win->detached = state.detach;
+    win->surface = wl_compositor_create_surface(app.compositor);
+    wl_surface_add_listener(win->surface, &kSidebarSurfaceListener, win.get());
+    if (win->detached) {
+        win->xdgSurface = xdg_wm_base_get_xdg_surface(app.wmBase, win->surface);
+        xdg_surface_add_listener(win->xdgSurface, &kSidebarXdgListener, win.get());
+        win->toplevel = xdg_surface_get_toplevel(win->xdgSurface);
+        xdg_toplevel_add_listener(win->toplevel, &kSidebarToplevelListener, win.get());
+        xdg_toplevel_set_title(win->toplevel, "codenamemeep");
+        xdg_toplevel_set_app_id(win->toplevel, "codenamemeep");
+        win->width = static_cast<uint32_t>(app.theme.sizes.sidebarWidth);
+        win->height = static_cast<uint32_t>(app.theme.sizes.sidebarWidth * 2);
+    } else {
+        // PanelWindow: no screen set, so the compositor picks the focused output.
+        win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, nullptr,
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell:sidebarLeft");
+        zwlr_layer_surface_v1_add_listener(win->layer, &kSidebarLayerListener, win.get());
+        zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
+                                                         | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                         | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+        // Hyprland 0.49+: OnDemand (Exclusive breaks click-outside-to-close).
+        zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer,
+                                                         ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
+        win->appliedWidth = sidebarLeftWindowWidth(app.theme, state.extend);
+        zwlr_layer_surface_v1_set_size(win->layer, static_cast<uint32_t>(std::lround(win->appliedWidth)), 0);
+        // exclusiveZone: root.pin ? sidebarWidth : 0 (ExclusionMode.Normal)
+        const double sidebarWidth = state.extend ? app.theme.sizes.sidebarWidthExtended : app.theme.sizes.sidebarWidth;
+        win->appliedZone = state.pin ? static_cast<int>(std::lround(sidebarWidth)) : 0;
+        zwlr_layer_surface_v1_set_exclusive_zone(win->layer, win->appliedZone);
+    }
+    wl_surface_commit(win->surface);
+    app.sidebarLeft = std::move(win);
+}
+
+void destroySidebarLeft(App& app) {
+    if (!app.sidebarLeft) return;
+    SidebarLeftWindow& win = *app.sidebarLeft;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    destroySidebarGrab(win);
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.toplevel) xdg_toplevel_destroy(win.toplevel);
+    if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.sidebarLeft.reset();  // nothing of the window stays allocated while closed
+}
+
+// Loader/visible semantics: the window exists only while open, and is
+// rebuilt when switching between attached and detached.
+void syncSidebarLeft(App& app) {
+    const bool wanted = app.sidebarLeftOpen;
+    if (app.sidebarLeft && (!wanted || app.sidebarLeft->detached != app.sidebarLeftState.detach)) {
+        destroySidebarLeft(app);
+    }
+    if (wanted && !app.sidebarLeft) createSidebarLeft(app);
+    if (wanted && !app.sidebarLeft) app.sidebarLeftOpen = false;  // could not create (no xdg_wm_base)
+    syncKeyboards(app);
+}
+
+SidebarLeftLayout sidebarLayoutFor(const App& app, const SidebarLeftWindow& win) {
+    return computeSidebarLeftLayout(app.theme, app.sidebarLeftState, app.sidebarLeftTabList, win.width, win.height,
+                                    app.renderer->measurer());
+}
+
+void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
+    if (!win.configured || win.frame || win.width == 0 || win.height == 0) return;
+    const SidebarLeftLayout layout = sidebarLayoutFor(app, win);
+    if (!win.detached) {
+        if (layout.windowWidth != win.appliedWidth) {
+            zwlr_layer_surface_v1_set_size(win.layer, static_cast<uint32_t>(std::lround(layout.windowWidth)), 0);
+            win.appliedWidth = layout.windowWidth;
+        }
+        if (layout.exclusiveZone != win.appliedZone) {
+            zwlr_layer_surface_v1_set_exclusive_zone(win.layer, layout.exclusiveZone);
+            win.appliedZone = layout.exclusiveZone;
+        }
+        if (static_cast<uint32_t>(std::lround(layout.windowWidth)) != win.width) {
+            wl_surface_commit(win.surface);  // wait for the matching configure
+            win.configured = false;
+            return;
+        }
+    }
+
+    const int32_t scale = std::max(1, win.outputScale);
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    renderSidebarLeft(cr, layout, app.sidebarLeftState, app.sidebarLeftTabList,
+                      SidebarLeftPointer{win.pointerInside, win.pointerX, win.pointerY}, app.theme);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+
+    // `mask: Region { item: sidebarLeftBackground }`; the detached window takes all input.
+    if (!win.detached) {
+        wl_region* region = wl_compositor_create_region(app.compositor);
+        const Rect r = layout.background;
+        wl_region_add(region, static_cast<int32_t>(std::floor(r.x)), static_cast<int32_t>(std::floor(r.y)),
+                      static_cast<int32_t>(std::ceil(r.w)), static_cast<int32_t>(std::ceil(r.h)));
+        wl_surface_set_input_region(win.surface, region);
+        wl_region_destroy(region);
+    }
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+    win.mapped = true;
+}
+
+void sidebarGrabCleared(void* data, hyprland_focus_grab_v1*) {
+    // GlobalFocusGrab.dismiss(): clicked outside every grabbed surface.
+    auto& win = *static_cast<SidebarLeftWindow*>(data);
+    App& app = *win.app;
+    destroySidebarGrab(win);
+    if (!app.sidebarLeftState.fileDialogActive) app.sidebarLeftOpen = false;
+}
+const hyprland_focus_grab_v1_listener kSidebarGrabListener = {sidebarGrabCleared};
+
+// GlobalFocusGrab: the attached sidebar is "dismissable" while visible and no
+// file dialog is open. The bars ("persistent") join the grab while the
+// sidebar has keyboard focus, so clicking them does not dismiss it.
+void syncFocusGrab(App& app) {
+    SidebarLeftWindow* win = app.sidebarLeft.get();
+    if (!win) return;
+    const bool wanted = app.focusGrabManager && !win->detached && win->mapped
+                     && !app.sidebarLeftState.fileDialogActive;
+    if (!wanted) {
+        destroySidebarGrab(*win);
+        return;
+    }
+    std::vector<wl_surface*> desired = {win->surface};
+    if (win->keyboardFocus) {
+        for (auto& bar : app.bars) {
+            if (bar->surface) desired.push_back(bar->surface);
+        }
+    }
+    if (win->grab && desired == win->grabSurfaces) return;
+    if (!win->grab) {
+        win->grab = hyprland_focus_grab_manager_v1_create_grab(app.focusGrabManager);
+        hyprland_focus_grab_v1_add_listener(win->grab, &kSidebarGrabListener, win);
+    }
+    for (wl_surface* surface : win->grabSurfaces) {
+        if (std::find(desired.begin(), desired.end(), surface) == desired.end()) {
+            hyprland_focus_grab_v1_remove_surface(win->grab, surface);
+        }
+    }
+    for (wl_surface* surface : desired) {
+        if (std::find(win->grabSurfaces.begin(), win->grabSurfaces.end(), surface) == win->grabSurfaces.end()) {
+            hyprland_focus_grab_v1_add_surface(win->grab, surface);
+        }
+    }
+    hyprland_focus_grab_v1_commit(win->grab);
+    win->grabSurfaces = std::move(desired);
+}
+
+void toggleSidebarDetach(App& app) {
+    if (!app.sidebarLeftState.detach && !app.wmBase) return;
+    app.sidebarLeftState.detach = !app.sidebarLeftState.detach;
+    app.sidebarLeftState.extend = false;  // a fresh PanelWindow/FloatingWindow
+    syncSidebarLeft(app);
+}
+
+// SidebarLeft.togglePin(): when pinning, dodge the cursor to 9999,9999, pin,
+// then move it back 10 ms later (pinWithFunnyHyprlandWorkaroundProc).
+void toggleSidebarPin(App& app) {
+    SidebarLeftState& state = app.sidebarLeftState;
+    if (state.pin) {
+        state.pin = false;
+        markRedraw(app);
+        return;
+    }
+    int x = 0;
+    int y = 0;
+    if (parseCursorPosJson(hyprlandRequest(app.paths.runtimeDir, "j/cursorpos"), x, y)) {
+        hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(9999, 9999));
+        app.cursorRestorePending = true;
+        app.cursorRestoreAt = Clock::now() + std::chrono::milliseconds(10);
+        app.cursorRestoreX = x;
+        app.cursorRestoreY = y;
+    }
+    state.pin = true;
+    markRedraw(app);
+}
+
+void stepSidebarTab(App& app, int step) {
+    SidebarLeftState& state = app.sidebarLeftState;
+    const int next = sidebarLeftStepTab(state.currentTab, static_cast<int>(app.sidebarLeftTabList.size()), step);
+    if (next != state.currentTab) {
+        state.currentTab = next;
+        markRedraw(app);
+    }
+}
+
+void runSidebarKeyAction(App& app, SidebarLeftKeyAction action) {
+    switch (action) {
+        case SidebarLeftKeyAction::Close:
+            app.sidebarLeftOpen = false;
+            break;
+        case SidebarLeftKeyAction::ToggleExtend:
+            app.sidebarLeftState.extend = !app.sidebarLeftState.extend;
+            markRedraw(app);
+            break;
+        case SidebarLeftKeyAction::ToggleDetach:
+            toggleSidebarDetach(app);
+            break;
+        case SidebarLeftKeyAction::TogglePin:
+            toggleSidebarPin(app);
+            break;
+        case SidebarLeftKeyAction::NextTab:
+            stepSidebarTab(app, 1);
+            break;
+        case SidebarLeftKeyAction::PreviousTab:
+            stepSidebarTab(app, -1);
+            break;
+        case SidebarLeftKeyAction::None:
+            break;
+    }
+}
+
+void sidebarPointerMoved(App& app, SidebarLeftWindow& win) {
+    const SidebarLeftHit hit = hitTestSidebarLeft(sidebarLayoutFor(app, win), app.sidebarLeftState,
+                                                  win.pointerInside ? win.pointerX : -1, win.pointerY);
+    const int hovered = hit.region == SidebarLeftRegion::TabButton ? hit.index : -1;
+    if (hovered != win.hoveredTab) {
+        win.hoveredTab = hovered;
+        win.needsDraw = true;
+    }
+}
+
+void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
+    const SidebarLeftHit hit = hitTestSidebarLeft(sidebarLayoutFor(app, win), app.sidebarLeftState, win.pointerX,
+                                                  win.pointerY);
+    if (hit.region == SidebarLeftRegion::Overlay) {
+        // MouseArea { acceptedButtons: Left | Right | Middle; onPressed: commitVideoSize() }.
+        // The Converter (Module 8) commits its edit when this flag drops.
+        if (button == BTN_LEFT || button == BTN_RIGHT || button == BTN_MIDDLE) {
+            app.sidebarLeftState.editingCustomSize = false;
+            markRedraw(app);
+        }
+        return;
+    }
+    if (hit.region == SidebarLeftRegion::TabButton && button == BTN_LEFT
+        && hit.index != app.sidebarLeftState.currentTab) {
+        app.sidebarLeftState.currentTab = hit.index;  // TabButton clicks on press
+        markRedraw(app);
+    }
+}
+
+void handleSidebarScroll(App& app, SidebarLeftWindow& win, double delta) {
+    const SidebarLeftHit hit = hitTestSidebarLeft(sidebarLayoutFor(app, win), app.sidebarLeftState, win.pointerX,
+                                                  win.pointerY);
+    // SecondaryTabBar WheelHandler: angleDelta.y < 0 (down) -> increment.
+    if (hit.region == SidebarLeftRegion::TabButton || hit.region == SidebarLeftRegion::TabBar) {
+        stepSidebarTab(app, delta > 0 ? 1 : -1);
     }
 }
 
@@ -587,17 +926,27 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
 
 // ---------------------------------------------------------------- pointer
 
+Surface* surfaceFor(App& app, wl_surface* surface) {
+    for (auto& bar : app.bars) {
+        if (bar->surface == surface) return bar.get();
+    }
+    if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
+    return nullptr;
+}
+
+void pointerMoved(App& app, Surface& target) {
+    if (target.kind == SurfaceKind::SidebarLeft) sidebarPointerMoved(app, static_cast<SidebarLeftWindow&>(target));
+    else target.needsDraw = true;  // bar hover states
+}
+
 void pointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
     auto& seat = *static_cast<Seat*>(data);
-    seat.focus = nullptr;
-    for (auto& bar : seat.app->bars) {
-        if (bar->surface == surface) seat.focus = bar.get();
-    }
+    seat.focus = surfaceFor(*seat.app, surface);
     if (!seat.focus) return;
     seat.focus->pointerInside = true;
     seat.focus->pointerX = wl_fixed_to_double(x);
     seat.focus->pointerY = wl_fixed_to_double(y);
-    seat.focus->needsDraw = true;
+    pointerMoved(*seat.app, *seat.focus);
 }
 
 void pointerLeave(void* data, wl_pointer*, uint32_t, wl_surface*) {
@@ -606,7 +955,7 @@ void pointerLeave(void* data, wl_pointer*, uint32_t, wl_surface*) {
         seat.focus->pointerInside = false;
         seat.focus->pointerPressed = false;
         seat.focus->pointerX = seat.focus->pointerY = -1;
-        seat.focus->needsDraw = true;
+        pointerMoved(*seat.app, *seat.focus);
     }
     seat.focus = nullptr;
 }
@@ -616,21 +965,23 @@ void pointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y
     if (!seat.focus) return;
     seat.focus->pointerX = wl_fixed_to_double(x);
     seat.focus->pointerY = wl_fixed_to_double(y);
-    seat.focus->needsDraw = true;
+    pointerMoved(*seat.app, *seat.focus);
 }
 
 void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
     auto& seat = *static_cast<Seat*>(data);
     if (!seat.focus) return;
-    BarWindow& bar = *seat.focus;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-        bar.pointerPressed = true;
-        handlePress(*seat.app, bar, button);
-    } else {
-        bar.pointerPressed = false;
-        handleRelease(*seat.app, bar, button);
+    Surface& target = *seat.focus;
+    const bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+    target.pointerPressed = pressed;
+    if (target.kind == SurfaceKind::Bar) {
+        auto& bar = static_cast<BarWindow&>(target);
+        if (pressed) handlePress(*seat.app, bar, button);
+        else handleRelease(*seat.app, bar, button);
+        markRedraw(*seat.app);
+    } else if (pressed) {
+        handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     }
-    markRedraw(*seat.app);
 }
 
 void pointerAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value) {
@@ -643,8 +994,12 @@ void pointerFrame(void* data, wl_pointer*) {
     if (!seat.focus || seat.focus->axisAccumulator == 0) return;
     const double delta = seat.focus->axisAccumulator;
     seat.focus->axisAccumulator = 0;
-    handleScroll(*seat.app, *seat.focus, delta);
-    markRedraw(*seat.app);
+    if (seat.focus->kind == SurfaceKind::Bar) {
+        handleScroll(*seat.app, static_cast<BarWindow&>(*seat.focus), delta);
+        markRedraw(*seat.app);
+    } else {
+        handleSidebarScroll(*seat.app, static_cast<SidebarLeftWindow&>(*seat.focus), delta);
+    }
 }
 
 void pointerAxisSource(void*, wl_pointer*, uint32_t) {}
@@ -660,8 +1015,79 @@ const wl_pointer_listener kPointerListener = {
     pointerWarp,
 };
 
+// ---------------------------------------------------------------- keyboard
+
+void keyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !seat.xkb) {
+        close(fd);
+        return;
+    }
+    seat.xkb->setKeymap(fd, size);
+}
+
+void setSidebarKeyboardFocus(Surface* target, bool focused) {
+    if (target && target->kind == SurfaceKind::SidebarLeft) static_cast<SidebarLeftWindow*>(target)->keyboardFocus = focused;
+}
+
+void keyboardEnter(void* data, wl_keyboard*, uint32_t, wl_surface* surface, wl_array*) {
+    auto& seat = *static_cast<Seat*>(data);
+    seat.keyboardFocus = surfaceFor(*seat.app, surface);
+    setSidebarKeyboardFocus(seat.keyboardFocus, true);
+}
+
+void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
+    auto& seat = *static_cast<Seat*>(data);
+    setSidebarKeyboardFocus(seat.keyboardFocus, false);
+    seat.keyboardFocus = nullptr;
+}
+
+void keyboardKey(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !seat.xkb || !seat.keyboardFocus) return;
+    if (seat.keyboardFocus->kind != SurfaceKind::SidebarLeft) return;
+    const auto& win = static_cast<const SidebarLeftWindow&>(*seat.keyboardFocus);
+    runSidebarKeyAction(*seat.app, sidebarLeftKeyAction(seat.xkb->keysym(key), seat.xkb->modifiers(), win.detached));
+}
+
+void keyboardModifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32_t latched, uint32_t locked,
+                       uint32_t group) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (seat.xkb) seat.xkb->updateModifiers(depressed, latched, locked, group);
+}
+
+void keyboardRepeatInfo(void*, wl_keyboard*, int32_t, int32_t) {}
+
+const wl_keyboard_listener kKeyboardListener = {
+    keyboardKeymap, keyboardEnter, keyboardLeave, keyboardKey, keyboardModifiers, keyboardRepeatInfo,
+};
+
+void releaseKeyboard(Seat& seat) {
+    if (seat.keyboard) wl_keyboard_release(seat.keyboard);
+    seat.keyboard = nullptr;
+    seat.keyboardFocus = nullptr;
+    seat.xkb.reset();  // frees the compiled keymap
+}
+
+// wl_keyboard and the xkb keymap only exist while a surface can take
+// keyboard focus; the bar never does.
+void syncKeyboards(App& app) {
+    const bool wanted = app.sidebarLeft != nullptr;
+    for (auto& seat : app.seats) {
+        const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
+        if (wanted && can && !seat->keyboard) {
+            seat->xkb = std::make_unique<XkbKeyboard>();
+            seat->keyboard = wl_seat_get_keyboard(seat->seat);
+            wl_keyboard_add_listener(seat->keyboard, &kKeyboardListener, seat.get());
+        } else if ((!wanted || !can) && seat->keyboard) {
+            releaseKeyboard(*seat);
+        }
+    }
+}
+
 void seatCapabilities(void* data, wl_seat*, uint32_t capabilities) {
     auto& seat = *static_cast<Seat*>(data);
+    seat.capabilities = capabilities;
     const bool hasPointer = (capabilities & WL_SEAT_CAPABILITY_POINTER) != 0;
     if (hasPointer && !seat.pointer) {
         seat.pointer = wl_seat_get_pointer(seat.seat);
@@ -671,6 +1097,7 @@ void seatCapabilities(void* data, wl_seat*, uint32_t capabilities) {
         seat.pointer = nullptr;
         seat.focus = nullptr;
     }
+    syncKeyboards(*seat.app);
 }
 
 void seatName(void*, wl_seat*, const char*) {}
@@ -705,6 +1132,13 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
     } else if (std::strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         app.layerShell = static_cast<zwlr_layer_shell_v1*>(
             wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, std::min<uint32_t>(version, 4)));
+    } else if (std::strcmp(iface, xdg_wm_base_interface.name) == 0) {
+        app.wmBase = static_cast<xdg_wm_base*>(
+            wl_registry_bind(registry, name, &xdg_wm_base_interface, std::min<uint32_t>(version, 5)));
+        xdg_wm_base_add_listener(app.wmBase, &kWmBaseListener, &app);
+    } else if (std::strcmp(iface, hyprland_focus_grab_manager_v1_interface.name) == 0) {
+        app.focusGrabManager = static_cast<hyprland_focus_grab_manager_v1*>(
+            wl_registry_bind(registry, name, &hyprland_focus_grab_manager_v1_interface, 1));
     } else if (std::strcmp(iface, wl_output_interface.name) == 0 && version >= 4) {
         // v4 provides the connector name used by bar.screenList and Hyprland.
         auto output = std::make_unique<Output>();
@@ -901,8 +1335,35 @@ std::string barSummary(const App& app) {
     return out;
 }
 
+std::string sidebarLeftSummary(const App& app) {
+    const SidebarLeftState& state = app.sidebarLeftState;
+    std::string out = "open=" + boolText(app.sidebarLeftOpen) + "\n"
+                    + "detach=" + boolText(state.detach) + "\n"
+                    + "pin=" + boolText(state.pin) + "\n"
+                    + "extend=" + boolText(state.extend) + "\n"
+                    + "tab=" + std::to_string(state.currentTab) + "\n";
+    if (const SidebarLeftWindow* win = app.sidebarLeft.get()) {
+        out += "window=" + std::string(win->detached ? "toplevel " : "layer ") + std::to_string(win->width) + "x"
+             + std::to_string(win->height) + " scale=" + std::to_string(win->outputScale)
+             + " zone=" + std::to_string(win->appliedZone) + " buffers=" + std::to_string(win->buffers.count()) + "\n"
+             + "keyboardFocus=" + boolText(win->keyboardFocus) + "\n"
+             + "pointer=" + (win->pointerInside ? std::to_string(static_cast<int>(win->pointerX)) + ","
+                                                    + std::to_string(static_cast<int>(win->pointerY))
+                                                : std::string("none"))
+             + " hoveredTab=" + std::to_string(win->hoveredTab) + "\n"
+             + "focusGrab=" + std::to_string(win->grab ? win->grabSurfaces.size() : 0) + "\n";
+    } else {
+        out += "window=none\n";
+    }
+    size_t keyboards = 0;
+    for (const auto& seat : app.seats) keyboards += seat->keyboard ? 1 : 0;
+    out += "keyboards=" + std::to_string(keyboards) + "\n";
+    return out;
+}
+
 void configChanged(App& app) {
     app.theme.applyConfig(app.config);
+    app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     syncBars(app);
     markRedraw(app);
 }
@@ -936,6 +1397,19 @@ std::string handleCommand(App& app, const std::string& command) {
             app.superHeld = false;
             markRedraw(app);
         }
+        return "ok\n";
+    }
+
+    // SidebarLeft.qml IpcHandler { target: "sidebarLeft" } and the
+    // sidebarLeftToggleDetach GlobalShortcut.
+    if (command == "sidebarLeft state") return sidebarLeftSummary(app);
+    if (command == "sidebarLeft toggle" || command == "sidebarLeft open" || command == "sidebarLeft close") {
+        app.sidebarLeftOpen = command == "sidebarLeft toggle" ? !app.sidebarLeftOpen : command == "sidebarLeft open";
+        syncSidebarLeft(app);
+        return "ok\n";
+    }
+    if (command == "sidebarLeft detach") {
+        toggleSidebarDetach(app);
         return "ok\n";
     }
 
@@ -1026,7 +1500,8 @@ void printUsage() {
         "  config get KEY | config set KEY VALUE | config save | config reload\n"
         "  state get KEY  | state set KEY VALUE  | state save  | state reload\n"
         "  theme ROLE | theme colors | theme reload | tr TEXT | foundation\n"
-        "  bar state | bar toggle | bar open | bar close | bar superdown | bar superup\n");
+        "  bar state | bar toggle | bar open | bar close | bar superdown | bar superup\n"
+        "  sidebarLeft state | sidebarLeft toggle | sidebarLeft open | sidebarLeft close | sidebarLeft detach\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -1102,6 +1577,7 @@ int main(int argc, char** argv) {
     App app;
     if (!loadFoundation(app, "codenamemeep")) return 1;
     app.renderer = std::make_unique<BarRenderer>(app.paths.iconsDir());
+    app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     app.distroIcon = distroIconName(readTextFile("/etc/os-release"));
     app.xkbBaseLst = readTextFile(kXkbBaseLst);
 
@@ -1155,6 +1631,11 @@ int main(int argc, char** argv) {
             markRedraw(app);
         }
         syncBars(app);  // picks up layer surfaces the compositor closed
+        syncSidebarLeft(app);
+        if (app.cursorRestorePending && now >= app.cursorRestoreAt) {
+            app.cursorRestorePending = false;
+            hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
+        }
         if (now >= app.nextResourcePoll) {
             pollResources(app);
             if (!app.pactlSubscribe.running()) app.audioDirty = true;  // no event stream: poll
@@ -1185,6 +1666,8 @@ int main(int argc, char** argv) {
         for (auto& bar : app.bars) {
             if (bar->needsDraw) drawBar(app, *bar);
         }
+        if (app.sidebarLeft && app.sidebarLeft->needsDraw) drawSidebarLeft(app, *app.sidebarLeft);
+        syncFocusGrab(app);
 
         while (wl_display_prepare_read(app.display) != 0) wl_display_dispatch_pending(app.display);
         wl_display_flush(app.display);
@@ -1208,6 +1691,10 @@ int main(int argc, char** argv) {
         for (auto& bar : app.bars) {
             if (bar->needsDraw && !bar->frame && bar->configured) consider(0);
         }
+        if (const SidebarLeftWindow* win = app.sidebarLeft.get()) {
+            if (win->needsDraw && !win->frame && win->configured) consider(0);
+        }
+        if (app.cursorRestorePending) consider(msUntil(now, app.cursorRestoreAt));
 
         std::vector<pollfd> fds = {
             {wl_display_get_fd(app.display), POLLIN, 0},
@@ -1249,9 +1736,14 @@ int main(int argc, char** argv) {
     if (app.netlinkFd >= 0) close(app.netlinkFd);
     app.pactlSubscribe.stop();
 
+    if (app.cursorRestorePending) {
+        hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
+    }
+    destroySidebarLeft(app);
     for (auto& bar : app.bars) destroyBarWindow(app, *bar);
     app.bars.clear();
     for (auto& seat : app.seats) {
+        releaseKeyboard(*seat);
         if (seat->pointer) wl_pointer_release(seat->pointer);
         wl_seat_release(seat->seat);
     }
@@ -1259,6 +1751,8 @@ int main(int argc, char** argv) {
     for (auto& output : app.outputs) wl_output_release(output->output);
     app.outputs.clear();
     if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
+    if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
+    if (app.wmBase) xdg_wm_base_destroy(app.wmBase);
     if (app.layerShell) zwlr_layer_shell_v1_destroy(app.layerShell);
     if (app.shm) wl_shm_destroy(app.shm);
     if (app.compositor) wl_compositor_destroy(app.compositor);

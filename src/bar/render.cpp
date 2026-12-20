@@ -1,14 +1,11 @@
 #include "bar/render.h"
+#include "ui/paint.h"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <numbers>
 
-#include <map>
-#include <sstream>
-
-#include <hb-ot.h>
 #include <pango/pangocairo.h>
 
 namespace codenamemeep {
@@ -16,112 +13,6 @@ namespace codenamemeep {
 namespace {
 
 constexpr double kPi = std::numbers::pi;
-
-void setColor(cairo_t* cr, const Color& c) {
-    cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
-}
-
-Rect centeredIn(const Rect& outer, double w, double h) {
-    return {outer.x + (outer.w - w) / 2.0, outer.y + (outer.h - h) / 2.0, w, h};
-}
-
-Color withAlpha(Color c, double factor) {
-    c.a *= factor;
-    return c;
-}
-
-void roundedRect(cairo_t* cr, const Rect& r, double radius) {
-    const double rad = std::clamp(radius, 0.0, std::min(r.w, r.h) / 2.0);
-    cairo_new_sub_path(cr);
-    if (rad <= 0) {
-        cairo_rectangle(cr, r.x, r.y, r.w, r.h);
-        return;
-    }
-    cairo_arc(cr, r.x + r.w - rad, r.y + rad, rad, -kPi / 2, 0);
-    cairo_arc(cr, r.x + r.w - rad, r.y + r.h - rad, rad, 0, kPi / 2);
-    cairo_arc(cr, r.x + rad, r.y + r.h - rad, rad, kPi / 2, kPi);
-    cairo_arc(cr, r.x + rad, r.y + rad, rad, kPi, 1.5 * kPi);
-    cairo_close_path(cr);
-}
-
-void fillRounded(cairo_t* cr, const Rect& r, double radius, const Color& c) {
-    if (r.w <= 0 || r.h <= 0 || c.a <= 0) return;
-    cairo_new_path(cr);
-    roundedRect(cr, r, radius);
-    setColor(cr, c);
-    cairo_fill(cr);
-}
-
-// The font's default optical size, or a negative value without an opsz axis.
-double defaultOpticalSize(PangoContext* context, const std::string& family) {
-    static std::map<std::string, double> cache;
-    if (const auto it = cache.find(family); it != cache.end()) return it->second;
-    double value = -1;
-    PangoFontDescription* desc = pango_font_description_new();
-    pango_font_description_set_family(desc, family.c_str());
-    pango_font_description_set_absolute_size(desc, 16 * PANGO_SCALE);
-    if (PangoFont* font = pango_context_load_font(context, desc)) {
-        if (hb_font_t* hb = pango_font_get_hb_font(font)) {
-            hb_ot_var_axis_info_t info;
-            if (hb_ot_var_find_axis_info(hb_font_get_face(hb), HB_OT_TAG_VAR_AXIS_OPTICAL_SIZE, &info)) {
-                value = info.default_value;
-            }
-        }
-        g_object_unref(font);
-    }
-    pango_font_description_free(desc);
-    cache[family] = value;
-    return value;
-}
-
-PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& style) {
-    PangoLayout* layout = pango_cairo_create_layout(cr);
-    PangoFontDescription* desc = pango_font_description_new();
-    pango_font_description_set_family(desc, style.family.c_str());
-    pango_font_description_set_absolute_size(desc, style.pixelSize * PANGO_SCALE);
-    // Pango derives `opsz` from the point size; Qt renders the font's default
-    // instance unless the QML sets the axis (MaterialSymbol does). Pin the
-    // default so text widths match the QML bar.
-    std::string variations = style.variations;
-    if (variations.find("opsz") == std::string::npos) {
-        const double opsz = defaultOpticalSize(pango_layout_get_context(layout), style.family);
-        if (opsz > 0) {
-            std::ostringstream axis;
-            axis << (variations.empty() ? "" : ",") << "opsz=" << opsz;
-            variations += axis.str();
-        }
-    }
-    if (!variations.empty()) pango_font_description_set_variations(desc, variations.c_str());
-    pango_layout_set_font_description(layout, desc);
-    pango_font_description_free(desc);
-    pango_layout_set_text(layout, text.c_str(), -1);
-    return layout;
-}
-
-enum class HAlign { Left, Center };
-
-// StyledText: vertically centred in `box`; elided on the right when `elide`.
-void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
-              const Color& color, HAlign align, bool elide) {
-    if (text.empty() || box.w <= 0) return;
-    PangoLayout* layout = makeLayout(cr, text, style);
-    pango_layout_set_alignment(layout, align == HAlign::Center ? PANGO_ALIGN_CENTER : PANGO_ALIGN_LEFT);
-    if (elide) {
-        pango_layout_set_width(layout, static_cast<int>(box.w * PANGO_SCALE));
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-    }
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, nullptr, &logical);
-    double x = box.x;
-    if (!elide && align == HAlign::Center) x = box.x + (box.w - logical.width) / 2.0 - logical.x;
-    const double y = box.y + (box.h - logical.height) / 2.0 - logical.y;
-    cairo_save(cr);
-    setColor(cr, color);
-    cairo_move_to(cr, std::round(x), std::round(y));
-    pango_cairo_show_layout(cr, layout);
-    cairo_restore(cr);
-    g_object_unref(layout);
-}
 
 // ClippedFilledCircularProgress with an inverted icon mask.
 void drawClippedCircularProgress(cairo_t* cr, const Rect& r, double value, const Color& primary,
@@ -154,16 +45,6 @@ void drawClippedCircularProgress(cairo_t* cr, const Rect& r, double value, const
     drawText(cr, icon, iconStyle, r, Color{0, 0, 0, 1}, HAlign::Center, false);
     cairo_pop_group_to_source(cr);
     cairo_paint(cr);
-}
-
-// Approximates StyledRectangularShadow (blur 9, spread 1, offset 0,1).
-void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, double blur) {
-    const int steps = std::max(1, static_cast<int>(std::ceil(blur)));
-    for (int i = steps; i >= 1; --i) {
-        const double grow = 1 + i;
-        const Rect layer{r.x - grow, r.y + 1 - grow, r.w + grow * 2, r.h + grow * 2};
-        fillRounded(cr, layer, radius + grow, withAlpha(shadow, 1.0 / (steps + 1)));
-    }
 }
 
 // RoundCorner: the area between the corner point and a quarter circle.
@@ -209,26 +90,14 @@ Color sidebarButtonColor(const Theme& theme, bool toggled, bool buttonHovered, b
 
 }  // namespace
 
-BarRenderer::BarRenderer(std::filesystem::path iconsDir) : iconsDir_(std::move(iconsDir)) {
-    measureSurface_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-    measureCr_ = cairo_create(measureSurface_);
-}
-
-BarRenderer::~BarRenderer() {
-    cairo_destroy(measureCr_);
-    cairo_surface_destroy(measureSurface_);
-}
+BarRenderer::BarRenderer(std::filesystem::path iconsDir) : iconsDir_(std::move(iconsDir)) {}
 
 TextSize BarRenderer::measure(const std::string& text, const TextStyle& style) const {
-    PangoLayout* layout = makeLayout(measureCr_, text, style);
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, nullptr, &logical);
-    g_object_unref(layout);
-    return {static_cast<double>(logical.width), static_cast<double>(logical.height)};
+    return textMeasurer_.measure(text, style);
 }
 
 TextMeasure BarRenderer::measurer() const {
-    return [this](const std::string& text, const TextStyle& style) { return measure(text, style); };
+    return textMeasurer_.measurer();
 }
 
 const SvgIcon& BarRenderer::icon(const std::string& name) {
