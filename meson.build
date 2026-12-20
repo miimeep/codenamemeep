@@ -7,6 +7,8 @@ fs = import('fs')
 
 wayland_client = dependency('wayland-client')
 cairo = dependency('cairo')
+pangocairo = dependency('pangocairo')
+harfbuzz = dependency('harfbuzz')
 nlohmann_json = dependency('nlohmann_json')
 scanner = find_program('wayland-scanner')
 
@@ -56,10 +58,31 @@ foundation_dep = declare_dependency(
   compile_args: foundation_args,
 )
 
+bar_sources = files(
+  'src/bar/hyprland.cpp',
+  'src/bar/layout.cpp',
+  'src/bar/process.cpp',
+  'src/bar/render.cpp',
+  'src/bar/svgicon.cpp',
+  'src/bar/system.cpp',
+)
+
+bar_lib = static_library('bar',
+  bar_sources,
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+  include_directories: include_directories('src'),
+)
+
+bar_dep = declare_dependency(
+  link_with: bar_lib,
+  include_directories: include_directories('src'),
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   generated,
-  dependencies: [wayland_client, cairo, foundation_dep],
+  dependencies: [wayland_client, bar_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -68,6 +91,12 @@ foundation_test = executable('foundation-test',
 )
 test('foundation', foundation_test)
 
+bar_test = executable('bar-test',
+  'tests/bar_test.cpp',
+  dependencies: [bar_dep],
+)
+test('bar', bar_test)
+
 install_data(
   'data/config.default.json',
   'data/states.default.json',
@@ -75,4 +104,8 @@ install_data(
 )
 install_data('data/translations/en_US.json',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'translations'),
+)
+
+install_subdir('assets/icons',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )

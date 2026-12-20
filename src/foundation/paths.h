@@ -20,6 +20,7 @@ public:
     static Paths detect();
 
     std::filesystem::path configFile() const;
+    std::filesystem::path stateDir() const;  // Directories.state
     std::filesystem::path stateFile() const;
     std::filesystem::path generatedColorsFile() const;
     std::filesystem::path videosDir() const;
@@ -29,6 +30,7 @@ public:
     std::filesystem::path dataDir() const;
     std::filesystem::path defaultsDir() const;
     std::filesystem::path translationsDir() const;
+    std::filesystem::path iconsDir() const;  // assets/icons (CustomIcon's iconFolder)
 
 private:
     static std::filesystem::path envOr(const char* name, const std::filesystem::path& fallback);

@@ -1,18 +1,25 @@
-// codenamemeep — minimal native shell scaffold.
-// Wayland/layer-shell and Cairo are used as plumbing only; all layout and visual
-// design will be ported from the QML rice in dot-changes/ and .config/quickshell/ii/.
+// codenamemeep — native Wayland shell.
+// Wayland/layer-shell and Cairo/Pango are plumbing only; the bar geometry,
+// styling, and behavior are ported from the QML rice in dot-changes/ and ii/.
 
 #include <algorithm>
 #include <cerrno>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <fstream>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include <fcntl.h>
+#include <linux/input-event-codes.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -23,6 +30,11 @@
 #include <wayland-client.h>
 #include <cairo/cairo.h>
 
+#include "bar/hyprland.h"
+#include "bar/layout.h"
+#include "bar/process.h"
+#include "bar/render.h"
+#include "bar/system.h"
 #include "foundation/config.h"
 #include "foundation/i18n.h"
 #include "foundation/paths.h"
@@ -40,9 +52,11 @@ using namespace codenamemeep;
 
 namespace {
 
-constexpr int kBarWidth = 900;
-constexpr int kBarHeight = 44;
 constexpr const char* kVersion = "0.1.0";
+constexpr auto kHyprlandReconnect = std::chrono::seconds(2);
+constexpr auto kNetworkDebounce = std::chrono::milliseconds(250);
+constexpr auto kAudioDebounce = std::chrono::milliseconds(50);
+constexpr const char* kXkbBaseLst = "/usr/share/X11/xkb/rules/base.lst";
 
 const Paths kPaths = Paths::detect();
 
@@ -69,145 +83,754 @@ bool alreadyRunning() {
     return ok;
 }
 
+std::string readTextFile(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    std::ostringstream out;
+    if (in) out << in.rdbuf();
+    return out.str();
+}
+
+struct App;
+
+struct Output {
+    uint32_t globalName = 0;
+    wl_output* output = nullptr;
+    std::string name;
+    int32_t scale = 1;
+    bool done = false;
+};
+
+struct ShmBuffer {
+    wl_buffer* buffer = nullptr;
+    cairo_surface_t* surface = nullptr;
+    void* memory = nullptr;
+    size_t size = 0;
+    int width = 0;
+    int height = 0;
+    bool busy = false;
+};
+
+struct BarWindow {
+    App* app = nullptr;
+    Output* output = nullptr;
+    wl_surface* surface = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    wl_callback* frame = nullptr;
+    std::vector<std::unique_ptr<ShmBuffer>> buffers;
+
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool configured = false;
+    bool needsDraw = true;
+    int32_t bufferScale = 1;
+
+    // Applied layer-shell state, to avoid re-sending unchanged requests.
+    int appliedHeight = -1;
+    uint32_t appliedAnchor = 0;
+    int appliedZone = -2;
+    int appliedMarginRight = 0;
+    int appliedMarginBottom = 0;
+
+    // Pointer over this surface.
+    bool pointerInside = false;
+    double pointerX = -1;
+    double pointerY = -1;
+    bool pointerPressed = false;
+    BarHit pressedHit;
+    double axisAccumulator = 0;
+};
+
+struct Seat {
+    App* app = nullptr;
+    wl_seat* seat = nullptr;
+    wl_pointer* pointer = nullptr;
+    BarWindow* focus = nullptr;
+};
+
 struct App {
     wl_display* display = nullptr;
     wl_registry* registry = nullptr;
     wl_compositor* compositor = nullptr;
     wl_shm* shm = nullptr;
     zwlr_layer_shell_v1* layerShell = nullptr;
-    wl_surface* surface = nullptr;
-    zwlr_layer_surface_v1* layerSurface = nullptr;
+    std::vector<std::unique_ptr<Output>> outputs;
+    std::vector<std::unique_ptr<BarWindow>> bars;
+    std::vector<std::unique_ptr<Seat>> seats;
     bool running = true;
-    bool drawn = false;
 
     Paths paths;
     Config config;
     Persistent persistent;
     Theme theme;
     Translation translation;
+    std::unique_ptr<BarRenderer> renderer;
+    std::string distroIcon = "linux-symbolic";
+
+    // GlobalStates used by the bar.
+    bool barOpen = true;
+    bool screenLocked = false;
+    bool sidebarLeftOpen = false;
+    bool sidebarRightOpen = false;
+    bool overviewOpen = false;
+    bool oskOpen = false;
+    bool mediaControlsOpen = false;
+    bool superDown = false;
+    bool superHeld = false;
+    bool superTimerActive = false;
+    Clock::time_point superDeadline{};
+
+    // Services.
+    HyprlandSnapshot hypr;
+    XkbState xkb;
+    std::string xkbBaseLst;
+    int hyprEventsFd = -1;
+    std::string hyprBuffer;
+    bool hyprDirty = true;
+    Clock::time_point hyprRetry{};
+
+    ResourceSampler sampler;
+    ResourceUsage resources;
+    BatteryInfo battery;
+    BluetoothInfo bluetooth;
+    Clock::time_point nextResourcePoll{};
+
+    NetworkInfo network;
+    int netlinkFd = -1;
+    bool networkDirty = true;
+    Clock::time_point networkDue{};
+
+    AudioInfo audio;
+    StreamProcess pactlSubscribe;
+    std::string pactlBuffer;
+    bool audioDirty = true;
+    Clock::time_point audioDue{};
+
+    std::time_t now = std::time(nullptr);
+    long long timeKey = -1;
 };
 
-void registryGlobal(void* data, wl_registry* reg, uint32_t id, const char* iface, uint32_t version) {
-    App& app = *static_cast<App*>(data);
-    if (std::strcmp(iface, wl_compositor_interface.name) == 0) {
-        app.compositor = static_cast<wl_compositor*>(
-            wl_registry_bind(reg, id, &wl_compositor_interface, std::min<uint32_t>(version, 4)));
-    } else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
-        app.shm = static_cast<wl_shm*>(wl_registry_bind(reg, id, &wl_shm_interface, 1));
-    } else if (std::strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
-        app.layerShell = static_cast<zwlr_layer_shell_v1*>(
-            wl_registry_bind(reg, id, &zwlr_layer_shell_v1_interface, std::min<uint32_t>(version, 4)));
-    }
+void markRedraw(App& app) {
+    for (auto& bar : app.bars) bar->needsDraw = true;
 }
 
-void registryRemove(void*, wl_registry*, uint32_t) {}
+// ---------------------------------------------------------------- layout
 
-const wl_registry_listener kRegistryListener = {registryGlobal, registryRemove};
-
-void bufferRelease(void* data, wl_buffer* buffer) {
-    (void)data;
-    wl_buffer_destroy(buffer);
+BarInputs inputsFor(const App& app, const BarWindow& bar) {
+    BarInputs in;
+    in.barOpen = app.barOpen;
+    in.screenLocked = app.screenLocked;
+    in.sidebarLeftOpen = app.sidebarLeftOpen;
+    in.sidebarRightOpen = app.sidebarRightOpen;
+    in.superHeld = app.superHeld;
+    in.pointerInside = bar.pointerInside;
+    in.pointerX = bar.pointerX;
+    in.pointerY = bar.pointerY;
+    in.pointerPressed = bar.pointerPressed;
+    const std::string monitorName = bar.output ? bar.output->name : std::string{};
+    in.workspaces = computeWorkspaceView(app.hypr, monitorName, app.config.getInt("bar.workspaces.shown", 10));
+    for (int id : in.workspaces.ids) in.workspaceHasWindow.push_back(biggestWindowForWorkspace(app.hypr, id) != nullptr);
+    in.resources = app.resources;
+    in.battery = app.battery;
+    in.network = app.network;
+    in.bluetooth = app.bluetooth;
+    in.audio = app.audio;
+    in.layoutCodes = app.xkb.layoutCodes;
+    in.layoutCode = app.xkb.currentLayoutCode;
+    return in;
 }
 
+BarLayout layoutFor(const App& app, const BarWindow& bar, const BarInputs& in) {
+    return computeBarLayout(app.config, app.theme, bar.width, in, app.renderer->measurer());
+}
+
+std::string leftIconName(const App& app) {
+    const std::string icon = app.config.getString("bar.topLeftIcon", "distro");
+    return icon == "distro" ? app.distroIcon : icon + "-symbolic";
+}
+
+// ---------------------------------------------------------------- buffers
+
+void destroyBuffer(ShmBuffer& buffer) {
+    if (buffer.surface) cairo_surface_destroy(buffer.surface);
+    if (buffer.buffer) wl_buffer_destroy(buffer.buffer);
+    if (buffer.memory) munmap(buffer.memory, buffer.size);
+    buffer = ShmBuffer{};
+}
+
+void bufferRelease(void* data, wl_buffer*) {
+    static_cast<ShmBuffer*>(data)->busy = false;
+}
 const wl_buffer_listener kBufferListener = {bufferRelease};
 
-// The skeleton draws exactly one frame. Later modules replace this with the
-// bar renderer from the rice; keeping a stable buffer here avoids reuse races.
-struct KeptBuffer {
-    wl_buffer* buffer;
-    cairo_surface_t* surface;
-    void* memory;
-    int fd;
-};
+ShmBuffer* acquireBuffer(App& app, BarWindow& bar, int width, int height) {
+    for (auto& buffer : bar.buffers) {
+        if (!buffer->busy && buffer->width == width && buffer->height == height) return buffer.get();
+    }
+    // Drop idle buffers of a stale size before allocating.
+    bar.buffers.erase(std::remove_if(bar.buffers.begin(), bar.buffers.end(),
+                                     [](const std::unique_ptr<ShmBuffer>& b) {
+                                         if (b->busy) return false;
+                                         destroyBuffer(*b);
+                                         return true;
+                                     }),
+                      bar.buffers.end());
 
-std::vector<KeptBuffer>& keptBuffers() {
-    static std::vector<KeptBuffer> buffers;
-    return buffers;
-}
-
-bool drawOnce(App& app) {
-    const int width = kBarWidth;
-    const int height = kBarHeight;
     const int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, width);
-    const size_t size = static_cast<size_t>(stride) * height;
-
-    char path[] = "/tmp/codenamemeep-XXXXXX";
-    const int fd = mkstemp(path);
-    if (fd < 0) return false;
-    unlink(path);
+    if (stride <= 0 || height <= 0) return nullptr;
+    const size_t size = static_cast<size_t>(stride) * static_cast<size_t>(height);
+    const int fd = memfd_create("codenamemeep-bar", MFD_CLOEXEC);
+    if (fd < 0) return nullptr;
     if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
         close(fd);
-        return false;
+        return nullptr;
     }
     void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (memory == MAP_FAILED) {
         close(fd);
-        return false;
+        return nullptr;
+    }
+    wl_shm_pool* pool = wl_shm_create_pool(app.shm, fd, static_cast<int32_t>(size));
+    close(fd);
+    auto buffer = std::make_unique<ShmBuffer>();
+    buffer->buffer = wl_shm_pool_create_buffer(pool, 0, width, height, stride, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    buffer->surface = cairo_image_surface_create_for_data(static_cast<unsigned char*>(memory),
+                                                          CAIRO_FORMAT_ARGB32, width, height, stride);
+    buffer->memory = memory;
+    buffer->size = size;
+    buffer->width = width;
+    buffer->height = height;
+    wl_buffer_add_listener(buffer->buffer, &kBufferListener, buffer.get());
+    bar.buffers.push_back(std::move(buffer));
+    return bar.buffers.back().get();
+}
+
+// ---------------------------------------------------------------- drawing
+
+void frameDone(void* data, wl_callback* callback, uint32_t);
+const wl_callback_listener kFrameListener = {frameDone};
+
+void frameDone(void* data, wl_callback* callback, uint32_t) {
+    auto* bar = static_cast<BarWindow*>(data);
+    wl_callback_destroy(callback);
+    bar->frame = nullptr;
+}
+
+// Sends anchor/size/margins/zone when they changed. Returns true if the
+// compositor has to send a new configure before we can draw.
+bool applyLayerState(BarWindow& bar, const BarLayout& layout) {
+    const uint32_t anchor = (layout.bottom ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP)
+                          | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    bool needsConfigure = false;
+    if (anchor != bar.appliedAnchor) {
+        zwlr_layer_surface_v1_set_anchor(bar.layer, anchor);
+        bar.appliedAnchor = anchor;
+        needsConfigure = true;
+    }
+    if (layout.windowHeight != bar.appliedHeight) {
+        zwlr_layer_surface_v1_set_size(bar.layer, 0, static_cast<uint32_t>(layout.windowHeight));
+        bar.appliedHeight = layout.windowHeight;
+        needsConfigure = true;
+    }
+    if (layout.marginRight != bar.appliedMarginRight || layout.marginBottom != bar.appliedMarginBottom) {
+        zwlr_layer_surface_v1_set_margin(bar.layer, 0, layout.marginRight, layout.marginBottom, 0);
+        bar.appliedMarginRight = layout.marginRight;
+        bar.appliedMarginBottom = layout.marginBottom;
+        needsConfigure = true;
+    }
+    if (layout.exclusiveZone != bar.appliedZone) {
+        zwlr_layer_surface_v1_set_exclusive_zone(bar.layer, layout.exclusiveZone);
+        bar.appliedZone = layout.exclusiveZone;
+    }
+    return needsConfigure;
+}
+
+void drawBar(App& app, BarWindow& bar) {
+    if (!bar.configured || bar.width == 0 || bar.frame) return;
+    const BarInputs in = inputsFor(app, bar);
+    const BarLayout layout = layoutFor(app, bar, in);
+    if (applyLayerState(bar, layout) || static_cast<int>(bar.height) != layout.windowHeight) {
+        wl_surface_commit(bar.surface);  // wait for the matching configure
+        bar.configured = false;
+        return;
     }
 
-    wl_shm_pool* pool = wl_shm_create_pool(app.shm, fd, static_cast<int32_t>(size));
-    wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height, stride, WL_SHM_FORMAT_ARGB8888);
-    wl_shm_pool_destroy(pool);
-    wl_buffer_add_listener(buffer, &kBufferListener, nullptr);
+    const int32_t scale = bar.output ? std::max(1, bar.output->scale) : 1;
+    const int width = static_cast<int>(bar.width) * scale;
+    const int height = layout.windowHeight * scale;
+    ShmBuffer* buffer = acquireBuffer(app, bar, width, height);
+    if (!buffer) return;
 
-    cairo_surface_t* surface = cairo_image_surface_create_for_data(
-        static_cast<unsigned char*>(memory), CAIRO_FORMAT_ARGB32, width, height, stride);
-    cairo_t* cr = cairo_create(surface);
-
-    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    cairo_set_source_rgba(cr, 0.06, 0.06, 0.08, 0.82);
-    cairo_paint(cr);
-
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    cairo_set_source_rgba(cr, 0.49, 0.35, 0.84, 1.0);
-    cairo_rectangle(cr, 12, height - 4, width - 24, 3);
-    cairo_fill(cr);
-
-    cairo_set_source_rgba(cr, 0.92, 0.92, 0.96, 0.85);
-    cairo_rectangle(cr, width - 70, 12, 44, 20);
-    cairo_fill(cr);
-
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    app.renderer->render(cr, layout, in,
+                         RenderContext{app.theme, app.translation, app.config, app.now, leftIconName(app)});
     cairo_destroy(cr);
-    cairo_surface_flush(surface);
+    cairo_surface_flush(buffer->surface);
 
-    wl_surface_attach(app.surface, buffer, 0, 0);
-    wl_surface_damage(app.surface, 0, 0, width, height);
-    wl_surface_commit(app.surface);
+    // Bar.qml `mask: Region { item: hoverMaskRegion }`
+    wl_region* region = wl_compositor_create_region(app.compositor);
+    const Rect r = layout.inputRegion;
+    wl_region_add(region, static_cast<int32_t>(std::floor(r.x)), static_cast<int32_t>(std::floor(r.y)),
+                  static_cast<int32_t>(std::ceil(r.w)), static_cast<int32_t>(std::ceil(r.h)));
+    wl_surface_set_input_region(bar.surface, region);
+    wl_region_destroy(region);
 
-    keptBuffers().push_back({buffer, surface, memory, fd});
-    return true;
+    if (scale != bar.bufferScale) {
+        wl_surface_set_buffer_scale(bar.surface, scale);
+        bar.bufferScale = scale;
+    }
+    bar.frame = wl_surface_frame(bar.surface);
+    wl_callback_add_listener(bar.frame, &kFrameListener, &bar);
+    wl_surface_attach(bar.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(bar.surface, 0, 0, width, height);
+    wl_surface_commit(bar.surface);
+    buffer->busy = true;
+    bar.needsDraw = false;
 }
 
 void layerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
-    App& app = *static_cast<App*>(data);
+    auto* bar = static_cast<BarWindow*>(data);
     zwlr_layer_surface_v1_ack_configure(layer, serial);
-    (void)width;
-    (void)height;
-    if (!app.drawn) {
-        app.drawn = drawOnce(app);
-    }
+    bar->width = width;
+    bar->height = height;
+    bar->configured = true;
+    bar->needsDraw = true;
 }
 
+void destroyBarWindow(App& app, BarWindow& bar);
+
 void layerClosed(void* data, zwlr_layer_surface_v1*) {
-    static_cast<App*>(data)->running = false;
+    // The compositor dropped the surface (e.g. output gone). It is recreated
+    // by syncBars() if the output still exists.
+    auto* bar = static_cast<BarWindow*>(data);
+    bar->output = nullptr;
 }
 
 const zwlr_layer_surface_v1_listener kLayerListener = {layerConfigure, layerClosed};
 
-bool createSurface(App& app) {
-    app.surface = wl_compositor_create_surface(app.compositor);
-    if (!app.surface) return false;
-    app.layerSurface = zwlr_layer_shell_v1_get_layer_surface(
-        app.layerShell, app.surface, nullptr, ZWLR_LAYER_SHELL_V1_LAYER_TOP, "codenamemeep");
-    if (!app.layerSurface) return false;
-    zwlr_layer_surface_v1_add_listener(app.layerSurface, &kLayerListener, &app);
-    zwlr_layer_surface_v1_set_anchor(app.layerSurface,
-        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-        ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-    zwlr_layer_surface_v1_set_size(app.layerSurface, kBarWidth, kBarHeight);
-    wl_surface_commit(app.surface);
-    return true;
+bool screenAllowed(const SettingsStore& config, const std::string& name) {
+    const json* list = config.find("bar.screenList");
+    if (!list || !list->is_array() || list->empty()) return true;
+    for (const auto& entry : *list) {
+        if (entry.is_string() && entry.get<std::string>() == name) return true;
+    }
+    return false;
 }
+
+void createBarWindow(App& app, Output& output) {
+    auto bar = std::make_unique<BarWindow>();
+    bar->app = &app;
+    bar->output = &output;
+    bar->surface = wl_compositor_create_surface(app.compositor);
+    bar->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, bar->surface, output.output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell:bar");
+    zwlr_layer_surface_v1_add_listener(bar->layer, &kLayerListener, bar.get());
+    const BarInputs in = inputsFor(app, *bar);
+    BarLayout layout = computeBarLayout(app.config, app.theme, 0, in, app.renderer->measurer());
+    applyLayerState(*bar, layout);
+    wl_surface_commit(bar->surface);
+    app.bars.push_back(std::move(bar));
+}
+
+void destroyBarWindow(App& app, BarWindow& bar) {
+    for (auto& seat : app.seats) {
+        if (seat->focus == &bar) seat->focus = nullptr;
+    }
+    if (bar.frame) wl_callback_destroy(bar.frame);
+    if (bar.layer) zwlr_layer_surface_v1_destroy(bar.layer);
+    if (bar.surface) wl_surface_destroy(bar.surface);
+    for (auto& buffer : bar.buffers) destroyBuffer(*buffer);
+    bar.frame = nullptr;
+    bar.layer = nullptr;
+    bar.surface = nullptr;
+    bar.buffers.clear();
+}
+
+// Bar.qml Variants + LazyLoader: one window per allowed screen while
+// GlobalStates.barOpen && !GlobalStates.screenLocked.
+void syncBars(App& app) {
+    const bool active = app.barOpen && !app.screenLocked;
+    for (auto it = app.bars.begin(); it != app.bars.end();) {
+        BarWindow& bar = **it;
+        const bool keep = active && bar.output && screenAllowed(app.config, bar.output->name);
+        if (keep) {
+            ++it;
+            continue;
+        }
+        destroyBarWindow(app, bar);
+        it = app.bars.erase(it);
+    }
+    if (!active) return;
+    for (auto& output : app.outputs) {
+        if (!output->done || !screenAllowed(app.config, output->name)) continue;
+        const bool exists = std::any_of(app.bars.begin(), app.bars.end(),
+                                        [&](const auto& bar) { return bar->output == output.get(); });
+        if (!exists) createBarWindow(app, *output);
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+std::filesystem::path riceShellDir(const App& app) {
+    return app.paths.configHome / "quickshell" / "ii";
+}
+
+void runUtilButton(App& app, UtilKind kind) {
+    const std::string scripts = (riceShellDir(app) / "scripts").string();
+    switch (kind) {
+        case UtilKind::ScreenSnip:
+            spawnDetached({"qs", "-p", riceShellDir(app).string(), "ipc", "call", "region", "screenshot"});
+            break;
+        case UtilKind::ScreenRecord:
+            spawnDetached({scripts + "/videos/record.sh"});
+            break;
+        case UtilKind::ColorPicker:
+            spawnDetached({"hyprpicker", "-a"});
+            break;
+        case UtilKind::Keyboard:
+            app.oskOpen = !app.oskOpen;
+            break;
+        case UtilKind::Mic:
+            spawnDetached({"wpctl", "set-mute", "@DEFAULT_SOURCE@", "toggle"});
+            break;
+        case UtilKind::DarkMode: {
+            const char* mode = app.theme.m3colors.darkmode ? "light" : "dark";
+            spawnDetached({"bash", "-c", scripts + "/colors/switchwall.sh --mode " + mode + " --noswitch"});
+            break;
+        }
+        case UtilKind::PerformanceProfile:
+            // PowerProfiles is D-Bus backed; powerprofilesctl is the CLI of the same daemon.
+            if (commandExists("powerprofilesctl")) {
+                std::string current = runCapture({"powerprofilesctl", "get"});
+                while (!current.empty() && std::isspace(static_cast<unsigned char>(current.back()))) current.pop_back();
+                const std::string next = current == "power-saver" ? "balanced"
+                                       : current == "balanced"    ? "performance"
+                                                                  : "power-saver";
+                spawnDetached({"powerprofilesctl", "set", next});
+            }
+            break;
+    }
+}
+
+void changeVolume(App& app, bool up) {
+    if (!commandExists("wpctl")) return;
+    const double next = steppedVolume(app.audio.sinkVolume, up);
+    char value[32];
+    std::snprintf(value, sizeof value, "%.4f", next);
+    spawnDetached({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", value});
+    app.audio.sinkVolume = next;
+}
+
+void handlePress(App& app, BarWindow& bar, uint32_t button) {
+    const BarInputs in = inputsFor(app, bar);
+    const BarLayout layout = layoutFor(app, bar, in);
+    const BarHit hit = hitTestBar(layout, bar.pointerX, bar.pointerY);
+    bar.pressedHit = hit;
+    switch (hit.region) {
+        case BarRegion::LeftSide:
+        case BarRegion::LeftSidebarButton:
+            if (button == BTN_LEFT) app.sidebarLeftOpen = !app.sidebarLeftOpen;
+            break;
+        case BarRegion::RightSide:
+        case BarRegion::RightSidebarButton:
+        case BarRegion::RightCenterGroup:
+            if (button == BTN_LEFT) app.sidebarRightOpen = !app.sidebarRightOpen;
+            break;
+        case BarRegion::Workspaces:
+            if (button == BTN_LEFT) {
+                const size_t index = static_cast<size_t>(hit.index);
+                if (index < in.workspaces.ids.size()) {
+                    hyprlandDispatch(app.paths.runtimeDir, focusWorkspaceDispatch(in.workspaces.ids[index]));
+                }
+            } else if (button == BTN_RIGHT) {
+                app.overviewOpen = !app.overviewOpen;
+            }
+            break;
+        case BarRegion::Media:
+            if (button == BTN_LEFT) app.mediaControlsOpen = !app.mediaControlsOpen;
+            break;
+        default:
+            break;
+    }
+}
+
+void handleRelease(App& app, BarWindow& bar, uint32_t button) {
+    // RippleButton.onClicked: press and release on the same util button.
+    if (button != BTN_LEFT || bar.pressedHit.region != BarRegion::UtilButton) return;
+    const BarInputs in = inputsFor(app, bar);
+    const BarLayout layout = layoutFor(app, bar, in);
+    const BarHit hit = hitTestBar(layout, bar.pointerX, bar.pointerY);
+    if (hit.region == BarRegion::UtilButton && hit.index == bar.pressedHit.index
+        && static_cast<size_t>(hit.index) < layout.utilButtonList.size()) {
+        runUtilButton(app, layout.utilButtonList[static_cast<size_t>(hit.index)].kind);
+    }
+}
+
+void handleScroll(App& app, BarWindow& bar, double delta) {
+    const BarInputs in = inputsFor(app, bar);
+    const BarLayout layout = layoutFor(app, bar, in);
+    const BarHit hit = hitTestBar(layout, bar.pointerX, bar.pointerY);
+    switch (hit.region) {
+        case BarRegion::Workspaces:  // angleDelta.y < 0 (scroll down) -> r+1
+            hyprlandDispatch(app.paths.runtimeDir, focusRelativeWorkspaceDispatch(delta > 0 ? 1 : -1));
+            break;
+        case BarRegion::RightSide:
+        case BarRegion::RightSidebarButton:
+            changeVolume(app, delta < 0);
+            break;
+        default:
+            // Left side scroll changes brightness via Brightness/Hyprsunset (Module 10).
+            break;
+    }
+}
+
+// ---------------------------------------------------------------- pointer
+
+void pointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
+    auto& seat = *static_cast<Seat*>(data);
+    seat.focus = nullptr;
+    for (auto& bar : seat.app->bars) {
+        if (bar->surface == surface) seat.focus = bar.get();
+    }
+    if (!seat.focus) return;
+    seat.focus->pointerInside = true;
+    seat.focus->pointerX = wl_fixed_to_double(x);
+    seat.focus->pointerY = wl_fixed_to_double(y);
+    seat.focus->needsDraw = true;
+}
+
+void pointerLeave(void* data, wl_pointer*, uint32_t, wl_surface*) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (seat.focus) {
+        seat.focus->pointerInside = false;
+        seat.focus->pointerPressed = false;
+        seat.focus->pointerX = seat.focus->pointerY = -1;
+        seat.focus->needsDraw = true;
+    }
+    seat.focus = nullptr;
+}
+
+void pointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (!seat.focus) return;
+    seat.focus->pointerX = wl_fixed_to_double(x);
+    seat.focus->pointerY = wl_fixed_to_double(y);
+    seat.focus->needsDraw = true;
+}
+
+void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (!seat.focus) return;
+    BarWindow& bar = *seat.focus;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        bar.pointerPressed = true;
+        handlePress(*seat.app, bar, button);
+    } else {
+        bar.pointerPressed = false;
+        handleRelease(*seat.app, bar, button);
+    }
+    markRedraw(*seat.app);
+}
+
+void pointerAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (seat.focus && axis == WL_POINTER_AXIS_VERTICAL_SCROLL) seat.focus->axisAccumulator += wl_fixed_to_double(value);
+}
+
+void pointerFrame(void* data, wl_pointer*) {
+    auto& seat = *static_cast<Seat*>(data);
+    if (!seat.focus || seat.focus->axisAccumulator == 0) return;
+    const double delta = seat.focus->axisAccumulator;
+    seat.focus->axisAccumulator = 0;
+    handleScroll(*seat.app, *seat.focus, delta);
+    markRedraw(*seat.app);
+}
+
+void pointerAxisSource(void*, wl_pointer*, uint32_t) {}
+void pointerAxisStop(void*, wl_pointer*, uint32_t, uint32_t) {}
+void pointerAxisDiscrete(void*, wl_pointer*, uint32_t, int32_t) {}
+void pointerAxisValue120(void*, wl_pointer*, uint32_t, int32_t) {}
+void pointerAxisRelativeDirection(void*, wl_pointer*, uint32_t, uint32_t) {}
+void pointerWarp(void*, wl_pointer*, wl_fixed_t, wl_fixed_t) {}  // v10, never sent at the v7 we bind
+
+const wl_pointer_listener kPointerListener = {
+    pointerEnter, pointerLeave, pointerMotion, pointerButton, pointerAxis, pointerFrame,
+    pointerAxisSource, pointerAxisStop, pointerAxisDiscrete, pointerAxisValue120, pointerAxisRelativeDirection,
+    pointerWarp,
+};
+
+void seatCapabilities(void* data, wl_seat*, uint32_t capabilities) {
+    auto& seat = *static_cast<Seat*>(data);
+    const bool hasPointer = (capabilities & WL_SEAT_CAPABILITY_POINTER) != 0;
+    if (hasPointer && !seat.pointer) {
+        seat.pointer = wl_seat_get_pointer(seat.seat);
+        wl_pointer_add_listener(seat.pointer, &kPointerListener, &seat);
+    } else if (!hasPointer && seat.pointer) {
+        wl_pointer_release(seat.pointer);
+        seat.pointer = nullptr;
+        seat.focus = nullptr;
+    }
+}
+
+void seatName(void*, wl_seat*, const char*) {}
+const wl_seat_listener kSeatListener = {seatCapabilities, seatName};
+
+// ---------------------------------------------------------------- outputs
+
+void outputGeometry(void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t) {}
+void outputMode(void*, wl_output*, uint32_t, int32_t, int32_t, int32_t) {}
+void outputDone(void* data, wl_output*) {
+    static_cast<Output*>(data)->done = true;
+}
+void outputScale(void* data, wl_output*, int32_t factor) {
+    static_cast<Output*>(data)->scale = factor;
+}
+void outputName(void* data, wl_output*, const char* name) {
+    static_cast<Output*>(data)->name = name ? name : "";
+}
+void outputDescription(void*, wl_output*, const char*) {}
+
+const wl_output_listener kOutputListener = {
+    outputGeometry, outputMode, outputDone, outputScale, outputName, outputDescription,
+};
+
+void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char* iface, uint32_t version) {
+    auto& app = *static_cast<App*>(data);
+    if (std::strcmp(iface, wl_compositor_interface.name) == 0) {
+        app.compositor = static_cast<wl_compositor*>(
+            wl_registry_bind(registry, name, &wl_compositor_interface, std::min<uint32_t>(version, 4)));
+    } else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
+        app.shm = static_cast<wl_shm*>(wl_registry_bind(registry, name, &wl_shm_interface, 1));
+    } else if (std::strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+        app.layerShell = static_cast<zwlr_layer_shell_v1*>(
+            wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, std::min<uint32_t>(version, 4)));
+    } else if (std::strcmp(iface, wl_output_interface.name) == 0 && version >= 4) {
+        // v4 provides the connector name used by bar.screenList and Hyprland.
+        auto output = std::make_unique<Output>();
+        output->globalName = name;
+        output->output = static_cast<wl_output*>(wl_registry_bind(registry, name, &wl_output_interface, 4));
+        wl_output_add_listener(output->output, &kOutputListener, output.get());
+        app.outputs.push_back(std::move(output));
+    } else if (std::strcmp(iface, wl_seat_interface.name) == 0 && version >= 5) {
+        auto seat = std::make_unique<Seat>();
+        seat->app = &app;
+        seat->seat = static_cast<wl_seat*>(wl_registry_bind(registry, name, &wl_seat_interface,
+                                                            std::min<uint32_t>(version, 7)));
+        wl_seat_add_listener(seat->seat, &kSeatListener, seat.get());
+        app.seats.push_back(std::move(seat));
+    }
+}
+
+void registryRemove(void* data, wl_registry*, uint32_t name) {
+    auto& app = *static_cast<App*>(data);
+    for (auto it = app.outputs.begin(); it != app.outputs.end(); ++it) {
+        if ((*it)->globalName != name) continue;
+        for (auto& bar : app.bars) {
+            if (bar->output == it->get()) bar->output = nullptr;
+        }
+        wl_output_release((*it)->output);
+        app.outputs.erase(it);
+        syncBars(app);
+        return;
+    }
+}
+
+const wl_registry_listener kRegistryListener = {registryGlobal, registryRemove};
+
+// ---------------------------------------------------------------- services
+
+void refreshHyprland(App& app) {
+    const auto& dir = app.paths.runtimeDir;
+    parseMonitorsJson(hyprlandRequest(dir, "j/monitors"), app.hypr);
+    parseWorkspacesJson(hyprlandRequest(dir, "j/workspaces"), app.hypr);
+    parseClientsJson(hyprlandRequest(dir, "j/clients"), app.hypr);
+    parseActiveWindowJson(hyprlandRequest(dir, "j/activewindow"), app.hypr);
+    app.hyprDirty = false;
+    markRedraw(app);
+}
+
+void refreshXkbDevices(App& app) {
+    if (parseDevicesJson(hyprlandRequest(app.paths.runtimeDir, "j/devices"), app.xkb)) {
+        resolveLayoutCode(app.xkb, app.xkbBaseLst);
+        markRedraw(app);
+    }
+}
+
+void handleHyprlandEvent(App& app, const std::string& line) {
+    const std::string name = eventName(line);
+    if (name == "activelayout") {
+        if (app.xkb.needsLayoutRefresh) {
+            app.xkb.needsLayoutRefresh = false;
+            refreshXkbDevices(app);
+        }
+        if (app.xkb.layoutCodes.size() <= 1) return;
+        const std::string data = eventData(line);
+        const size_t comma = data.find(',');
+        app.xkb.currentLayoutName = comma == std::string::npos ? data : data.substr(comma + 1);
+        resolveLayoutCode(app.xkb, app.xkbBaseLst);
+        markRedraw(app);
+        return;
+    }
+    if (name == "configreloaded") app.xkb.needsLayoutRefresh = true;
+    // HyprlandData/WorkspaceModel re-read on every raw event.
+    app.hyprDirty = true;
+}
+
+void connectHyprland(App& app) {
+    app.hyprEventsFd = connectHyprlandEvents(app.paths.runtimeDir);
+    app.hyprBuffer.clear();
+    if (app.hyprEventsFd >= 0) {
+        app.hyprDirty = true;
+        refreshXkbDevices(app);
+    }
+}
+
+void consumeHyprlandEvents(App& app) {
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = read(app.hyprEventsFd, buf, sizeof buf);
+        if (n > 0) {
+            app.hyprBuffer.append(buf, static_cast<size_t>(n));
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n < 0 && errno == EINTR) continue;
+        close(app.hyprEventsFd);  // compositor restarted or exited
+        app.hyprEventsFd = -1;
+        app.hyprRetry = Clock::now() + kHyprlandReconnect;
+        break;
+    }
+    for (const std::string& line : takeEventLines(app.hyprBuffer)) handleHyprlandEvent(app, line);
+}
+
+void pollResources(App& app) {
+    app.resources = app.sampler.sampleSystem();
+    app.battery = readBatteryInfo();
+    app.bluetooth = readBluetoothInfo();
+    markRedraw(app);
+}
+
+void consumeStream(StreamProcess& process, std::string& buffer, bool& dirty, Clock::time_point& due,
+                   Clock::duration debounce, bool (*relevant)(const std::string&)) {
+    if (!process.readAvailable(buffer)) {
+        buffer.clear();
+        return;
+    }
+    for (const std::string& line : takeEventLines(buffer)) {
+        if (!relevant || relevant(line)) {
+            if (!dirty) due = Clock::now() + debounce;
+            dirty = true;
+        }
+    }
+}
+
+bool pactlRelevant(const std::string& line) {
+    return line.find("sink") != std::string::npos || line.find("source") != std::string::npos
+        || line.find("server") != std::string::npos;
+}
+
+// ---------------------------------------------------------------- IPC
 
 std::string trimLine(const std::string& text) {
     const size_t end = text.find_first_of("\r\n");
@@ -216,13 +839,9 @@ std::string trimLine(const std::string& text) {
 
 std::vector<std::string> splitWords(const std::string& text) {
     std::vector<std::string> words;
-    size_t i = 0;
-    while (i < text.size()) {
-        while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
-        const size_t start = i;
-        while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i]))) ++i;
-        if (i > start) words.push_back(text.substr(start, i - start));
-    }
+    std::istringstream in(text);
+    std::string word;
+    while (in >> word) words.push_back(word);
     return words;
 }
 
@@ -244,9 +863,7 @@ std::string commandGet(const SettingsStore& store, const std::string& args) {
 std::string commandSet(SettingsStore& store, const std::string& args) {
     const size_t space = args.find_first_of(" \t");
     if (space == std::string::npos) return "usage: set <key> <value>\n";
-    const std::string key = args.substr(0, space);
-    const std::string value = afterPrefix(args.substr(space), "");
-    store.setFromString(key, value);
+    store.setFromString(args.substr(0, space), afterPrefix(args.substr(space), ""));
     return "ok\n";
 }
 
@@ -260,6 +877,36 @@ std::string foundationSummary(const App& app) {
          + "contentTransparency=" + std::to_string(app.theme.contentTransparency()) + "\n";
 }
 
+std::string boolText(bool value) {
+    return value ? "true" : "false";
+}
+
+std::string barSummary(const App& app) {
+    std::string out = "barOpen=" + boolText(app.barOpen) + "\n"
+                    + "screenLocked=" + boolText(app.screenLocked) + "\n"
+                    + "sidebarLeftOpen=" + boolText(app.sidebarLeftOpen) + "\n"
+                    + "sidebarRightOpen=" + boolText(app.sidebarRightOpen) + "\n"
+                    + "overviewOpen=" + boolText(app.overviewOpen) + "\n"
+                    + "oskOpen=" + boolText(app.oskOpen) + "\n"
+                    + "mediaControlsOpen=" + boolText(app.mediaControlsOpen) + "\n"
+                    + "superHeld=" + boolText(app.superHeld) + "\n"
+                    + "hyprland=" + boolText(app.hyprEventsFd >= 0) + "\n"
+                    + "layout=" + app.xkb.currentLayoutCode + "\n";
+    for (const auto& bar : app.bars) {
+        const std::string name = bar->output ? bar->output->name : "?";
+        const WorkspaceView view = computeWorkspaceView(app.hypr, name, app.config.getInt("bar.workspaces.shown", 10));
+        out += "window=" + name + " " + std::to_string(bar->width) + "x" + std::to_string(bar->height)
+             + " workspace=" + std::to_string(view.activeWorkspace) + "\n";
+    }
+    return out;
+}
+
+void configChanged(App& app) {
+    app.theme.applyConfig(app.config);
+    syncBars(app);
+    markRedraw(app);
+}
+
 std::string handleCommand(App& app, const std::string& command) {
     if (command == "ping") return "pong\n";
     if (command == "version") return std::string("codenamemeep ") + kVersion + "\n";
@@ -269,12 +916,39 @@ std::string handleCommand(App& app, const std::string& command) {
     }
     if (command == "foundation") return foundationSummary(app);
 
+    // Bar.qml IpcHandler { target: "bar" } and GlobalStates.superDown.
+    if (command == "bar state") return barSummary(app);
+    if (command == "bar toggle" || command == "bar open" || command == "bar close") {
+        app.barOpen = command == "bar toggle" ? !app.barOpen : command == "bar open";
+        syncBars(app);
+        return "ok\n";
+    }
+    if (command == "bar superdown" || command == "bar superup") {
+        app.superDown = command == "bar superdown";
+        if (app.superDown) {
+            if (app.config.getBool("bar.autoHide.showWhenPressingSuper.enable", true)) {
+                app.superTimerActive = true;
+                app.superDeadline = Clock::now()
+                    + std::chrono::milliseconds(app.config.getInt("bar.autoHide.showWhenPressingSuper.delay", 100));
+            }
+        } else {
+            app.superTimerActive = false;
+            app.superHeld = false;
+            markRedraw(app);
+        }
+        return "ok\n";
+    }
+
     if (command.compare(0, 11, "config get ") == 0) return commandGet(app.config, afterPrefix(command, "config get "));
-    if (command.compare(0, 11, "config set ") == 0) return commandSet(app.config, afterPrefix(command, "config set "));
+    if (command.compare(0, 11, "config set ") == 0) {
+        const std::string result = commandSet(app.config, afterPrefix(command, "config set "));
+        configChanged(app);
+        return result;
+    }
     if (command == "config save") return app.config.save() ? "ok\n" : "save failed\n";
     if (command == "config reload") {
         app.config.reload();
-        app.theme.applyConfig(app.config);
+        configChanged(app);
         return "ok\n";
     }
     if (command.compare(0, 10, "state get ") == 0) return commandGet(app.persistent, afterPrefix(command, "state get "));
@@ -290,6 +964,7 @@ std::string handleCommand(App& app, const std::string& command) {
     if (command == "theme reload") {
         app.theme.applyConfig(app.config);
         app.theme.loadGenerated(app.paths.generatedColorsFile());
+        markRedraw(app);
         return "ok\n";
     }
     if (command.compare(0, 6, "theme ") == 0) {
@@ -322,7 +997,7 @@ int listenSocket() {
 }
 
 void ipcReady(App& app, int serverFd) {
-    const int client = accept(serverFd, nullptr, nullptr);
+    const int client = accept4(serverFd, nullptr, nullptr, SOCK_CLOEXEC);
     if (client < 0) return;
     char buf[4096];
     const ssize_t n = read(client, buf, sizeof buf - 1);
@@ -350,27 +1025,32 @@ void printUsage() {
         "daemon commands (over IPC):\n"
         "  config get KEY | config set KEY VALUE | config save | config reload\n"
         "  state get KEY  | state set KEY VALUE  | state save  | state reload\n"
-        "  theme ROLE | theme colors | theme reload | tr TEXT | foundation\n");
+        "  theme ROLE | theme colors | theme reload | tr TEXT | foundation\n"
+        "  bar state | bar toggle | bar open | bar close | bar superdown | bar superup\n");
+}
+
+bool loadFoundation(App& app, const char* who) {
+    app.paths = kPaths;
+    if (!app.config.loadDefault(app.paths)) {
+        std::fprintf(stderr, "%s: config defaults failed to load\n", who);
+        return false;
+    }
+    if (!app.persistent.loadDefault(app.paths)) {
+        std::fprintf(stderr, "%s: state defaults failed to load\n", who);
+        return false;
+    }
+    app.theme.applyConfig(app.config);
+    app.theme.loadGenerated(app.paths.generatedColorsFile());
+    app.translation.load(app.paths.translationsDir(), app.paths.configHome / "illogical-impulse" / "translations",
+                         languageFromConfig(app.config));
+    return true;
 }
 
 // Local check: loads the foundation without a Wayland connection and without
 // writing to the user's config/state files.
 int foundationCheck() {
     App app;
-    app.paths = kPaths;
-    if (!app.config.loadDefault(app.paths)) {
-        std::fputs("foundation-check: config defaults failed to load\n", stderr);
-        return 1;
-    }
-    if (!app.persistent.loadDefault(app.paths)) {
-        std::fputs("foundation-check: state defaults failed to load\n", stderr);
-        return 1;
-    }
-    app.theme.applyConfig(app.config);
-    app.theme.loadGenerated(app.paths.generatedColorsFile());
-    app.translation.load(app.paths.translationsDir(),
-                         app.paths.configHome / "illogical-impulse" / "translations",
-                         languageFromConfig(app.config));
+    if (!loadFoundation(app, "foundation-check")) return 1;
     std::fputs(foundationSummary(app).c_str(), stdout);
     return 0;
 }
@@ -405,6 +1085,11 @@ int clientMain(int argc, char** argv) {
     return 0;
 }
 
+int msUntil(Clock::time_point now, Clock::time_point when) {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(when - now).count();
+    return static_cast<int>(std::clamp<long long>(ms + 1, 0, 60000));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -415,20 +1100,10 @@ int main(int argc, char** argv) {
     }
 
     App app;
-    app.paths = kPaths;
-    if (!app.config.loadDefault(app.paths)) {
-        std::fputs("codenamemeep: config defaults failed to load\n", stderr);
-        return 1;
-    }
-    if (!app.persistent.loadDefault(app.paths)) {
-        std::fputs("codenamemeep: state defaults failed to load\n", stderr);
-        return 1;
-    }
-    app.theme.applyConfig(app.config);
-    app.theme.loadGenerated(app.paths.generatedColorsFile());
-    app.translation.load(app.paths.translationsDir(),
-                         app.paths.configHome / "illogical-impulse" / "translations",
-                         languageFromConfig(app.config));
+    if (!loadFoundation(app, "codenamemeep")) return 1;
+    app.renderer = std::make_unique<BarRenderer>(app.paths.iconsDir());
+    app.distroIcon = distroIconName(readTextFile("/etc/os-release"));
+    app.xkbBaseLst = readTextFile(kXkbBaseLst);
 
     app.display = wl_display_connect(nullptr);
     if (!app.display) {
@@ -442,12 +1117,15 @@ int main(int argc, char** argv) {
         std::fputs("codenamemeep: missing compositor/shm/layer-shell globals\n", stderr);
         return 1;
     }
-    wl_display_roundtrip(app.display);
+    wl_display_roundtrip(app.display);  // output names/scales, seat capabilities
 
-    if (!createSurface(app)) {
-        std::fputs("codenamemeep: could not create the layer surface\n", stderr);
-        return 1;
-    }
+    connectHyprland(app);
+    if (app.hyprEventsFd < 0) app.hyprRetry = Clock::now() + kHyprlandReconnect;
+    refreshHyprland(app);
+    pollResources(app);
+    app.netlinkFd = openNetlinkRouteSocket();
+    app.pactlSubscribe.start({"pactl", "subscribe"});
+    syncBars(app);
 
     const int ipcFd = listenSocket();
     if (ipcFd < 0) std::fputs("codenamemeep: could not open the IPC socket\n", stderr);
@@ -458,17 +1136,55 @@ int main(int argc, char** argv) {
     sigaddset(&mask, SIGTERM);
     sigprocmask(SIG_BLOCK, &mask, nullptr);
     const int signalFd = signalfd(-1, &mask, SFD_CLOEXEC);
-
-    pollfd fds[3] = {
-        {wl_display_get_fd(app.display), POLLIN, 0},
-        {ipcFd, POLLIN, 0},
-        {signalFd, POLLIN, 0},
-    };
+    signal(SIGPIPE, SIG_IGN);
 
     while (app.running) {
         const Clock::time_point now = Clock::now();
-        app.config.flushDue(now);  // QML Config readWriteDelay = 50 ms
-        app.persistent.flushDue(now);  // QML Persistent timer = 100 ms
+        app.config.flushDue(now);  // Config.qml readWriteDelay
+        app.persistent.flushDue(now);
+
+        // DateTime.qml clock: minute precision unless time.secondPrecision.
+        const auto systemNow = std::chrono::system_clock::now();
+        const long long seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(systemNow.time_since_epoch()).count();
+        const bool secondPrecision = app.config.getBool("time.secondPrecision", false) || app.screenLocked;
+        const long long timeKey = secondPrecision ? seconds : seconds / 60;
+        if (timeKey != app.timeKey) {
+            app.timeKey = timeKey;
+            app.now = std::chrono::system_clock::to_time_t(systemNow);
+            markRedraw(app);
+        }
+        syncBars(app);  // picks up layer surfaces the compositor closed
+        if (now >= app.nextResourcePoll) {
+            pollResources(app);
+            if (!app.pactlSubscribe.running()) app.audioDirty = true;  // no event stream: poll
+            app.nextResourcePoll = now + std::chrono::milliseconds(
+                std::max(250, app.config.getInt("resources.updateInterval", 3000)));
+        }
+        if (app.superTimerActive && now >= app.superDeadline) {
+            app.superTimerActive = false;
+            app.superHeld = true;
+            markRedraw(app);
+        }
+        if (app.hyprEventsFd < 0 && now >= app.hyprRetry) {
+            connectHyprland(app);
+            if (app.hyprEventsFd < 0) app.hyprRetry = now + kHyprlandReconnect;
+        }
+        if (app.hyprDirty && app.hyprEventsFd >= 0) refreshHyprland(app);
+        if (app.networkDirty && now >= app.networkDue) {
+            app.network = readNetworkInfo();
+            app.networkDirty = false;
+            markRedraw(app);
+        }
+        if (app.audioDirty && now >= app.audioDue) {
+            app.audio = readAudioInfo();
+            app.audioDirty = false;
+            markRedraw(app);
+        }
+
+        for (auto& bar : app.bars) {
+            if (bar->needsDraw) drawBar(app, *bar);
+        }
 
         while (wl_display_prepare_read(app.display) != 0) wl_display_dispatch_pending(app.display);
         wl_display_flush(app.display);
@@ -479,31 +1195,77 @@ int main(int argc, char** argv) {
         };
         consider(app.config.waitMs(now));
         consider(app.persistent.waitMs(now));
+        {
+            const long long msIntoTick = std::chrono::duration_cast<std::chrono::milliseconds>(
+                systemNow.time_since_epoch()).count() % (secondPrecision ? 1000 : 60000);
+            consider(static_cast<int>((secondPrecision ? 1000 : 60000) - msIntoTick + 1));
+        }
+        consider(msUntil(now, app.nextResourcePoll));
+        if (app.superTimerActive) consider(msUntil(now, app.superDeadline));
+        if (app.hyprEventsFd < 0) consider(msUntil(now, app.hyprRetry));
+        if (app.networkDirty) consider(msUntil(now, app.networkDue));
+        if (app.audioDirty) consider(msUntil(now, app.audioDue));
+        for (auto& bar : app.bars) {
+            if (bar->needsDraw && !bar->frame && bar->configured) consider(0);
+        }
 
-        if (poll(fds, 3, timeout) < 0 && errno != EINTR) break;
+        std::vector<pollfd> fds = {
+            {wl_display_get_fd(app.display), POLLIN, 0},
+            {ipcFd, POLLIN, 0},
+            {signalFd, POLLIN, 0},
+            {app.hyprEventsFd, POLLIN, 0},
+            {app.netlinkFd, POLLIN, 0},
+            {app.pactlSubscribe.fd(), POLLIN, 0},
+        };
+        if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
+            wl_display_cancel_read(app.display);
+            break;
+        }
 
-        if (fds[0].revents & POLLIN) wl_display_read_events(app.display);
-        else wl_display_cancel_read(app.display);
-        wl_display_dispatch_pending(app.display);
+        if (fds[0].revents & POLLIN) {
+            if (wl_display_read_events(app.display) < 0) break;
+        } else {
+            wl_display_cancel_read(app.display);
+        }
+        if (wl_display_dispatch_pending(app.display) < 0) break;
+        if (fds[0].revents & (POLLERR | POLLHUP)) break;
 
         if (fds[1].revents & POLLIN) ipcReady(app, ipcFd);
         if (fds[2].revents & POLLIN) app.running = false;
+        if (fds[3].revents & (POLLIN | POLLHUP | POLLERR)) consumeHyprlandEvents(app);
+        if ((fds[4].revents & POLLIN) && drainNetlink(app.netlinkFd)) {
+            if (!app.networkDirty) app.networkDue = Clock::now() + kNetworkDebounce;
+            app.networkDirty = true;
+        }
+        if (fds[5].revents & (POLLIN | POLLHUP | POLLERR)) {
+            consumeStream(app.pactlSubscribe, app.pactlBuffer, app.audioDirty, app.audioDue, kAudioDebounce,
+                          pactlRelevant);
+        }
     }
 
-    app.config.save();
-    app.persistent.save();
+    // Flush pending debounced writes only; never rewrite untouched files.
+    if (app.config.dirty()) app.config.save();
+    if (app.persistent.dirty()) app.persistent.save();
+    if (app.netlinkFd >= 0) close(app.netlinkFd);
+    app.pactlSubscribe.stop();
 
-    if (ipcFd >= 0) {
-        close(ipcFd);
-        unlink(socketPath().c_str());
+    for (auto& bar : app.bars) destroyBarWindow(app, *bar);
+    app.bars.clear();
+    for (auto& seat : app.seats) {
+        if (seat->pointer) wl_pointer_release(seat->pointer);
+        wl_seat_release(seat->seat);
     }
-    if (signalFd >= 0) close(signalFd);
-    if (app.layerSurface) zwlr_layer_surface_v1_destroy(app.layerSurface);
-    if (app.surface) wl_surface_destroy(app.surface);
+    app.seats.clear();
+    for (auto& output : app.outputs) wl_output_release(output->output);
+    app.outputs.clear();
+    if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
     if (app.layerShell) zwlr_layer_shell_v1_destroy(app.layerShell);
     if (app.shm) wl_shm_destroy(app.shm);
     if (app.compositor) wl_compositor_destroy(app.compositor);
-    if (app.registry) wl_registry_destroy(app.registry);
-    if (app.display) wl_display_disconnect(app.display);
+    wl_registry_destroy(app.registry);
+    wl_display_disconnect(app.display);
+    if (ipcFd >= 0) close(ipcFd);
+    if (signalFd >= 0) close(signalFd);
+    unlink(socketPath().c_str());
     return 0;
 }

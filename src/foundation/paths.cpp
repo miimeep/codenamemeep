@@ -32,12 +32,20 @@ fs::path Paths::configFile() const {
     return configHome / "illogical-impulse" / "config.json";
 }
 
-fs::path Paths::stateFile() const {
-    return stateHome / "user" / "states.json";
+// Directories.state: Qt StandardPaths.StateLocation for the "quickshell"
+// application, i.e. $XDG_STATE_HOME/quickshell.
+fs::path Paths::stateDir() const {
+    return stateHome / "quickshell";
 }
 
+// Persistent.qml: `${Directories.state}/states.json`
+fs::path Paths::stateFile() const {
+    return stateDir() / "states.json";
+}
+
+// Directories.generatedMaterialThemePath
 fs::path Paths::generatedColorsFile() const {
-    return stateHome / "user" / "generated" / "colors.json";
+    return stateDir() / "user" / "generated" / "colors.json";
 }
 
 fs::path Paths::videosDir() const {
@@ -60,6 +68,12 @@ fs::path Paths::defaultsDir() const {
 
 fs::path Paths::translationsDir() const {
     return dataDir() / "translations";
+}
+
+fs::path Paths::iconsDir() const {
+    const fs::path installed = fs::path(CODENAMEME_DATADIR) / "icons";
+    if (!std::string(CODENAMEME_DATADIR).empty() && fs::is_directory(installed)) return installed;
+    return fs::path(CODENAMEME_SOURCE_ROOT) / "assets" / "icons";
 }
 
 }  // namespace codenamemeep

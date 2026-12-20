@@ -1,0 +1,323 @@
+#include "bar/system.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+#include "bar/process.h"
+
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace codenamemeep {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string readFile(const fs::path& file) {
+    std::ifstream in(file);
+    if (!in) return {};
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+std::string readFirstLine(const fs::path& file) {
+    std::ifstream in(file);
+    std::string value;
+    if (in) std::getline(in, value);
+    while (!value.empty() && (value.back() == '\r' || value.back() == ' ')) value.pop_back();
+    return value;
+}
+
+bool parseLong(const std::string& text, long long& out) {
+    if (text.empty()) return false;
+    size_t i = 0;
+    const bool negative = text[0] == '-';
+    if (negative) ++i;
+    if (i == text.size()) return false;
+    long long value = 0;
+    for (; i < text.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(text[i]))) return false;
+        value = value * 10 + (text[i] - '0');
+    }
+    out = negative ? -value : value;
+    return true;
+}
+
+// textMeminfo.match(/KEY: *(\d+)/)?.[1] ?? fallback
+double meminfoValue(const std::string& text, const std::string& key, double fallback) {
+    const size_t pos = text.find(key + ":");
+    if (pos == std::string::npos) return fallback;
+    size_t i = pos + key.size() + 1;
+    while (i < text.size() && text[i] == ' ') ++i;
+    const size_t start = i;
+    while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
+    if (i == start) return fallback;
+    return std::stod(text.substr(start, i - start));
+}
+
+bool contains(const std::string& text, const char* needle) {
+    return text.find(needle) != std::string::npos;
+}
+
+}  // namespace
+
+BatteryInfo readBatteryInfo(const fs::path& powerSupplyRoot) {
+    BatteryInfo info;
+    std::error_code ec;
+    if (!fs::is_directory(powerSupplyRoot, ec)) return info;
+    std::vector<fs::path> entries;
+    for (const auto& entry : fs::directory_iterator(powerSupplyRoot, ec)) entries.push_back(entry.path());
+    std::sort(entries.begin(), entries.end());
+    for (const auto& path : entries) {
+        // isLaptopBattery: a system battery, not a peripheral (scope=Device).
+        if (readFirstLine(path / "type") != "Battery") continue;
+        if (readFirstLine(path / "scope") == "Device") continue;
+        long long capacity = 0;
+        if (!parseLong(readFirstLine(path / "capacity"), capacity)) continue;
+        info.available = true;
+        info.percentage = std::clamp(static_cast<double>(capacity), 0.0, 100.0) / 100.0;
+        info.charging = readFirstLine(path / "status") == "Charging";
+        return info;
+    }
+    return info;
+}
+
+ResourceUsage ResourceSampler::sample(const std::string& meminfo, const std::string& stat) {
+    ResourceUsage usage;
+    const double memoryTotal = meminfoValue(meminfo, "MemTotal", 1);
+    const double memoryFree = meminfoValue(meminfo, "MemAvailable", 0);
+    const double swapTotal = meminfoValue(meminfo, "SwapTotal", 1);
+    const double swapFree = meminfoValue(meminfo, "SwapFree", 0);
+    usage.memoryUsedPercentage = memoryTotal > 0 ? (memoryTotal - memoryFree) / memoryTotal : 0;
+    usage.swapUsedPercentage = swapTotal > 0 ? (swapTotal - swapFree) / swapTotal : 0;
+
+    usage.cpuUsage = lastCpu_;
+    const std::string cpuLine = stat.substr(0, stat.find('\n'));
+    if (cpuLine.compare(0, 3, "cpu") == 0) {
+        std::istringstream fields(cpuLine);
+        std::string label;
+        fields >> label;
+        std::vector<double> stats;
+        double value = 0;
+        while (fields >> value) stats.push_back(value);
+        if (stats.size() > 3) {
+            double total = 0;
+            for (double v : stats) total += v;
+            const double idle = stats[3];
+            if (havePrevious_) {
+                const double totalDiff = total - previousTotal_;
+                const double idleDiff = idle - previousIdle_;
+                usage.cpuUsage = totalDiff > 0 ? (1 - idleDiff / totalDiff) : 0;
+            }
+            previousTotal_ = total;
+            previousIdle_ = idle;
+            havePrevious_ = true;
+        }
+    }
+    lastCpu_ = usage.cpuUsage;
+    return usage;
+}
+
+ResourceUsage ResourceSampler::sampleSystem() {
+    return sample(readFile("/proc/meminfo"), readFile("/proc/stat"));
+}
+
+void parseConnectionType(const std::string& text, NetworkInfo& info) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+    while (!lines.empty() && lines.back().find_first_not_of(" \t\r") == std::string::npos) lines.pop_back();
+    std::string connectivity;
+    if (!lines.empty()) {
+        connectivity = lines.back();
+        lines.pop_back();
+    }
+    bool hasEthernet = false;
+    std::string wifiStatus = "disconnected";
+    for (const auto& entry : lines) {
+        if (contains(entry, "ethernet") && contains(entry, "connected")) {
+            hasEthernet = true;
+        } else if (contains(entry, "wifi:")) {
+            if (contains(entry, "disconnected")) wifiStatus = "disconnected";
+            else if (contains(entry, "connected")) wifiStatus = connectivity == "limited" ? "limited" : "connected";
+            else if (contains(entry, "connecting")) wifiStatus = "connecting";
+            else if (contains(entry, "unavailable")) wifiStatus = "disabled";
+        }
+    }
+    info.ethernet = hasEthernet;
+    info.wifiStatus = wifiStatus;
+}
+
+int parseActiveSignal(const std::string& text) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.compare(0, 4, "yes:") != 0) continue;
+        const size_t end = line.find(':', 4);
+        long long value = 0;
+        if (parseLong(line.substr(4, end == std::string::npos ? std::string::npos : end - 4), value)) {
+            return static_cast<int>(value);
+        }
+    }
+    return 0;
+}
+
+std::string networkMaterialSymbol(const NetworkInfo& info) {
+    if (info.ethernet) return "lan";
+    if (info.wifiEnabled && info.wifiStatus == "connected") {
+        const int s = info.strength;
+        if (s > 83) return "signal_wifi_4_bar";
+        if (s > 67) return "network_wifi";
+        if (s > 50) return "network_wifi_3_bar";
+        if (s > 33) return "network_wifi_2_bar";
+        if (s > 17) return "network_wifi_1_bar";
+        return "signal_wifi_0_bar";
+    }
+    if (info.wifiStatus == "connecting") return "signal_wifi_statusbar_not_connected";
+    if (info.wifiStatus == "disconnected") return "wifi_find";
+    if (info.wifiStatus == "disabled") return "signal_wifi_off";
+    return "signal_wifi_bad";
+}
+
+NetworkInfo readNetworkInfo() {
+    NetworkInfo info;
+    if (!commandExists("nmcli")) return info;
+    parseConnectionType(runCapture({"nmcli", "-t", "-f", "TYPE,STATE", "d", "status"})
+                            + runCapture({"nmcli", "-t", "-f", "CONNECTIVITY", "g"}),
+                        info);
+    std::string radio = runCapture({"nmcli", "radio", "wifi"});
+    while (!radio.empty() && std::isspace(static_cast<unsigned char>(radio.back()))) radio.pop_back();
+    info.wifiEnabled = radio == "enabled";
+    info.strength = parseActiveSignal(runCapture({"nmcli", "-g", "ACTIVE,SIGNAL", "d", "w"}));
+    return info;
+}
+
+int openNetlinkRouteSocket() {
+    const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    sockaddr_nl addr{};
+    addr.nl_family = AF_NETLINK;
+    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR | RTMGRP_IPV4_ROUTE;
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool drainNetlink(int fd) {
+    bool any = false;
+    char buf[8192];
+    while (read(fd, buf, sizeof buf) > 0) any = true;
+    return any;
+}
+
+BluetoothInfo readBluetoothInfo(const fs::path& bluetoothRoot, const fs::path& rfkillRoot) {
+    BluetoothInfo info;
+    std::error_code ec;
+    if (fs::is_directory(bluetoothRoot, ec)) {
+        for (const auto& entry : fs::directory_iterator(bluetoothRoot, ec)) {
+            const std::string name = entry.path().filename().string();
+            if (name.compare(0, 3, "hci") != 0) continue;
+            // hciN is an adapter; hciN:HANDLE is an active connection.
+            if (name.find(':') == std::string::npos) info.available = true;
+            else info.connected = true;
+        }
+    }
+    if (!info.available) return BluetoothInfo{};
+
+    bool sawRfkill = false;
+    bool unblocked = false;
+    if (fs::is_directory(rfkillRoot, ec)) {
+        for (const auto& entry : fs::directory_iterator(rfkillRoot, ec)) {
+            if (readFirstLine(entry.path() / "type") != "bluetooth") continue;
+            sawRfkill = true;
+            if (readFirstLine(entry.path() / "soft") == "0" && readFirstLine(entry.path() / "hard") == "0") {
+                unblocked = true;
+            }
+        }
+    }
+    info.enabled = sawRfkill ? unblocked : true;
+    if (!info.enabled) info.connected = false;
+    return info;
+}
+
+std::string bluetoothMaterialSymbol(const BluetoothInfo& info) {
+    return info.connected ? "bluetooth_connected" : info.enabled ? "bluetooth" : "bluetooth_disabled";
+}
+
+WpctlVolume parseWpctlVolume(const std::string& text) {
+    WpctlVolume out;
+    const size_t pos = text.find("Volume:");
+    if (pos == std::string::npos) return out;
+    std::istringstream in(text.substr(pos + 7));
+    double volume = 0;
+    if (!(in >> volume)) return out;
+    out.valid = true;
+    out.volume = volume;
+    out.muted = contains(text, "[MUTED]");
+    return out;
+}
+
+AudioInfo readAudioInfo() {
+    AudioInfo info;
+    if (!commandExists("wpctl")) return info;
+    const WpctlVolume sink = parseWpctlVolume(runCapture({"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"}));
+    const WpctlVolume source = parseWpctlVolume(runCapture({"wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"}));
+    info.sinkMuted = sink.valid && sink.muted;
+    info.sinkVolume = sink.volume;
+    info.sourceMuted = source.valid && source.muted;
+    return info;
+}
+
+double steppedVolume(double current, bool up) {
+    const double step = current < 0.1 ? 0.01 : 0.02;
+    return up ? std::min(1.0, current + step) : std::max(0.0, current - step);
+}
+
+std::string parseOsReleaseId(const std::string& osRelease) {
+    // /^ID=["']?([a-zA-Z_]+)["']?$/m
+    std::istringstream in(osRelease);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.compare(0, 3, "ID=") != 0) continue;
+        std::string value = line.substr(3);
+        if (!value.empty() && (value.front() == '"' || value.front() == '\'')) value.erase(0, 1);
+        if (!value.empty() && (value.back() == '"' || value.back() == '\'')) value.pop_back();
+        const bool valid = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+            return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+        });
+        if (valid) return value;
+    }
+    return "unknown";
+}
+
+std::string distroIconName(const std::string& osRelease) {
+    std::string lower = osRelease;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lower.find("nyarch") != std::string::npos) return "nyarch-symbolic";
+
+    const std::string id = parseOsReleaseId(osRelease);
+    if (id == "artix" || id == "arch") return "arch-symbolic";
+    if (id == "endeavouros") return "endeavouros-symbolic";
+    if (id == "cachyos") return "cachyos-symbolic";
+    if (id == "nixos") return "nixos-symbolic";
+    if (id == "fedora") return "fedora-symbolic";
+    if (id == "linuxmint" || id == "ubuntu" || id == "zorin" || id == "popos") return "ubuntu-symbolic";
+    if (id == "debian" || id == "raspbian" || id == "kali") return "debian-symbolic";
+    if (id == "funtoo" || id == "gentoo") return "gentoo-symbolic";
+    return "linux-symbolic";
+}
+
+}  // namespace codenamemeep

@@ -59,6 +59,13 @@ public:
         std::string expressive = "Space Grotesk";
     } fontFamily;
 
+    // Appearance.font.variableAxes, as fontconfig/Pango variation strings.
+    struct VariableAxes {
+        std::string main = "wght=450,wdth=100";
+        std::string numbers = "wght=450";
+        std::string title = "wght=550";
+    } variableAxes;
+
     struct PixelSizes {
         int smallest = 10;
         int smaller = 12;
