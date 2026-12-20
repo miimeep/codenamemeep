@@ -1,0 +1,37 @@
+// XDG path helpers. Paths mirror modules/common/Directories.qml from the rice:
+// config  -> $XDG_CONFIG_HOME/illogical-impulse/config.json
+// state   -> $XDG_STATE_HOME/user/states.json
+// colors  -> $XDG_STATE_HOME/user/generated/colors.json
+#pragma once
+
+#include <filesystem>
+#include <string>
+
+namespace codenamemeep {
+
+class Paths {
+public:
+    std::filesystem::path home;
+    std::filesystem::path configHome;
+    std::filesystem::path stateHome;
+    std::filesystem::path cacheHome;
+    std::filesystem::path runtimeDir;
+
+    static Paths detect();
+
+    std::filesystem::path configFile() const;
+    std::filesystem::path stateFile() const;
+    std::filesystem::path generatedColorsFile() const;
+    std::filesystem::path videosDir() const;
+    std::filesystem::path ipcSocket() const;
+
+    // Bundled data (config/state defaults and translations).
+    std::filesystem::path dataDir() const;
+    std::filesystem::path defaultsDir() const;
+    std::filesystem::path translationsDir() const;
+
+private:
+    static std::filesystem::path envOr(const char* name, const std::filesystem::path& fallback);
+};
+
+}  // namespace codenamemeep

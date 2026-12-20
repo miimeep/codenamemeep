@@ -28,10 +28,26 @@ needed because the system does not ship the `wlr-protocols` package here.
 
 ## Porting modules (in order)
 
-1. **Foundation — config, theme, persistent state, i18n.** JSON config matching
+1. **Foundation — config, theme, persistent state, i18n. DONE.** JSON config matching
    `modules/common/Config.qml`; Material colors and `Appearance`; `Persistent.qml` state;
-   `translations/en_US.json`. Exclude every AI/Gemini/Translator path from the rice
-   (`Ai.qml`, `AiChat.qml`, `Translator.qml`, `services/ai/`, `scripts/ai`, `defaults/ai`).
+   `translations/en_US.json`. Exclude every AI/Gemini/Translator code path from the rice
+   (`Ai.qml`, `AiChat.qml`, `Translator.qml`, `services/ai/`, `scripts/ai`, `defaults/ai`);
+   data keys/strings present verbatim in the rice's JSON are retained for exact matching,
+   with no AI service implemented.
+
+   Implemented in `src/foundation/` (`paths`, `store`, `color`, `theme`, `config`,
+   `persistent`, `i18n`), bundled under `data/`, exposed via daemon IPC (`config get/set/
+   save/reload`, `state get/set/save/reload`, `theme ROLE|colors|reload`, `tr TEXT`,
+   `foundation`) and the local `foundation-check` CLI command. `Config.qml`'s
+   `setNestedValue` coercion, deep-merged defaults, 50/100 ms debounced writes, XDG paths,
+   `ColorUtils.qml` formulas, `MaterialThemeLoader.qml` snake_case role mapping plus
+   `darkmode` derivation, and `Translation.qml` primary/generated fallback with `/*keep*/`
+   handling are covered by `tests/foundation_test.cpp`.
+
+   Verification: `meson setup --reconfigure build && ninja -C build` completed with zero
+   errors/warnings; `meson test -C build --print-errorlogs` passed (1/1);
+   `version`, `help`, and `foundation-check` ran successfully. Stopped for user review
+   before Module 2; committed locally at the end of Module 1.
 2. **Bar/daemon base.** Minimal bar window layout, clock, workspaces, quick toggles —
    geometry and behavior from `ii/`, not from `end4pC`. One panel family first;
    additional bar styles later.

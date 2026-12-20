@@ -7,6 +7,7 @@ fs = import('fs')
 
 wayland_client = dependency('wayland-client')
 cairo = dependency('cairo')
+nlohmann_json = dependency('nlohmann_json')
 scanner = find_program('wayland-scanner')
 
 xdg_xml = '/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml'
@@ -25,8 +26,53 @@ foreach xml : [xdg_xml, layer_xml]
     command: [scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 endforeach
 
+foundation_args = [
+  '-DCODENAMEME_SOURCE_ROOT="@0@"'.format(meson.project_source_root()),
+  '-DCODENAMEME_DATADIR="@0@"'.format(
+    join_paths(get_option('prefix'), get_option('datadir'), 'codenamemeep')),
+]
+
+foundation_sources = files(
+  'src/foundation/paths.cpp',
+  'src/foundation/store.cpp',
+  'src/foundation/color.cpp',
+  'src/foundation/theme.cpp',
+  'src/foundation/config.cpp',
+  'src/foundation/persistent.cpp',
+  'src/foundation/i18n.cpp',
+)
+
+foundation = static_library('foundation',
+  foundation_sources,
+  dependencies: [nlohmann_json],
+  include_directories: include_directories('src'),
+  cpp_args: foundation_args,
+)
+
+foundation_dep = declare_dependency(
+  link_with: foundation,
+  include_directories: include_directories('src'),
+  dependencies: [nlohmann_json],
+  compile_args: foundation_args,
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   generated,
-  dependencies: [wayland_client, cairo],
+  dependencies: [wayland_client, cairo, foundation_dep],
+)
+
+foundation_test = executable('foundation-test',
+  'tests/foundation_test.cpp',
+  dependencies: [foundation_dep],
+)
+test('foundation', foundation_test)
+
+install_data(
+  'data/config.default.json',
+  'data/states.default.json',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
+)
+install_data('data/translations/en_US.json',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'translations'),
 )

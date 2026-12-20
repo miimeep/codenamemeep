@@ -1,0 +1,95 @@
+{
+  "hyprlandInstanceSignature": "",
+  "cheatsheet": {
+    "tabIndex": 0
+  },
+  "sidebar": {
+    "bottomGroup": {
+      "collapsed": false,
+      "tab": 0
+    }
+  },
+  "booru": {
+    "allowNsfw": false,
+    "provider": "yandere",
+    "gelbooruApiSuffix": ""
+  },
+  "idle": {
+    "inhibit": true
+  },
+  "overlay": {
+    "open": ["crosshair", "recorder", "volumeMixer", "resources"],
+    "crosshair": {
+      "pinned": false,
+      "clickthrough": true,
+      "x": 827,
+      "y": 441,
+      "width": 250,
+      "height": 100
+    },
+    "floatingImage": {
+      "pinned": false,
+      "clickthrough": false,
+      "x": 1650,
+      "y": 390,
+      "width": 0,
+      "height": 0,
+      "opacity": 1
+    },
+    "fpsLimiter": {
+      "pinned": false,
+      "clickthrough": false,
+      "x": 1570,
+      "y": 615,
+      "width": 280,
+      "height": 80
+    },
+    "recorder": {
+      "pinned": false,
+      "clickthrough": false,
+      "x": 80,
+      "y": 80,
+      "width": 350,
+      "height": 130
+    },
+    "resources": {
+      "pinned": false,
+      "clickthrough": true,
+      "x": 1500,
+      "y": 770,
+      "width": 350,
+      "height": 200,
+      "tabIndex": 0
+    },
+    "volumeMixer": {
+      "pinned": false,
+      "clickthrough": false,
+      "x": 80,
+      "y": 280,
+      "width": 350,
+      "height": 600,
+      "tabIndex": 0
+    },
+    "notes": {
+      "pinned": false,
+      "clickthrough": true,
+      "x": 1400,
+      "y": 42,
+      "width": 460,
+      "height": 330
+    }
+  },
+  "timer": {
+    "pomodoro": {
+      "running": false,
+      "start": 0,
+      "isBreak": false,
+      "cycle": 0
+    },
+    "stopwatch": {
+      "running": false,
+      "start": 0,
+      "laps": []
+    }
+  }
+}
