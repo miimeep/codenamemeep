@@ -33,6 +33,8 @@ struct BarInputs {
     double pointerY = -1;
     bool pointerPressed = false;
 
+    int gamma = 100;  // Hyprsunset.gamma (the brightness ScrollHint's icon)
+
     WorkspaceView workspaces;
     std::vector<bool> workspaceHasWindow;  // !!biggestWindow per shown cell
 

@@ -91,7 +91,7 @@ needed because the system does not ship the `wlr-protocols` package here.
 
    Deferred (need D-Bus or later modules): MPRIS media (shows "No media" like QML with no
    player), SysTray, notification unread count, power-profiles via D-Bus (uses
-   `powerprofilesctl` if present), brightness scroll (Module 10 with Hyprsunset), bar
+   `powerprofilesctl` if present), brightness scroll (done in Module 10), bar
    popups/tooltips, workspace app icons (icon-theme lookup), weather (`bar.weather.enable`),
    animations (states are applied instantly), vertical bar, OSK layout write-back.
 
@@ -943,9 +943,136 @@ needed because the system does not ship the `wlr-protocols` package here.
     `overlay-widgets` (crosshair parse and rects, recorder layout and commands,
     resources layout / toFixed / history, notes bullets / save debounce / undo / flush,
     pactl parsing, mixer layout and input, icon theme lookup, Cookie7Sided).
-10. **Night light + idle inhibitor.** `Hyprsunset.qml` kill/restart + auto-off fix;
-    `Idle.qml` with keep-awake **default-on** and the live-config 1×1 mapped surface
-    (the 0×0 window silently failed).
+10. **Night light + idle inhibitor.** — DONE. `services/Hyprsunset.qml` (the
+    dot-changes kill/restart version), `services/Idle.qml` (the live config's mapped 1×1
+    window), and `services/Brightness.qml` with the bar's left-side brightness scroll
+    deferred from Module 2.
+    - **Hyprsunset** (`src/services/nightlight`):
+      - Inputs: `light.night.{automatic,from,to,colorTemperature}`.
+        `from`/`to` are read as `Number(split(":")[i])`, so a NaN part counts as 0.
+      - Startup follows the QML order: the clock's initial value, `load()` while Config
+        is not ready (automatic off: `killall hyprsunset`), then the loaded config.
+        `fetchProc` (`hyprctl hyprsunset temperature`) runs as a pidfd job:
+        "Couldn't…" or empty means off, anything but `6500` means on.
+      - Re-evaluated on every clock-minute change. inBetween is inclusive and wraps
+        midnight. `onShouldBeOnChanged` and the first evaluation each call
+        ensureState, so commands can repeat, as in the QML.
+      - Manual override: `toggleTemperature` records the time. The override is
+        dropped once the schedule's next `from` or `to` edge has passed.
+        Changing `automatic` clears it and re-evaluates.
+      - Commands (detached), verbatim:
+        - On: `bash -c "pidof hyprsunset || hyprsunset"`, then
+          `bash -c "hyprctl hyprsunset temperature N"`.
+        - Off: `bash -c "killall hyprsunset 2>/dev/null"` (the auto-off fix).
+        - Gamma: clamped to 25–100, then start + `hyprctl hyprsunset gamma G`.
+        - A temperature change while on: `hyprctl hyprsunset temperature N`.
+    - **Brightness** (`src/services/brightness`):
+      - At startup and whenever the outputs change: `ddcutil detect --brief`, parsed
+        in `\n\n` chunks (DRM connector without the card prefix, I2C bus). Then each
+        monitor is initialised in turn, either with
+        `ddcutil -b BUS getvcp 10 --brief` or with
+        `sh -c 'echo "a b c $(brightnessctl g) $(brightnessctl m)"'`.
+      - Writes:
+        - DDC: `ddcutil -b BUS setvcp 10 max(floor(v·max),1)`, 300 ms after the last
+          change.
+        - Other monitors: `brightnessctl --class backlight s N% --quiet`, written
+          at once (0 % is written as `1`).
+        - One shared set process; a new run stops the previous one, like
+          `Process.exec`.
+      - increase/decrease act on Hyprland's focused monitor in 0.05 steps. While the
+        gamma is below 100, increase raises the gamma first. At 0 %, or with no
+        matching monitor, decrease lowers the gamma by 5.
+      - Anti-flashbang (`light.antiFlashbang.enable` in dark mode; off in the user's
+        config):
+        - Hyprland `activewindowv2`/`windowtitlev2` events debounce 30 ms,
+          `workspacev2` 500 ms.
+        - Then `grim -o SCREEN - | magick … "%[fx:mean*100]"` per screen, and the
+          fitted curve gives the multiplier.
+        - The screenshot dir is namespaced to
+          `/tmp/codenamemeep/brightness/antiflashbang`.
+      - Every process is a short-lived pidfd job; nothing runs while idle.
+    - **Idle** (`src/services/idle`, `main.cpp`):
+      - Keep-awake defaults to on. On the same Hyprland instance it is restored from
+        `states.json` `idle.inhibit`; after a Hyprland restart the default is
+        written back.
+      - `zwp_idle_inhibit_manager_v1` inhibitor on a mapped 1×1 transparent layer
+        surface: top layer, namespace `quickshell`, anchored right+bottom, exclusive
+        zone 0, no keyboard, empty input region.
+      - Verified live: it sits at 1919,1079 on DP-2, identical to the live qs's
+        inhibitor window.
+    - **Bar:**
+      - Left-side scroll (left side and left sidebar button regions): up increases
+        and down decreases the brightness.
+      - ScrollHint on both sides while the side is hovered. It is a column of three
+        14 px colSubtext symbols (line pitch 17, spacing −5; 14×41, checked against
+        the reference): `light_mode`, or `wb_twilight` while the gamma is below 100,
+        and `volume_up` on the right.
+    - **IPC:**
+      - `brightness increment|decrement`, as in Brightness.qml's IpcHandler; plus
+        `brightness state`.
+      - Stand-ins for the right sidebar's quick toggles and night light dialog,
+        which are not part of this port: `nightlight state|toggle|on|off|gamma N`
+        and `idle state|toggle|on|off`.
+    - **Deviations:**
+      - No OSD: the brightness/gamma indicators and `onMovedAway` →
+        `osdBrightnessOpen` have no module in this plan.
+      - No ScrollHint reveal animation. Its 500 ms "Scroll to change …" tooltip
+        waits with the other bar tooltips.
+      - Non-DDC brightness skips the 200 ms Behavior animation and writes the
+        final value once.
+      - The value read at init is not written back (the QML writes the same value
+        back once at startup).
+      - The colorTemperature handler's `Hyprland.dispatch("hyprctl hyprsunset …")`
+        is left out: it is not a dispatcher, and the execDetached next to it is
+        kept.
+      - Re-evaluation also runs when only the hour changes (a resume at the same
+        minute past another hour). The QML only watches the minute.
+      - Without `ddcutil`, monitors still initialise through brightnessctl. In the
+        QML, a missing ddcutil never reaches the init chain.
+      - A non-numeric init line is ignored rather than stored as NaN.
+      - The inhibitor window exists only while inhibiting. QML keeps its window
+        and toggles only the inhibitor.
+      - The `brightnessIncrease/Decrease` GlobalShortcuts are deferred to Module 12
+        with the other keybinds. The lock screen's `toggleInhibit(true)` waits for
+        a lock screen port.
+    - Verified live (scratch daemon with a scratch PATH of logging stand-ins for
+      `hyprctl`, `killall`, `pidof`, `hyprsunset`, `ddcutil` and `brightnessctl`):
+      - The real hyprsunset, monitor brightness and gamma were never touched, and
+        the live `qs` (pid 2537) was not interacted with.
+      - Logged sequences:
+        - Startup: kill, fetch, detect, `getvcp`.
+        - Two increments: one `setvcp 10 80` after the debounce.
+        - Decrement to 0, then gamma 95 and 90; increments raise the gamma back
+          to 100 first.
+        - Toggle on/off; a temperature change while on.
+        - `automatic` on with an all-day window (enable), then off (kill).
+        - Idle off/on cycles (the surface is destroyed and mapped again;
+          `idle.inhibit` is persisted).
+      - The ScrollHint was rendered offscreen and compared with the QML reference.
+    - Memory (daemon RSS, debug build, same scratch config):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Module 9b binary, idle | 29.8 MB | 6.07 MB |
+      | Module 10, idle (keep-awake on: 1×1 surface + inhibitor) | 30.5 MB | 6.08 MB |
+      | Night light on, brightness and gamma changed | 30.5 MB | 6.08 MB |
+      | Keep-awake off (no surface) | 30.5 MB | 6.08 MB |
+      | After 6 keep-awake on/off cycles | 30.5 MB | 6.08 MB |
+
+      - The +0.7 MB is shared pages (the new code and protocol); anonymous memory
+        grows by about 12 kB.
+      - The inhibitor costs one 4-byte shm buffer.
+      - No new threads, timers or polling: only the minute clock that already
+        exists, the 300 ms DDC debounce, and the anti-flashbang debounce when
+        enabled.
+      - Idle CPU is unchanged.
+
+    Verification: `ninja -C build` with zero warnings; `meson test -C build
+    --print-errorlogs` passes 11 suites, including the new `lighting` (clock parsing,
+    startup / automatic / manual-override / wrap schedules and their exact commands,
+    gamma clamping, ddcutil detect and init parsing, DDC debounce, brightnessctl
+    writes, the gamma hand-off, anti-flashbang scheduling and multiplier, idle
+    persistence).
 11. **SystemInfo + About + Gentoo.** Quote-agnostic `/etc/os-release` parsing, icon
     resolved from the project's `assets/icons/`, `gentoo-symbolic.svg`.
 12. **Settings, translations, desktop scripts.** `InterfaceConfig.qml` toggles,

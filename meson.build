@@ -22,7 +22,8 @@ focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
 
 generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml, viewporter_xml]
+idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml, viewporter_xml, idle_inhibit_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -89,7 +90,8 @@ glib = dependency('glib-2.0')
 
 services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
-  'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp'),
+  'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
+  'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp'),
   dependencies: [ui_dep, glib],
   include_directories: include_directories('src'),
 )
@@ -229,3 +231,9 @@ overlay_widgets_test = executable('overlay-widgets-test',
   dependencies: [overlay_dep],
 )
 test('overlay-widgets', overlay_widgets_test)
+
+lighting_test = executable('lighting-test',
+  'tests/lighting_test.cpp',
+  dependencies: [services_dep],
+)
+test('lighting', lighting_test)

@@ -340,6 +340,25 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
         cairo_paint(cr);
     }
 
+    // ---- ScrollHints (revealed while the side's mouse area is hovered;
+    // below the side's row). Column of three 14 px symbols, spacing -5.
+    const auto scrollHint = [&](const Rect& side, bool left, const std::string& icon) {
+        if (!hovered(side)) return;
+        const TextStyle style = materialSymbol(theme, 14, 0);
+        const double w = 14;
+        const double symbolH = textMeasurer_.lineHeight(style);  // Qt: 17 at 14 px
+        const double h = symbolH * 3 - 10;
+        const double x = left ? side.x : side.right() - w;
+        const double y = side.y + side.h / 2 - h / 2;
+        const Color c = theme.color("colSubtext");
+        const char* names[3] = {"keyboard_arrow_up", icon.c_str(), "keyboard_arrow_down"};
+        for (int i = 0; i < 3; ++i) {
+            drawText(cr, names[i], style, {x, y + i * (symbolH - 5), w, symbolH}, c, HAlign::Left, false);
+        }
+    };
+    scrollHint(l.leftSide, true, in.gamma == 100 ? "light_mode" : "wb_twilight");
+    scrollHint(l.rightSide, false, "volume_up");
+
     // ---- Left side: sidebar button + active window
     if (l.leftButtonVisible) {
         fillRounded(cr, l.leftButton, theme.rounding.full,

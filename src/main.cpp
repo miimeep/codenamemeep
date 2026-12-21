@@ -48,6 +48,9 @@
 #include "overlay/overlay.h"
 #include "overlay/widgets.h"
 #include "services/booru.h"
+#include "services/brightness.h"
+#include "services/idle.h"
+#include "services/nightlight.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
 #include "sidebar/anime.h"
@@ -68,6 +71,7 @@ using namespace codenamemeep;
 #include "xdg-shell-client-protocol.h"
 #include "hyprland-focus-grab-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
+#include "idle-inhibit-unstable-v1-client-protocol.h"
 
 namespace {
 
@@ -228,6 +232,19 @@ struct OverlayWindow : Surface {
     Clock::time_point grabDue{};
 };
 
+// Idle.qml's IdleInhibitor window: a 1x1 transparent PanelWindow (top
+// layer, anchored right+bottom, empty input mask) that must be mapped for
+// Hyprland to honour the inhibitor. Exists only while inhibiting.
+struct IdleWindow {
+    App* app = nullptr;
+    wl_surface* surface = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    zwp_idle_inhibitor_v1* inhibitor = nullptr;
+    ShmBufferSet buffers;
+    bool configured = false;
+    bool closed = false;
+};
+
 struct Seat {
     App* app = nullptr;
     wl_seat* seat = nullptr;
@@ -277,6 +294,7 @@ struct App {
     wl_data_device_manager* dataDeviceManager = nullptr;
     wl_subcompositor* subcompositor = nullptr;
     wp_viewporter* viewporter = nullptr;
+    zwp_idle_inhibit_manager_v1* idleInhibitManager = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<BarWindow>> bars;
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
@@ -361,6 +379,13 @@ struct App {
     std::unique_ptr<Overlay> overlay;
     std::unique_ptr<OverlayWindow> overlayWindow;
 
+    // Module 10: Hyprsunset, Brightness and Idle.
+    std::unique_ptr<NightLight> nightLight;
+    ChildProcess nightLightFetch;  // fetchProc: `hyprctl hyprsunset temperature` at startup
+    std::unique_ptr<Brightness> brightness;
+    IdleInhibit idle;
+    std::unique_ptr<IdleWindow> idleWindow;
+
     AudioInfo audio;
     StreamProcess pactlSubscribe;
     std::string pactlBuffer;
@@ -390,6 +415,7 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
     in.pointerX = bar.pointerX;
     in.pointerY = bar.pointerY;
     in.pointerPressed = bar.pointerPressed;
+    in.gamma = app.nightLight ? app.nightLight->gamma() : 100;
     const std::string monitorName = bar.output ? bar.output->name : std::string{};
     in.workspaces = computeWorkspaceView(app.hypr, monitorName, app.config.getInt("bar.workspaces.shown", 10));
     for (int id : in.workspaces.ids) in.workspaceHasWindow.push_back(biggestWindowForWorkspace(app.hypr, id) != nullptr);
@@ -1187,6 +1213,25 @@ void handleRelease(App& app, BarWindow& bar, uint32_t button) {
     }
 }
 
+std::string focusedMonitorName(const App& app) {
+    for (const HyprMonitor& m : app.hypr.monitors) {
+        if (m.focused) return m.name;
+    }
+    return {};
+}
+
+void increaseBrightness(App& app) {
+    if (!app.brightness) return;
+    app.brightness->increase(focusedMonitorName(app));
+    markRedraw(app);
+}
+
+void decreaseBrightness(App& app) {
+    if (!app.brightness) return;
+    app.brightness->decrease(focusedMonitorName(app));
+    markRedraw(app);
+}
+
 void handleScroll(App& app, BarWindow& bar, double delta) {
     const BarInputs in = inputsFor(app, bar);
     const BarLayout layout = layoutFor(app, bar, in);
@@ -1199,8 +1244,13 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
         case BarRegion::RightSidebarButton:
             changeVolume(app, delta < 0);
             break;
+        case BarRegion::LeftSide:
+        case BarRegion::LeftSidebarButton:
+            // barLeftSideMouseArea: onScrollUp / onScrollDown
+            if (delta < 0) increaseBrightness(app);
+            else decreaseBrightness(app);
+            break;
         default:
-            // Left side scroll changes brightness via Brightness/Hyprsunset (Module 10).
             break;
     }
 }
@@ -1324,6 +1374,85 @@ void destroyOverlayWindow(App& app) {
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
+}
+
+// ---------------------------------------------------------------- idle inhibitor
+
+void idleLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t, uint32_t) {
+    auto& win = *static_cast<IdleWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    if (win.configured) {
+        wl_surface_commit(win.surface);
+        return;
+    }
+    // Map it: one transparent pixel.
+    if (ShmBuffer* buffer = win.buffers.acquire(win.app->shm, 1, 1)) {
+        cairo_t* cr = cairo_create(buffer->surface);
+        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        cairo_surface_flush(buffer->surface);
+        wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+        wl_surface_damage_buffer(win.surface, 0, 0, 1, 1);
+        buffer->busy = true;
+    }
+    wl_surface_commit(win.surface);
+    win.configured = true;
+}
+
+void idleLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<IdleWindow*>(data)->closed = true;
+}
+
+const zwlr_layer_surface_v1_listener kIdleLayerListener = {idleLayerConfigure, idleLayerClosed};
+
+void destroyIdleWindow(App& app) {
+    if (!app.idleWindow) return;
+    IdleWindow& win = *app.idleWindow;
+    if (win.inhibitor) zwp_idle_inhibitor_v1_destroy(win.inhibitor);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.idleWindow.reset();
+}
+
+void createIdleWindow(App& app) {
+    auto win = std::make_unique<IdleWindow>();
+    win->app = &app;
+    win->surface = wl_compositor_create_surface(app.compositor);
+    // mask: Region { item: null }: no input anywhere.
+    wl_region* empty = wl_compositor_create_region(app.compositor);
+    wl_surface_set_input_region(win->surface, empty);
+    wl_region_destroy(empty);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, nullptr,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kIdleLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer,
+                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    zwlr_layer_surface_v1_set_size(win->layer, 1, 1);
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, 0);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    win->inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(app.idleInhibitManager, win->surface);
+    wl_surface_commit(win->surface);
+    app.idleWindow = std::move(win);
+}
+
+// IdleInhibitor.enabled: the window and the inhibitor exist only while on.
+void syncIdleInhibitor(App& app) {
+    if (app.idleWindow && app.idleWindow->closed) destroyIdleWindow(app);
+    const bool wanted = app.idle.inhibit() && app.idleInhibitManager && app.layerShell;
+    if (wanted && !app.idleWindow) createIdleWindow(app);
+    else if (!wanted && app.idleWindow) destroyIdleWindow(app);
+}
+
+// ---------------------------------------------------------------- brightness
+
+std::vector<std::string> outputNames(const App& app) {
+    std::vector<std::string> names;
+    for (const auto& output : app.outputs) {
+        if (output->done && !output->name.empty()) names.push_back(output->name);
+    }
+    return names;
 }
 
 // Overlay.qml's Loader plus the widget Repeater: widgets follow the open
@@ -2133,6 +2262,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
             wl_registry_bind(registry, name, &wl_compositor_interface, std::min<uint32_t>(version, 4)));
     } else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
         app.shm = static_cast<wl_shm*>(wl_registry_bind(registry, name, &wl_shm_interface, 1));
+    } else if (std::strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0) {
+        app.idleInhibitManager = static_cast<zwp_idle_inhibit_manager_v1*>(
+            wl_registry_bind(registry, name, &zwp_idle_inhibit_manager_v1_interface, 1));
     } else if (std::strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         app.layerShell = static_cast<zwlr_layer_shell_v1*>(
             wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, std::min<uint32_t>(version, 4)));
@@ -2204,6 +2336,7 @@ void refreshXkbDevices(App& app) {
 
 void handleHyprlandEvent(App& app, const std::string& line) {
     const std::string name = eventName(line);
+    if (app.brightness) app.brightness->hyprlandEvent(name);  // anti-flashbang
     if (name == "activelayout") {
         if (app.xkb.needsLayoutRefresh) {
             app.xkb.needsLayoutRefresh = false;
@@ -2420,8 +2553,21 @@ std::string sidebarLeftSummary(const App& app) {
     return out;
 }
 
+NightLightSchedule nightLightSchedule(const Config& config) {
+    NightLightSchedule s;
+    s.automatic = config.getBool("light.night.automatic", false);
+    s.from = config.getString("light.night.from", "19:00");
+    s.to = config.getString("light.night.to", "06:30");
+    s.colorTemperature = config.getInt("light.night.colorTemperature", 5000);
+    return s;
+}
+
 void configChanged(App& app) {
     app.theme.applyConfig(app.config);
+    if (app.nightLight) app.nightLight->setSchedule(nightLightSchedule(app.config));
+    if (app.brightness) {
+        app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
+    }
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     syncBars(app);
     if (app.overlay) app.overlay->configChanged();
@@ -2540,6 +2686,66 @@ std::string handleCommand(App& app, const std::string& command) {
     }
     if (command.rfind("overlay center ", 0) == 0) {
         app.overlay->centerWidget(trimLine(command.substr(15)));
+        return "ok\n";
+    }
+
+    // Brightness.qml IpcHandler { target: "brightness" }.
+    if (command == "brightness increment") {
+        increaseBrightness(app);
+        return "ok\n";
+    }
+    if (command == "brightness decrement") {
+        decreaseBrightness(app);
+        return "ok\n";
+    }
+    if (command == "brightness state") {
+        std::string out;
+        if (!app.brightness) return "unavailable\n";
+        out += std::string("detecting=") + (app.brightness->detecting() ? "1" : "0") + "\n";
+        for (const Brightness::Monitor& m : app.brightness->monitors()) {
+            char value[64];
+            std::snprintf(value, sizeof value, "%.4f", m.brightness);
+            out += "monitor " + m.screen + " ddc=" + (m.isDdc ? m.busNum : std::string("-")) + " ready=" +
+                   (m.ready ? "1" : "0") + " brightness=" + value + " max=" + std::to_string(m.rawMaxBrightness) + "\n";
+        }
+        return out;
+    }
+    // Hyprsunset (the quick toggles and NightLightDialog live in the right
+    // sidebar, which is not ported: these commands stand in for them).
+    if (command == "nightlight state" && app.nightLight) {
+        const NightLight& n = *app.nightLight;
+        const auto manual = n.manualActive();
+        return std::string("temperatureActive=") + (n.temperatureActive() ? "1" : "0") + "\ngamma=" +
+               std::to_string(n.gamma()) + "\nshouldBeOn=" + (n.shouldBeOn() ? "1" : "0") + "\nmanualActive=" +
+               (manual ? (*manual ? "1" : "0") : "undefined") + "\nautomatic=" + (n.schedule().automatic ? "1" : "0") +
+               "\n";
+    }
+    if ((command == "nightlight toggle" || command == "nightlight on" || command == "nightlight off") && app.nightLight) {
+        std::optional<bool> active;
+        if (command != "nightlight toggle") active = command == "nightlight on";
+        app.nightLight->toggleTemperature(active);
+        markRedraw(app);
+        return "ok\n";
+    }
+    if (command.rfind("nightlight gamma ", 0) == 0 && app.nightLight) {
+        char* end = nullptr;
+        const std::string arg = trimLine(command.substr(17));
+        const double gamma = std::strtod(arg.c_str(), &end);
+        if (end == arg.c_str()) return "error: gamma\n";
+        app.nightLight->setGamma(gamma);
+        markRedraw(app);
+        return "ok\n";
+    }
+    // Idle.toggleInhibit (the IdleInhibitor quick toggle).
+    if (command == "idle state") {
+        return std::string("inhibit=") + (app.idle.inhibit() ? "1" : "0") + "\nsurface=" +
+               (app.idleWindow ? (app.idleWindow->configured ? "mapped" : "pending") : "none") + "\n";
+    }
+    if (command == "idle toggle" || command == "idle on" || command == "idle off") {
+        std::optional<bool> active;
+        if (command != "idle toggle") active = command == "idle on";
+        app.idle.toggle(app.persistent, active);
+        syncIdleInhibitor(app);
         return "ok\n";
     }
 
@@ -2667,6 +2873,8 @@ std::string handleCommand(App& app, const std::string& command) {
     if (command == "theme reload") {
         app.theme.applyConfig(app.config);
         app.theme.loadGenerated(app.paths.generatedColorsFile());
+        app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false),
+                                         app.theme.m3colors.darkmode);
         markRedraw(app);
         return "ok\n";
     }
@@ -2736,7 +2944,10 @@ void printUsage() {
         "  imgconv state | imgconv mode M | imgconv drop URL... | imgconv ... (see source)\n"
         "  vidconv state | vidconv drop URL... | vidconv dialog | vidconv preset P | vidconv slider POS\n"
         "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n"
-        "  overlay toggle | overlay open | overlay close | overlay state | overlay widget ID | overlay center ID\n");
+        "  overlay toggle | overlay open | overlay close | overlay state | overlay widget ID | overlay center ID\n"
+        "  brightness increment | brightness decrement | brightness state\n"
+        "  nightlight state | nightlight toggle | nightlight on | nightlight off | nightlight gamma N\n"
+        "  idle state | idle toggle | idle on | idle off\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -2821,6 +3032,19 @@ int main(int argc, char** argv) {
         std::filesystem::remove_all(app.paths.tempImagesDir(), ec);
     }
     createOverlay(app);
+    {
+        // Hyprsunset: the clock's initial binding, load() while Config is
+        // not ready yet (automatic false), then the loaded config applies.
+        app.nightLight = std::make_unique<NightLight>([](const std::vector<std::string>& argv) { spawnDetached(argv); });
+        std::tm local{};
+        localtime_r(&app.now, &local);
+        app.nightLight->setClock(local.tm_hour, local.tm_min);
+        app.nightLight->load();
+        app.nightLight->setSchedule(nightLightSchedule(app.config));
+        app.nightLightFetch.start(NightLight::fetchCommand(), true);
+        // Idle: Persistent is ready.
+        app.idle.load(app.persistent, app.persistent.isNewHyprlandInstance());
+    }
 
     app.display = wl_display_connect(nullptr);
     if (!app.display) {
@@ -2835,6 +3059,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     wl_display_roundtrip(app.display);  // output names/scales, seat capabilities
+
+    app.brightness = std::make_unique<Brightness>(
+        *app.nightLight, [](const std::vector<std::string>& argv) { spawnDetached(argv); },
+        "/tmp/codenamemeep/brightness/antiflashbang");
+    app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
+    syncIdleInhibitor(app);
 
     connectHyprland(app);
     if (app.hyprEventsFd < 0) app.hyprRetry = Clock::now() + kHyprlandReconnect;
@@ -2870,7 +3100,13 @@ int main(int argc, char** argv) {
             app.timeKey = timeKey;
             app.now = std::chrono::system_clock::to_time_t(systemNow);
             markRedraw(app);
+            std::tm local{};
+            localtime_r(&app.now, &local);
+            app.nightLight->setClock(local.tm_hour, local.tm_min);  // DateTime.clock
         }
+        app.brightness->setScreens(outputNames(app));  // Quickshell.screens
+        app.brightness->tick(now);
+        syncIdleInhibitor(app);
         syncBars(app);  // picks up layer surfaces the compositor closed
         syncSidebarLeft(app);
         {
@@ -2987,6 +3223,7 @@ int main(int argc, char** argv) {
         if (app.videoCompressor) consider(app.videoCompressor->timeoutMs(now));
         if (app.converter) consider(app.converter->timeoutMs(now));
         consider(app.overlay->timeoutMs(now));
+        consider(app.brightness->timeoutMs(now));
         if (app.overlayWindow && app.overlayWindow->grabPending) consider(msUntil(now, app.overlayWindow->grabDue));
 
         std::vector<pollfd> fds = {
@@ -3015,6 +3252,10 @@ int main(int argc, char** argv) {
         app.overlay->appendPollFds(fds);
         const size_t dropFds = fds.size();
         for (const auto& seat : app.seats) fds.push_back({seat->dropFd, POLLIN, 0});
+        const size_t fetchFds = fds.size();
+        app.nightLightFetch.appendPollFds(fds);
+        const size_t brightnessFds = fds.size();
+        app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
             wl_display_cancel_read(app.display);
             break;
@@ -3045,6 +3286,14 @@ int main(int argc, char** argv) {
             const pollfd& p = fds[dropFds + i];
             if (seat.dropFd >= 0 && p.fd == seat.dropFd && (p.revents & (POLLIN | POLLHUP | POLLERR))) readDrop(seat);
         }
+        {
+            size_t index = fetchFds;
+            if (app.nightLightFetch.running() && app.nightLightFetch.dispatch(fds, index)) {
+                app.nightLight->fetchedState(app.nightLightFetch.takeOutput());
+                markRedraw(app);
+            }
+            app.brightness->dispatch(fds, brightnessFds);
+        }
         if (fds[1].revents & POLLIN) ipcReady(app, ipcFd);
         if (fds[2].revents & POLLIN) app.running = false;
         if (fds[3].revents & (POLLIN | POLLHUP | POLLERR)) consumeHyprlandEvents(app);
@@ -3074,6 +3323,8 @@ int main(int argc, char** argv) {
     }
     destroySidebarLeft(app);
     destroyOverlayWindow(app);
+    destroyIdleWindow(app);
+    app.brightness.reset();  // ends running brightness jobs
     app.overlay.reset();  // ends a running image download
     for (auto& bar : app.bars) destroyBarWindow(app, *bar);
     app.bars.clear();
@@ -3089,6 +3340,7 @@ int main(int argc, char** argv) {
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
     if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
     if (app.viewporter) wp_viewporter_destroy(app.viewporter);
+    if (app.idleInhibitManager) zwp_idle_inhibit_manager_v1_destroy(app.idleInhibitManager);
     if (app.subcompositor) wl_subcompositor_destroy(app.subcompositor);
     if (app.wmBase) xdg_wm_base_destroy(app.wmBase);
     if (app.layerShell) zwlr_layer_shell_v1_destroy(app.layerShell);
