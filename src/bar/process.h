@@ -57,7 +57,9 @@ public:
 
     // Returns false if nothing could be started (fork/pipe failure). A
     // missing program still starts and exits with 127, like a shell.
-    bool start(const std::vector<std::string>& argv, bool captureStdout = false);
+    // `environment`: NAME=value entries added to the daemon's own.
+    bool start(const std::vector<std::string>& argv, bool captureStdout = false,
+               const std::vector<std::string>& environment = {});
     // SIGTERM to the whole process group; the exit still arrives via dispatch().
     void terminate();
     bool running() const { return pid_ > 0; }

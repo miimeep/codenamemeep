@@ -48,8 +48,9 @@ void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, cons
               const Color& color, HAlign align, bool elide);
 
 // MaterialSymbol.qml centred in `box`, as Qt places it, turned by `degrees`.
+// `fill` between 0 and 1 blends the outlined and the filled glyph.
 void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double size, const Rect& box,
-                const Color& color, double degrees = 0);
+                const Color& color, double degrees = 0, double fill = 0);
 
 // Pango metrics on a 1x1 scratch surface.
 class TextMeasurer {

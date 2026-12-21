@@ -136,9 +136,9 @@ end)
 --   osdVolumeTrigger              ported   (not bound by default)
 --   osdVolumeHide                 ported   (not bound by default)
 --   osdTrigger                    not planned  waffle family's OSD; the ii one is osdVolumeTrigger
---   sidebarRightToggle            planned  Module 19 (Super+N)
---   sidebarRightOpen              planned  Module 19
---   sidebarRightClose             planned  Module 19
+--   sidebarRightToggle            ported   Super+N
+--   sidebarRightOpen              ported
+--   sidebarRightClose             ported
 --   regionScreenshot              planned  Module 20 (Super+Shift+S; hyprshot fallback until then)
 --   regionRecord                  planned  Module 20 (Super+Shift+R, Super+Alt+R; record.sh fallback)
 --   regionRecordWithSound         planned  Module 20

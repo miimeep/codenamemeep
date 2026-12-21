@@ -283,6 +283,7 @@ AudioInfo readAudioInfo() {
     info.sinkVolume = sink.volume;
     info.sinkValid = sink.valid;
     info.sourceMuted = source.valid && source.muted;
+    info.sourceVolume = source.volume;
     return info;
 }
 

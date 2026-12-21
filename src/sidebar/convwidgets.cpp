@@ -116,32 +116,45 @@ void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const
 }
 
 void drawXsSlider(cairo_t* cr, const Theme& theme, const Rect& slider, double position, bool pressed,
-                  const std::vector<double>& stops, double trackHeight) {
+                  const std::vector<double>& stops, double trackHeight, const std::vector<double>& dividers) {
     const double vp = std::clamp(position, 0.0, 1.0);
     const double effW = slider.w - 8;
     const double handleW = pressed ? 1.5 : 3;
     const double trackH = trackHeight;
-    // trackRadius is height / 2 for XS, clamped by the 12 px track.
-    const double trackRadius = std::min(slider.h / 2, trackH / 2);
+    const double trackRadius = trackH >= 30 ? 9 : trackH >= 18 ? 6 : trackH / 2;
     const double unsharpen = theme.rounding.unsharpen;
     const double trackY = slider.y + qtCenterOffset(slider.h, trackH);
-    const double leftW = vp * effW - handleW / 2;
-    if (leftW > 0) {
-        fillRounded(cr, {slider.x, trackY, leftW, trackH}, CornerRadii{trackRadius, unsharpen, unsharpen, trackRadius},
-                    theme.color("colPrimary"));
+    // The track in pieces: 2 px before and after each divider, 4 px around the handle.
+    std::vector<double> left{0};
+    std::vector<double> right{vp};
+    for (double d : dividers) {
+        if (std::abs(d - vp) * effW <= 4 + handleW / 2 - 2) continue;
+        (d < vp ? left : right).push_back(d);
     }
-    const double rightX = slider.x + vp * effW + 4 + handleW / 2 + 4;
-    const double rightW = (1 - vp) * effW - handleW / 2;
-    if (rightW > 0) {
-        fillRounded(cr, {rightX, trackY, rightW, trackH}, CornerRadii{unsharpen, trackRadius, trackRadius, unsharpen},
-                    theme.color("colSecondaryContainer"));
+    left.push_back(vp);
+    right.push_back(1);
+    const auto piece = [&](double x, double w, bool roundLeft, bool roundRight, const char* color) {
+        if (w <= 0) return;
+        const double l = roundLeft ? trackRadius : unsharpen;
+        const double r = roundRight ? trackRadius : unsharpen;
+        fillRounded(cr, {slider.x + x, trackY, w, trackH}, CornerRadii{l, r, r, l}, theme.color(color));
+    };
+    for (size_t i = 0; i + 1 < left.size(); ++i) {
+        const double from = i > 0 ? left[i] * effW + 4 + 2 : 0;
+        const double to = i + 2 < left.size() ? left[i + 1] * effW + 4 - 2 : vp * effW - handleW / 2;
+        piece(from, to - from, i == 0, false, "colPrimary");
+    }
+    for (size_t i = 0; i + 1 < right.size(); ++i) {
+        const double from = i > 0 ? right[i] * effW + 4 + 2 : vp * effW + 4 + handleW / 2 + 4;
+        const double to = i + 2 < right.size() ? right[i + 1] * effW + 4 - 2 : slider.w;
+        piece(from, to - from, false, i + 2 == right.size(), "colSecondaryContainer");
     }
     // TrackDots: dotColor past the handle, dotColorHighlighted under the fill.
     for (double stop : stops) {
         const Rect dot{slider.x + 4 + stop * effW - 1.5, slider.y + qtCenterOffset(slider.h, 3), 3, 3};
         fillRounded(cr, dot, 1.5, theme.m3(stop > vp ? "m3onSecondaryContainer" : "m3onPrimary"));
     }
-    const double handleH = 33;
+    const double handleH = std::max(33.0, trackH + 9);
     fillRounded(cr, {slider.x + 4 + vp * effW - handleW / 2, slider.y + qtCenterOffset(slider.h, handleH), handleW, handleH},
                 handleW / 2, theme.color("colPrimary"));
 }

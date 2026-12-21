@@ -104,7 +104,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
-  'src/services/notifications.cpp',
+  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -214,12 +214,25 @@ settings_dep = declare_dependency(
   dependencies: [ui_dep, overlay_dep, xkbcommon],
 )
 
+rightbar_lib = static_library('rightbar',
+  files('src/rightbar/panelui.cpp', 'src/rightbar/toggleservice.cpp', 'src/rightbar/quickpanel.cpp',
+        'src/rightbar/right.cpp'),
+  dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, overlay_dep, notifications_dep, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+rightbar_dep = declare_dependency(
+  link_with: rightbar_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, overlay_dep, notifications_dep, xkbcommon],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -360,3 +373,10 @@ osd_test = executable('osd-test',
   dependencies: [osd_dep, services_dep],
 )
 test('osd', osd_test)
+
+rightbar_test = executable('rightbar-test',
+  'tests/rightbar_test.cpp',
+  dependencies: [rightbar_dep],
+  cpp_args: foundation_args,
+)
+test('rightbar', rightbar_test)

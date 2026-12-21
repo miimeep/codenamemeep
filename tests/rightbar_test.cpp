@@ -1,0 +1,255 @@
+// The right sidebar (Module 19): toggle rows, the group layout, the toggle
+// models and their actions, edit mode, the services' parsers and the zones.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+#include "rightbar/right.h"
+#include "rightbar/toggleservice.h"
+#include "rightbar_fixture.h"
+
+using namespace codenamemeep;
+
+namespace {
+
+bool near(double a, double b, double e = 0.01) { return std::abs(a - b) < e; }
+
+void testUptime() {
+    assert(uptimeText(0) == "0m");
+    assert(uptimeText(59) == "0m");
+    assert(uptimeText(5520) == "1h, 32m");
+    assert(uptimeText(7200) == "2h");
+    assert(uptimeText(90061) == "1d, 1h, 1m");
+}
+
+void testRows() {
+    const std::vector<QuickToggleSpec> user = {{"network", 2, 0}, {"bluetooth", 2, 1}, {"idleInhibitor", 1, 2},
+                                               {"notifications", 1, 3}, {"audio", 1, 4}};
+    const auto rows = quickToggleRows(user, 5);
+    assert(rows.size() == 2 && rows[0].size() == 3 && rows[1].size() == 2);
+    // A row that would be too full wraps before the toggle.
+    assert(quickToggleRows({{"a", 2, 0}, {"b", 1, 1}, {"c", 2, 2}}, 4).size() == 2);
+    assert(quickToggleRows({}, 5).empty());
+}
+
+void testGroupWidths() {
+    // Measured from the QML at 425 px: 81 + 4 x 77 in the row of five.
+    const auto five = buttonGroupWidths({77, 77, 77, 77, 77}, -1, 389);
+    assert(near(five[0], 81) && near(five[1], 77) && near(five[4], 77));
+    const auto wide = buttonGroupWidths({160, 160, 77}, -1, 401);
+    assert(near(wide[0], 164) && near(wide[1], 160) && near(wide[2], 77));
+    // A pressed button takes its room from its neighbours only.
+    const auto pressed = buttonGroupWidths({40, 40, 60, 40}, 2, 160);
+    assert(near(pressed[0], 40) && pressed[1] < 40 && pressed[3] < 40 && pressed[2] > 40);
+    assert(near(pressed[0] + pressed[1] + pressed[2] + pressed[3], 160));
+}
+
+void testWifi() {
+    const auto networks = parseWifiNetworks(
+        "no:50:2412 MHz:Cafe:AA\\:BB:\nyes:40:5180 MHz:Home:CC\\:DD:WPA2\nno:90:2412 MHz:Home:EE\\:FF:WPA2\n"
+        "no:70:2412 MHz:A\\:B:11\\:22:WPA2 WPA3\nno:80:2412 MHz::00\\:00:\nno:60:2412 MHz:Cafe:AB\\:CD:\n");
+    assert(networks.size() == 3);
+    assert(networks[0].ssid == "Home" && networks[0].active && networks[0].strength == 40);  // active beats strength
+    assert(networks[1].ssid == "A:B" && networks[1].isSecure());
+    assert(networks[2].ssid == "Cafe" && networks[2].strength == 60 && !networks[2].isSecure());
+    Wifi wifi([] {});
+    wifi.parse("Home Net\n\x1e" "enabled\n\x1e" "yes:77:5180 MHz:Home Net:CC\\:DD:WPA2\n");
+    assert(wifi.networkName() == "Home Net" && wifi.enabled() && wifi.networks().size() == 1);
+    wifi.parse("garbage");
+    assert(wifi.networks().size() == 1);
+    wifi.release();
+    assert(wifi.networks().empty() && wifi.networkName() == "Home Net");
+}
+
+void testBluetoothOrder() {
+    std::vector<BluetoothDevice> d(5);
+    d[0].name = "10-20-30-40-50-60";
+    d[1].name = "zebra";
+    d[2].name = "Mouse", d[2].paired = true;
+    d[3].name = "Phones", d[3].paired = d[3].connected = true;
+    d[4].name = "alpha";
+    sortBluetoothDevices(d);
+    assert(d[0].name == "Phones" && d[1].name == "Mouse" && d[2].name == "alpha" && d[3].name == "zebra");
+    assert(d[4].name[0] == '1');
+}
+
+void testHyprlandOption() {
+    assert(parseHyprlandOption(R"({"option":"animations:enabled","int":0,"set":true})") == "0");
+    assert(parseHyprlandOption(R"({"option":"x","bool":true,"set":true})") == "true");
+    assert(parseHyprlandOption(R"({"option":"decoration:screen_shader","str":"/a.glsl","set":true})") == "/a.glsl");
+    assert(parseHyprlandOption("no such option").empty());
+}
+
+void testHeaderAndToggles() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.frame(view);
+    PanelUi& ui = view.ui();
+    // The reference's places (sidebar 460 px wide).
+    const Zone* network = ui.zone(fxKey(kRightToggle, 1));
+    assert(network && near(network->rect.x, 26) && near(network->rect.y, 84) && near(network->rect.w, 164) && near(network->rect.h, 56));
+    const Zone* edit = ui.zone(fxKey(kRightHeader, 1, 0));
+    assert(edit && near(edit->rect.x, 266) && near(edit->rect.y, 24) && near(edit->rect.w, 40));
+
+    // Settings closes the sidebar, then opens the window.
+    f.click(view, 376, 44);
+    assert(f.closed == 1 && f.settings == 1);
+    f.click(view, 331, 44);
+    assert(f.spawned.back() == (std::vector<std::string>{"hyprctl", "reload"}));
+
+    // The icon box toggles, the rest of a wide toggle opens its dialog.
+    const bool idle = f.idle.inhibit();
+    f.click(view, 400, 112);
+    assert(f.idle.inhibit() != idle);
+    // Mic (row 2, third), then its right click.
+    f.click(view, 235, 174);
+    assert(f.muted == std::vector<bool>{false});
+    // Colour picker: closes first, then runs.
+    f.click(view, 317, 174);
+    assert(f.closed == 2 && f.delayed == (std::vector<std::string>{"hyprpicker", "-a"}));
+    // DND
+    f.click(view, 67, 174);
+    assert(f.notifications.silent());
+}
+
+void testEditMode() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.frame(view);
+    const auto types = [&] {
+        std::string out;
+        for (const auto& t : *f.config.find("sidebar.quickToggles.android.toggles")) {
+            out += t["type"].get<std::string>() + std::to_string(t["size"].get<int>()) + " ";
+        }
+        return out;
+    };
+    const std::string before = types();
+    f.click(view, 286, 44);
+    f.settle(view);
+    assert(view.quickPanel().editMode);
+    // RMB: size; wheel down: one place on; LMB: out of the list.
+    f.move(view, 80, 112);
+    view.press(80, 112, 0x111);
+    assert(types().rfind("network1 bluetooth2 ", 0) == 0);
+    f.settle(view);
+    f.move(view, 60, 112);
+    view.wheel(1, true);
+    assert(types().rfind("bluetooth2 network1 ", 0) == 0);
+    f.settle(view);
+    f.click(view, 80, 112);
+    assert(types().rfind("network1 idleInhibitor1 ", 0) == 0);
+    assert(f.config.dirty());
+    f.settle(view);
+    // Bluetooth is now the first unused one; a click brings it back at the end.
+    const Zone* unused = view.ui().zone(fxKey(kRightToggle, 2));
+    assert(unused);
+    f.click(view, unused->rect.cx(), unused->rect.cy());
+    assert(types().find("bluetooth1") != std::string::npos);
+    // The ends stay where they are.
+    f.settle(view);
+    f.move(view, 60, 112);
+    const std::string now = types();
+    view.wheel(-1, true);
+    assert(types() == now && now != before);
+}
+
+void testBrokenConfig() {
+    RightFixture f;
+    f.config.set("sidebar.quickToggles.android.toggles",
+                 json::array({json(3), json{{"type", 5}}, json{{"type", "nonsense"}, {"size", 1}},
+                              json{{"type", "network"}, {"size", "big"}}, json{{"type", "audio"}, {"size", 99}}, nullptr}));
+    f.config.set("sidebar.quickToggles.android.columns", 0);
+    RightSidebar view(f.env());
+    f.frame(view);
+    f.config.set("sidebar.quickToggles.android.columns", 5);
+    f.settle(view);
+    f.config.set("sidebar.quickToggles.style", "classic");
+    f.settle(view);
+    f.config.set("sidebar.quickSliders.enable", true);
+    f.config.set("sidebar.quickSliders.showMic", true);
+    f.settle(view);
+    f.click(view, 230, 180);
+    f.settle(view);
+}
+
+void testSliders() {
+    RightFixture f;
+    f.config.set("sidebar.quickSliders.enable", true);
+    f.config.set("sidebar.quickSliders.showBrightness", false);
+    RightSidebar view(f.env());
+    f.frame(view);
+    const Zone* volume = view.ui().zone(fxKey(kRightSlider, 1));
+    assert(volume);
+    f.click(view, volume->rect.cx(), volume->rect.cy());
+    assert(f.volumes.size() == 1 && f.volumes[0].first && near(f.volumes[0].second, 0.5));
+}
+
+void testToggleService() {
+    RightFixture f;
+    ToggleService& t = f.toggles;
+    t.toggleGameMode();
+    assert(t.gameMode());
+    const auto& on = f.spawned.back();
+    assert(on[1] == "--file" && on[3] == "--set" && on[4] == "animations:enabled" && on[5] == "0" && on.size() == 3 + 8 * 3);
+    t.toggleGameMode();
+    const auto& off = f.spawned.back();
+    assert(!t.gameMode() && off[3] == "--reset" && off.size() == 3 + 8 * 2);
+    // Off -> weak.
+    t.cycleAntiFlashbang();
+    assert(f.spawned.back()[5].find("anti-flashbang-weak.glsl") != std::string::npos);
+    t.cyclePowerProfile();  // no performance profile known
+    assert(t.powerProfile() == "power-saver");
+    t.cyclePowerProfile();
+    assert(t.powerProfile() == "balanced");
+    t.toggleWarp();
+    assert(t.warpActive() && f.spawned.back() == (std::vector<std::string>{"warp-cli", "connect"}));
+}
+
+void testEscape() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.frame(view);
+    view.key(0xff1b, "", {});
+    assert(f.closed == 1);
+}
+
+void testJobs() {
+    JobList jobs;
+    std::string out;
+    int code = -1;
+    bool cancelled = true;
+    jobs.run({"/bin/sh", "-c", "printf hi; exit 3"}, [&](int c, const std::string& text) {
+        code = c;
+        out = text;
+    });
+    const int id = jobs.run({"/bin/sleep", "5"}, [&](int, const std::string&) { cancelled = false; });
+    jobs.cancel(id);
+    for (int i = 0; i < 100 && !jobs.empty(); ++i) {
+        std::vector<pollfd> fds;
+        jobs.appendPollFds(fds);
+        poll(fds.data(), fds.size(), 50);
+        jobs.dispatch(fds, 0);
+    }
+    assert(jobs.empty() && code == 3 && out == "hi" && cancelled);
+}
+
+}  // namespace
+
+int main() {
+    testUptime();
+    testRows();
+    testGroupWidths();
+    testWifi();
+    testBluetoothOrder();
+    testHyprlandOption();
+    testHeaderAndToggles();
+    testEditMode();
+    testBrokenConfig();
+    testSliders();
+    testToggleService();
+    testEscape();
+    testJobs();
+    std::puts("rightbar: ok");
+}

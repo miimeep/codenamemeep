@@ -44,7 +44,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 20);
+    CHECK(table.size() == 23);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -72,7 +72,7 @@ void testTable() {
     CHECK(findShortcut("searchToggle")->action == ShortcutAction::SearchToggle);
 
     // Never registered: features not ported, or kept on their fallback.
-    for (const char* name : {"lock", "lockFocus", "sidebarRightToggle", "regionScreenshot",
+    for (const char* name : {"lock", "lockFocus", "regionScreenshot",
                              "regionSearch", "screenTranslate", "osdTrigger", "overviewWorkspacesToggle",
                              "sessionToggle", "cheatsheetToggle", "oskToggle", "panelFamilyCycle"}) {
         CHECK(findShortcut(name) == nullptr);

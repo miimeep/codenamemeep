@@ -183,11 +183,13 @@ ChildProcess::~ChildProcess() {
     closeFds();
 }
 
-bool ChildProcess::start(const std::vector<std::string>& argv, bool captureStdout) {
+bool ChildProcess::start(const std::vector<std::string>& argv, bool captureStdout,
+                         const std::vector<std::string>& environment) {
     if (pid_ > 0 || argv.empty()) return false;
     int pipeFds[2] = {-1, -1};
     if (captureStdout && pipe2(pipeFds, O_CLOEXEC) != 0) return false;
     auto args = toArgv(argv);
+    auto variables = toArgv(environment);
     const pid_t child = fork();
     if (child < 0) {
         if (captureStdout) {
@@ -203,6 +205,9 @@ bool ChildProcess::start(const std::vector<std::string>& argv, bool captureStdou
         if (captureStdout) dup2(pipeFds[1], STDOUT_FILENO);
         else redirectNull(STDOUT_FILENO, O_WRONLY);
         redirectNull(STDERR_FILENO, O_WRONLY);
+        for (char* entry : variables) {
+            if (entry) putenv(entry);
+        }
         execvp(args[0], args.data());
         _exit(127);
     }

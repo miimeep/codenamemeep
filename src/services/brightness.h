@@ -81,6 +81,8 @@ public:
 
     const std::vector<Monitor>& monitors() const { return monitors_; }
     Monitor* monitor(const std::string& screen);
+    // BrightnessMonitor.setBrightness(), 0..1.
+    void set(const std::string& screen, double value);
     double multipliedBrightness(const Monitor& m) const;
     bool detecting() const { return ddcProc_ != nullptr; }
 

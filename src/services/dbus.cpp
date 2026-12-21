@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace codenamemeep {
@@ -21,6 +22,11 @@ bool SessionBus::open(const std::string& address) {
     std::fprintf(stderr, "codenamemeep: no session bus: %s\n", std::strerror(-r));
     bus_ = sd_bus_unref(bus_);
     return false;
+}
+
+std::string SessionBus::systemAddress() {
+    const char* address = std::getenv("DBUS_SYSTEM_BUS_ADDRESS");
+    return address && *address ? address : "unix:path=/run/dbus/system_bus_socket";
 }
 
 void SessionBus::close() {

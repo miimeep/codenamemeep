@@ -96,6 +96,7 @@ struct AudioInfo {
     bool sinkMuted = false;
     bool sourceMuted = false;
     double sinkVolume = 0;
+    double sourceVolume = 0;
     bool sinkValid = false;  // there is a default sink
 };
 

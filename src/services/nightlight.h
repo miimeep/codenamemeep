@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "foundation/store.h"
+
 namespace codenamemeep {
 
 struct NightLightSchedule {
@@ -83,5 +85,8 @@ private:
 // `property int fromHour: Number(from.split(":")[0])`: a missing or
 // non-numeric part is NaN, which an int property stores as 0.
 int nightLightClockPart(const std::string& text, int index);
+
+// light.night.* of the config.
+NightLightSchedule nightLightSchedule(const SettingsStore& config);
 
 }  // namespace codenamemeep

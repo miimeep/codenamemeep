@@ -151,4 +151,13 @@ void NightLight::toggleTemperature(std::optional<bool> active) {
     else disableTemperature();
 }
 
+NightLightSchedule nightLightSchedule(const SettingsStore& config) {
+    NightLightSchedule s;
+    s.automatic = config.getBool("light.night.automatic", false);
+    s.from = config.getString("light.night.from", "19:00");
+    s.to = config.getString("light.night.to", "06:30");
+    s.colorTemperature = config.getInt("light.night.colorTemperature", 5000);
+    return s;
+}
+
 }  // namespace codenamemeep

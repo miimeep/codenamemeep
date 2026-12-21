@@ -1769,6 +1769,22 @@ Audit findings that several modules rely on:
       services). Edit mode: LMB enable, RMB size, scroll to swap, persisted to
       config.
     - QuickSliders (off in the user's config; config-gated).
+    - **Done.** `src/rightbar/`: `panelui` (zones, tooltips and small controls, added
+      while drawing), `toggleservice` (children behind EasyEffects, WARP, power profile,
+      game mode, anti-flashbang and SongRec), `quickpanel` (Android and classic panels,
+      sliders), `right` (host and header). `src/services/bluez` talks to BlueZ on the
+      system bus and `src/services/wifi` runs nmcli; both only while the sidebar is open.
+    - Compared side by side with the QML in the nested rig: the same geometry to the
+      pixel (header, both rows, press bounce, edit mode, tooltips). What differs is text
+      hinting.
+    - Corner: `quickshell:screenCorners` input surfaces (one transparent pixel each) for
+      `sidebar.cornerOpen` click, scroll, `clickless` and `clicklessCornerEnd`. The
+      drawn round corners stay a later item.
+    - Differences: holding a toggle in edit mode only resizes it (in the QML the release
+      then also removes it); `clicklessCornerEnd` fires once per visit instead of on every
+      motion; WARP registration is tried once per run; the Session button does nothing
+      until the session screen exists; toggles do not fade in on opening (the QML's were
+      already loaded).
 19b. **Right sidebar dialogs:** Wi-Fi (nmcli), Bluetooth (bluetoothctl or BlueZ over
     D-Bus), Night light (Module 10 schedule, temperature, gamma), Volume (mixer and
     device selector, reusing the Module 9b mixer code). Each is loaded on show and

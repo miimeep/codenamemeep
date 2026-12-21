@@ -191,6 +191,10 @@ double Brightness::multipliedBrightness(const Monitor& m) const {
     return std::max(0.0, std::min(1.0, m.brightness * (antiFlashbangConfig_ ? m.brightnessMultiplier : 1.0)));
 }
 
+void Brightness::set(const std::string& screen, double value) {
+    if (Monitor* m = monitor(screen)) setBrightness(*m, value);
+}
+
 void Brightness::setBrightness(Monitor& m, double value) {
     const double previous = m.brightness;
     m.brightness = std::max(0.0, std::min(1.0, value));

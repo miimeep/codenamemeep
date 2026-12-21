@@ -40,6 +40,8 @@ public:
     // `address` empty: the user's session bus. Returns false if there is none.
     bool open(const std::string& address = {});
     void close();
+    // The system bus's address (DBUS_SYSTEM_BUS_ADDRESS, else the usual socket).
+    static std::string systemAddress();
     sd_bus* get() const { return bus_; }
 
     // For poll(): valid until the next call into the bus.

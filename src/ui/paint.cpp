@@ -172,7 +172,12 @@ void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, cons
 // baseline at 1.1 em, not Pango's rounded metrics. While turning, the
 // baseline is not snapped to whole pixels either.
 void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double size, const Rect& box, const Color& color,
-                double degrees) {
+                double degrees, double fill) {
+    if (fill > 0 && fill < 1) {
+        drawSymbol(cr, name, theme, size, box, color, degrees);
+        drawSymbol(cr, name, theme, size, box, withAlpha(color, fill), degrees, 1);
+        return;
+    }
     if (degrees != 0 && degrees != 180) {
         // On its way: the upright glyph's picture is turned. Text at a new
         // angle on every frame would leave a font per frame in the caches.
@@ -184,7 +189,7 @@ void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double
         cairo_surface_t* upright = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixels, pixels);
         cairo_surface_set_device_scale(upright, scale, scale);
         cairo_t* on = cairo_create(upright);
-        drawSymbol(on, name, theme, size, {0, 0, side, side}, color);
+        drawSymbol(on, name, theme, size, {0, 0, side, side}, color, 0, fill);
         cairo_destroy(on);
         cairo_save(cr);
         cairo_translate(cr, box.cx(), box.cy());
@@ -204,7 +209,7 @@ void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double
     cairo_rotate(cr, degrees * std::numbers::pi / 180);
     double baseline = size * 1.1 - std::ceil(size * 1.2 - 1e-6) / 2;
     if (degrees == 0) baseline = std::round(box.cy() + baseline) - box.cy();
-    PangoLayout* layout = makeLayout(cr, name, materialSymbol(theme, size, 0));
+    PangoLayout* layout = makeLayout(cr, name, materialSymbol(theme, size, fill));
     setColor(cr, color);
     cairo_move_to(cr, -size / 2, baseline - pango_layout_get_baseline(layout) / static_cast<double>(PANGO_SCALE));
     pango_cairo_show_layout(cr, layout);

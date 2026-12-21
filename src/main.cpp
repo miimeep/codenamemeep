@@ -57,6 +57,8 @@
 #include "media/coverart.h"
 #include "media/mediacontrols.h"
 #include "notifications/popup.h"
+#include "rightbar/right.h"
+#include "rightbar/toggleservice.h"
 #include "osd/osd.h"
 #include "services/dbus.h"
 #include "services/idle.h"
@@ -144,7 +146,7 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -257,6 +259,33 @@ struct NotificationWindow : Surface {
     Rect input;  // applied input region
     int paintedRows = 0;  // of the frame on screen
     std::unique_ptr<NotificationPopup> view;
+};
+
+// SidebarRight.qml's PanelWindow: exists only while sidebarRightOpen
+// (keepRightSidebarLoaded, which would keep it in memory, is ignored).
+struct SidebarRightWindow : Surface {
+    SidebarRightWindow() : Surface(SurfaceKind::SidebarRight) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool mapped = false;
+    bool closed = false;
+    bool keyboardFocus = false;
+    std::unique_ptr<RightSidebar> view;
+};
+
+// ScreenCorners.qml's sidebarCornerOpenInteractionLoader: one transparent
+// pixel stretched over a corner of an output.
+struct CornerWindow : Surface {
+    CornerWindow() : Surface(SurfaceKind::Corner) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    wp_viewport* viewport = nullptr;
+    bool left = false;
+    bool closed = false;
+    bool inEnd = false;  // clicklessCornerEnd: the pointer is in the last pixels
+    bool trackingScroll = false;
+    double scrollX = 0;
+    double scrollY = 0;
 };
 
 // settings.qml's ApplicationWindow (Module 11): an xdg_toplevel that exists
@@ -558,6 +587,17 @@ struct App {
     std::unique_ptr<NotificationWindow> notificationWindow;
     std::unique_ptr<AppIconResolver> notificationIcons;  // with the window
 
+    // Module 19: the right sidebar while open. Its services stay after the
+    // first opening, without children or a bus connection.
+    std::unique_ptr<SidebarRightWindow> sidebarRight;
+    std::unique_ptr<Wifi> wifi;
+    std::unique_ptr<Bluez> bluez;
+    std::unique_ptr<ToggleService> toggles;
+    std::vector<std::string> delayedCommand;  // delayedActionTimer
+    Clock::time_point delayedDue{};
+    unsigned nightLightSeen = 0;
+    std::vector<std::unique_ptr<CornerWindow>> corners;
+
     // Module 15: opened with the first bar (or `mpris` IPC command).
     SessionBus bus;
     std::unique_ptr<Mpris> mpris;
@@ -574,6 +614,10 @@ struct App {
     std::time_t now = std::time(nullptr);
     long long timeKey = -1;
 };
+
+void redrawSidebarRight(App& app) {
+    if (app.sidebarRight) app.sidebarRight->view->requestRedraw();
+}
 
 void markRedraw(App& app) {
     for (auto& bar : app.bars) bar->needsDraw = true;
@@ -1462,6 +1506,7 @@ void focusGrabCleared(void* data, hyprland_focus_grab_v1*) {
     if (app.sidebarLeft && !app.sidebarLeft->detached && !app.sidebarLeftState.fileDialogActive) {
         app.sidebarLeftOpen = false;
     }
+    app.sidebarRightOpen = false;
 }
 const hyprland_focus_grab_v1_listener kFocusGrabListener = {focusGrabCleared};
 
@@ -1476,20 +1521,24 @@ void syncFocusGrab(App& app) {
     if (sidebar && (sidebar->detached || !(sidebar->mapped || app.grab || app.media) || app.sidebarLeftState.fileDialogActive)) {
         sidebar = nullptr;
     }
+    const SidebarRightWindow* right = app.sidebarRight.get();
+    if (right && !(right->mapped || app.grab || app.media)) right = nullptr;
     const MediaWindow* media = app.media && app.media->mapped ? app.media.get() : nullptr;
-    if (!app.focusGrabManager || (!sidebar && !media)) {
+    if (!app.focusGrabManager || (!sidebar && !right && !media)) {
         destroyFocusGrab(app);
         return;
     }
     std::vector<wl_surface*> desired;
     if (sidebar) desired.push_back(sidebar->surface);
+    if (right) desired.push_back(right->surface);
     if (media) desired.push_back(media->surface);
     // Bars already in the grab stay: Hyprland may have given one the focus, and
     // taking that one out would clear the grab.
     const bool barsGrabbed = std::any_of(app.bars.begin(), app.bars.end(), [&app](const auto& bar) {
         return std::find(app.grabSurfaces.begin(), app.grabSurfaces.end(), bar->surface) != app.grabSurfaces.end();
     });
-    if (!sidebar || sidebar->keyboardFocus || barsGrabbed) {
+    const bool focused = (sidebar && sidebar->keyboardFocus) || (right && right->keyboardFocus);
+    if ((!sidebar && !right) || focused || barsGrabbed) {
         for (auto& bar : app.bars) {
             if (bar->surface) desired.push_back(bar->surface);
         }
@@ -1828,6 +1877,7 @@ void startNotifications(App& app) {
     env.changed = [&app] {
         for (auto& bar : app.bars) bar->needsDraw = true;
         if (app.notificationWindow) app.notificationWindow->view->update();
+        redrawSidebarRight(app);
     };
     app.notifications = std::make_unique<Notifications>(app.bus, std::move(env));
     app.bus.open();
@@ -2176,7 +2226,6 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
         case BarRegion::RightCenterGroup:
             if (button == BTN_LEFT) {
                 app.sidebarRightOpen = !app.sidebarRightOpen;
-                app.notifications->setSidebarOpen(app.sidebarRightOpen);
             }
             break;
         case BarRegion::Workspaces:
@@ -2935,6 +2984,280 @@ std::string overlaySummary(App& app) {
     return out.str();
 }
 
+// ---------------------------------------------------------------- right sidebar
+
+void rightLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<SidebarRightWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void rightLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<SidebarRightWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kRightLayerListener = {rightLayerConfigure, rightLayerClosed};
+
+void setVolume(App& app, bool sink, double volume) {
+    double& current = sink ? app.audio.sinkVolume : app.audio.sourceVolume;
+    if (!commandExists("wpctl") || std::abs(volume - current) < 1e-4) return;
+    char value[32];
+    std::snprintf(value, sizeof value, "%.4f", std::clamp(volume, 0.0, 1.0));
+    spawnDetached({"wpctl", "set-volume", sink ? "@DEFAULT_AUDIO_SINK@" : "@DEFAULT_AUDIO_SOURCE@", value});
+    current = volume;
+    if (sink && app.audio.sinkValid) sinkVolumeChanged(app);
+}
+
+void destroySidebarRight(App& app) {
+    if (!app.sidebarRight) return;
+    SidebarRightWindow& win = *app.sidebarRight;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    destroyFocusGrab(app);
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.sidebarRight.reset();
+    app.bluez->close();
+    app.wifi->release();
+    app.toggles->hidden();
+    app.notifications->setSidebarOpen(false);
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+void createSettingsWindow(App& app, int page);
+
+void createSidebarRight(App& app) {
+    // PanelWindow without a screen: the focused output.
+    Output* output = nullptr;
+    const std::string focused = focusedMonitorName(app);
+    for (auto& o : app.outputs) {
+        if (o->done && (!output || o->name == focused)) output = o.get();
+    }
+    if (!output) return;
+    const auto changed = [&app] { redrawSidebarRight(app); };
+    if (!app.wifi) {
+        app.wifi = std::make_unique<Wifi>(changed);
+        app.bluez = std::make_unique<Bluez>(changed);
+        app.toggles = std::make_unique<ToggleService>(
+            ToggleService::Env{app.translation, app.config, riceShellDir(app), app.paths.configHome,
+                               [](const std::vector<std::string>& argv) { spawnDetached(argv); }, changed});
+    }
+    app.wifi->refresh();
+    app.bluez->open();
+    app.notifications->setSidebarOpen(true);
+
+    RightEnv env{app.theme, app.translation, app.config, app.persistent, app.network, app.bluetooth, app.audio, app.oskOpen,
+                 app.idle, *app.nightLight, *app.brightness, *app.notifications, *app.wifi, *app.bluez, *app.toggles,
+                 output->name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
+                 {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    env.close = [&app] { app.sidebarRightOpen = false; };
+    env.openSettings = [&app] {
+        if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
+    };
+    env.openSession = [] {};  // the session screen is not ported yet
+    env.toggleKeyboard = [&app] {
+        app.oskOpen = !app.oskOpen;
+        markRedraw(app);
+    };
+    env.toggleIdle = [&app] {
+        app.idle.toggle(app.persistent);
+        markRedraw(app);
+    };
+    env.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
+    env.spawnAfterClose = [&app](const std::vector<std::string>& argv) {
+        app.delayedCommand = argv;
+        app.delayedDue = Clock::now() + std::chrono::milliseconds(300);
+    };
+    env.toggleMute = [](bool sink) {
+        spawnDetached({"wpctl", "set-mute", sink ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", "toggle"});
+    };
+    env.setVolume = [&app](bool sink, double volume) { setVolume(app, sink, volume); };
+
+    auto win = std::make_unique<SidebarRightWindow>();
+    win->app = &app;
+    win->output = output;
+    win->view = std::make_unique<RightSidebar>(std::move(env));
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell:sidebarRight");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kRightLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
+                                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
+    zwlr_layer_surface_v1_set_size(win->layer, static_cast<uint32_t>(std::lround(app.theme.sizes.sidebarWidth)), 0);
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, 0);
+    wl_surface_commit(win->surface);
+    app.sidebarRight = std::move(win);
+}
+
+void syncSidebarRight(App& app, Clock::time_point now) {
+    if (app.sidebarRight && app.sidebarRight->closed) app.sidebarRightOpen = false;
+    const bool was = app.sidebarRight != nullptr;
+    if (was && !app.sidebarRightOpen) destroySidebarRight(app);
+    if (app.sidebarRightOpen && !app.sidebarRight) createSidebarRight(app);
+    if (!app.sidebarRight) app.sidebarRightOpen = false;
+    if (was != (app.sidebarRight != nullptr)) markRedraw(app);  // the bar button's toggled look
+    if (app.nightLight->generation() != app.nightLightSeen) {
+        app.nightLightSeen = app.nightLight->generation();
+        redrawSidebarRight(app);
+    }
+    if (app.sidebarRight) app.sidebarRight->view->tick(now);
+    if (!app.delayedCommand.empty() && now >= app.delayedDue) spawnDetached(std::exchange(app.delayedCommand, {}));
+}
+
+void drawSidebarRight(App& app) {
+    if (!app.sidebarRight) return;
+    SidebarRightWindow& win = *app.sidebarRight;
+    if (win.view->needsDraw()) win.needsDraw = true;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const int32_t scale = std::max(1, win.output->scale);
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    win.view->draw(cr, win.width, win.height, Clock::now());
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.mapped = true;
+    win.needsDraw = false;
+}
+
+// ---------------------------------------------------------------- screen corners
+
+void cornerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<CornerWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    if (ShmBuffer* buffer = win.configured ? nullptr : win.buffers.acquire(win.app->shm, 1, 1)) {
+        cairo_t* cr = cairo_create(buffer->surface);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        if (win.app->config.getBool("sidebar.cornerOpen.visualize", false)) setColor(cr, win.app->theme.color("colPrimary"));
+        else cairo_set_source_rgba(cr, 0, 0, 0, 0);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        cairo_surface_flush(buffer->surface);
+        wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+        wl_surface_damage_buffer(win.surface, 0, 0, 1, 1);
+        buffer->busy = true;
+        win.configured = true;
+    }
+    wp_viewport_set_destination(win.viewport, static_cast<int32_t>(width), static_cast<int32_t>(height));
+    wl_surface_commit(win.surface);
+}
+void cornerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<CornerWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kCornerListener = {cornerConfigure, cornerClosed};
+
+void destroyCorner(App& app, CornerWindow& win) {
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.viewport) wp_viewport_destroy(win.viewport);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+}
+
+bool monitorFullscreen(const App& app, const std::string& name) {
+    for (const HyprMonitor& m : app.hypr.monitors) {
+        if (m.name != name) continue;
+        return std::any_of(app.hypr.windows.begin(), app.hypr.windows.end(),
+                           [&](const HyprWindow& w) { return w.fullscreen && w.workspace == m.activeWorkspace; });
+    }
+    return false;
+}
+
+void syncCorners(App& app) {
+    const int rounding = app.config.getInt("appearance.fakeScreenRounding", 2);
+    const bool enabled = app.viewporter && app.config.getBool("sidebar.cornerOpen.enable", true) &&
+                         (rounding == 1 || rounding == 2) && !app.screenLocked;
+    std::erase_if(app.corners, [&](const std::unique_ptr<CornerWindow>& win) {
+        const bool known = std::any_of(app.outputs.begin(), app.outputs.end(), [&](const auto& o) { return o.get() == win->output; });
+        if (enabled && known && !win->closed && !monitorFullscreen(app, win->output->name)) return false;
+        destroyCorner(app, *win);
+        return true;
+    });
+    if (!enabled) return;
+    const auto width = static_cast<uint32_t>(std::max(1, app.config.getInt("sidebar.cornerOpen.cornerRegionWidth", 250)));
+    const auto height = static_cast<uint32_t>(std::max(1, app.config.getInt("sidebar.cornerOpen.cornerRegionHeight", 5)));
+    const bool bottom = app.config.getBool("sidebar.cornerOpen.bottom", false);
+    for (auto& output : app.outputs) {
+        if (!output->done || monitorFullscreen(app, output->name)) continue;
+        if (std::any_of(app.corners.begin(), app.corners.end(), [&](const auto& w) { return w->output == output.get(); })) continue;
+        for (const bool left : {true, false}) {
+            auto win = std::make_unique<CornerWindow>();
+            win->app = &app;
+            win->output = output.get();
+            win->left = left;
+            win->surface = wl_compositor_create_surface(app.compositor);
+            win->viewport = wp_viewporter_get_viewport(app.viewporter, win->surface);
+            win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                               ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:screenCorners");
+            zwlr_layer_surface_v1_add_listener(win->layer, &kCornerListener, win.get());
+            zwlr_layer_surface_v1_set_anchor(
+                win->layer, (left ? ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT : ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT) |
+                                (bottom ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP));
+            zwlr_layer_surface_v1_set_size(win->layer, width, height);
+            zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);
+            wl_surface_commit(win->surface);
+            app.corners.push_back(std::move(win));
+        }
+    }
+}
+
+// actionForCorner
+void cornerAction(App& app, const CornerWindow& win) {
+    bool& open = win.left ? app.sidebarLeftOpen : app.sidebarRightOpen;
+    open = !open;
+}
+
+void cornerPointerMoved(App& app, CornerWindow& win, bool entered) {
+    const double x = win.pointerX;
+    const double y = win.pointerY;
+    if (win.trackingScroll && (!win.pointerInside || std::hypot(x - win.scrollX, y - win.scrollY) > 20)) {
+        win.trackingScroll = false;
+        app.osd.hide();  // onMovedAway
+    }
+    if (entered && app.config.getBool("sidebar.cornerOpen.clickless", false)) cornerAction(app, win);
+    const double offset = app.config.getDouble("sidebar.cornerOpen.clicklessCornerVerticalOffset", 1);
+    const bool bottom = app.config.getBool("sidebar.cornerOpen.bottom", false);
+    const bool end = win.pointerInside && app.config.getBool("sidebar.cornerOpen.clicklessCornerEnd", true) &&
+                     (win.left ? x <= 2 : x >= win.width - 2.0) && (bottom ? y < win.height - offset : y > offset);
+    if (end && !win.inEnd) cornerAction(app, win);  // once, not on every motion there
+    win.inEnd = end;
+}
+
+void cornerScrolled(App& app, CornerWindow& win, double delta) {
+    if (!app.config.getBool("sidebar.cornerOpen.valueScroll", true)) return;
+    if (!win.left) changeVolume(app, delta < 0);
+    else if (delta < 0) increaseBrightness(app);
+    else decreaseBrightness(app);
+    win.trackingScroll = true;
+    win.scrollX = win.pointerX;
+    win.scrollY = win.pointerY;
+}
+
 // ---------------------------------------------------------------- pointer
 
 Surface* surfaceFor(App& app, wl_surface* surface) {
@@ -2944,6 +3267,10 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
     if (app.settings && app.settings->surface == surface) return app.settings.get();
     if (app.media && app.media->surface == surface) return app.media.get();
+    if (app.sidebarRight && app.sidebarRight->surface == surface) return app.sidebarRight.get();
+    for (auto& corner : app.corners) {
+        if (corner->surface == surface) return corner.get();
+    }
     if (app.osdWindow && app.osdWindow->surface == surface) return app.osdWindow.get();
     if (app.notificationWindow && app.notificationWindow->surface == surface) return app.notificationWindow.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
@@ -2987,6 +3314,12 @@ void pointerMoved(App& app, Surface& target) {
         NotificationPopup& view = *static_cast<NotificationWindow&>(target).view;
         if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
         else view.pointerLeave();
+    } else if (target.kind == SurfaceKind::SidebarRight) {
+        RightSidebar& view = *static_cast<SidebarRightWindow&>(target).view;
+        if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
+        else view.pointerLeave();
+    } else if (target.kind == SurfaceKind::Corner) {
+        cornerPointerMoved(app, static_cast<CornerWindow&>(target), false);
     } else {
         target.needsDraw = true;  // bar hover states
         trackBarScroll(app, static_cast<BarWindow&>(target));
@@ -3001,6 +3334,10 @@ void pointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* surface, wl_fix
     seat.focus->pointerInside = true;
     seat.focus->pointerX = wl_fixed_to_double(x) + seat.focus->inputOffsetX;
     seat.focus->pointerY = wl_fixed_to_double(y) + seat.focus->inputOffsetY;
+    if (seat.focus->kind == SurfaceKind::Corner) {
+        cornerPointerMoved(*seat.app, static_cast<CornerWindow&>(*seat.focus), true);
+        return;
+    }
     pointerMoved(*seat.app, *seat.focus);
 }
 
@@ -3060,6 +3397,12 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         NotificationPopup& view = *static_cast<NotificationWindow&>(target).view;
         if (pressed) view.press(target.pointerX, target.pointerY, button);
         else view.release(target.pointerX, target.pointerY, button);
+    } else if (target.kind == SurfaceKind::SidebarRight) {
+        RightSidebar& view = *static_cast<SidebarRightWindow&>(target).view;
+        if (pressed) view.press(target.pointerX, target.pointerY, button);
+        else view.release(target.pointerX, target.pointerY, button);
+    } else if (target.kind == SurfaceKind::Corner) {
+        if (pressed && button == BTN_LEFT) cornerAction(*seat.app, static_cast<CornerWindow&>(target));
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -3091,12 +3434,20 @@ void pointerFrame(void* data, wl_pointer*) {
         return;
     }
     if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd) return;  // nothing scrolls there
+    if (focus->kind == SurfaceKind::Corner) {
+        if (delta != 0) cornerScrolled(*seat.app, static_cast<CornerWindow&>(*focus), delta);
+        return;
+    }
     // A wheel scrolls in detents (15 axis units each when no discrete event
     // came); touchpads and the like scroll in pixels.
     const bool wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
     if (focus->kind == SurfaceKind::Notifications) {
         static_cast<NotificationWindow&>(*focus).view->wheel(wheel ? (stepsX != 0 ? stepsX : deltaX / 15) : deltaX,
                                                              wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
+        return;
+    }
+    if (focus->kind == SurfaceKind::SidebarRight) {
+        static_cast<SidebarRightWindow&>(*focus).view->wheel(wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
         return;
     }
     if (focus->kind == SurfaceKind::Overlay) {
@@ -3159,6 +3510,12 @@ void setSidebarKeyboardFocus(Surface* target, bool focused) {
         target->app->overlay->setKeyboardFocus(focused);
         return;
     }
+    if (target && target->kind == SurfaceKind::SidebarRight) {
+        auto* win = static_cast<SidebarRightWindow*>(target);
+        win->keyboardFocus = focused;
+        win->view->requestRedraw();
+        return;
+    }
     if (target && target->kind == SurfaceKind::SidebarLeft) {
         auto* win = static_cast<SidebarLeftWindow*>(target);
         win->keyboardFocus = focused;
@@ -3188,6 +3545,11 @@ void sidebarKey(Seat& seat, uint32_t key) {
     }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Overlay) {
         seat.app->overlay->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
+        return;
+    }
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::SidebarRight) {
+        static_cast<SidebarRightWindow&>(*seat.keyboardFocus)
+            .view->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
         return;
     }
     if (!seat.xkb || !seat.keyboardFocus || seat.keyboardFocus->kind != SurfaceKind::SidebarLeft) return;
@@ -3456,7 +3818,7 @@ void releaseKeyboard(Seat& seat) {
 // wl_keyboard and the xkb keymap only exist while a surface can take
 // keyboard focus; the bar never does.
 void syncKeyboards(App& app) {
-    const bool wanted = app.sidebarLeft != nullptr || app.settings != nullptr
+    const bool wanted = app.sidebarLeft != nullptr || app.sidebarRight != nullptr || app.settings != nullptr
                      || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
     for (auto& seat : app.seats) {
         const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
@@ -3632,7 +3994,10 @@ void handleHyprlandEvent(App& app, const std::string& line) {
         markRedraw(app);
         return;
     }
-    if (name == "configreloaded") app.xkb.needsLayoutRefresh = true;
+    if (name == "configreloaded") {
+        app.xkb.needsLayoutRefresh = true;
+        if (app.sidebarRight) app.toggles->hyprlandReloaded();
+    }
     // HyprlandData/WorkspaceModel re-read on every raw event.
     app.hyprDirty = true;
 }
@@ -3865,15 +4230,6 @@ std::string sidebarLeftSummary(const App& app) {
     return out;
 }
 
-NightLightSchedule nightLightSchedule(const Config& config) {
-    NightLightSchedule s;
-    s.automatic = config.getBool("light.night.automatic", false);
-    s.from = config.getString("light.night.from", "19:00");
-    s.to = config.getString("light.night.to", "06:30");
-    s.colorTemperature = config.getInt("light.night.colorTemperature", 5000);
-    return s;
-}
-
 void configChanged(App& app) {
     app.theme.applyConfig(app.config);
     if (app.nightLight) app.nightLight->setSchedule(nightLightSchedule(app.config));
@@ -3893,6 +4249,7 @@ void configChanged(App& app) {
     }
     if (app.notificationWindow) app.notificationWindow->view->themeChanged();
     if (app.osdWindow) app.osdWindow->view->themeChanged();
+    redrawSidebarRight(app);
     markRedraw(app);
 }
 
@@ -3905,6 +4262,7 @@ void reloadTheme(App& app) {
     if (app.media) app.media->controls->themeChanged();
     if (app.notificationWindow) app.notificationWindow->view->themeChanged();
     if (app.osdWindow) app.osdWindow->view->themeChanged();
+    redrawSidebarRight(app);
     markRedraw(app);
 }
 
@@ -4323,6 +4681,13 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // SidebarRight.qml IpcHandler { target: "sidebarRight" }
+    if (command == "sidebarRight state") return "open=" + boolText(app.sidebarRightOpen) + "\n";
+    if (command == "sidebarRight toggle" || command == "sidebarRight open" || command == "sidebarRight close") {
+        app.sidebarRightOpen = command == "sidebarRight toggle" ? !app.sidebarRightOpen : command == "sidebarRight open";
+        return "ok\n";
+    }
+
     // MediaControls.qml IpcHandler { target: "mediaControls" }
     if (command == "mediaControls state") {
         return "open=" + boolText(app.mediaControlsOpen) + "\n" + (app.media ? app.media->controls->summary() : "");
@@ -4674,6 +5039,7 @@ int main(int argc, char** argv) {
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
     app.brightness->onBrightnessChanged = [&app] {
         app.osd.changed(OsdIndicator::Brightness, Clock::now(), osdTimeout(app));
+        redrawSidebarRight(app);
     };
     app.nightLight->onGammaChangeAttempt = [&app] {
         app.osd.changed(OsdIndicator::Gamma, Clock::now(), osdTimeout(app));
@@ -4725,12 +5091,15 @@ int main(int argc, char** argv) {
             std::tm local{};
             localtime_r(&app.now, &local);
             app.nightLight->setClock(local.tm_hour, local.tm_min);  // DateTime.clock
+            redrawSidebarRight(app);
         }
         app.brightness->setScreens(outputNames(app));  // Quickshell.screens
         app.brightness->tick(now);
         syncIdleInhibitor(app);
         syncBars(app);  // picks up layer surfaces the compositor closed
         syncSidebarLeft(app);
+        syncSidebarRight(app, now);
+        syncCorners(app);
         {
             Overlay& overlay = *app.overlay;
             overlay.setTime(formatDateTime(app.now, app.config.getString("time.format", "hh:mm")));
@@ -4795,11 +5164,14 @@ int main(int argc, char** argv) {
         if (app.networkDirty && now >= app.networkDue) {
             app.network = readNetworkInfo();
             app.networkDirty = false;
+            if (app.sidebarRight) app.wifi->refresh();
+            redrawSidebarRight(app);
             markRedraw(app);
         }
         if (app.audioDirty && now >= app.audioDue) {
             refreshAudio(app);
             app.audioDirty = false;
+            redrawSidebarRight(app);
             markRedraw(app);
             if (app.overlay) app.overlay->audioChanged();
         }
@@ -4812,6 +5184,7 @@ int main(int argc, char** argv) {
         if (app.sidebarLeft && app.sidebarLeft->needsDraw) drawSidebarLeft(app, *app.sidebarLeft);
         syncMediaWindow(app);
         drawMediaWindow(app);
+        drawSidebarRight(app);
         app.osd.tick(now);
         syncOsdWindow(app);
         drawOsdWindow(app);
@@ -4859,6 +5232,13 @@ int main(int argc, char** argv) {
         if (const MediaWindow* win = app.media.get()) {
             if ((win->needsDraw || win->controls->needsDraw()) && !win->frame && win->configured) consider(0);
         }
+        if (const SidebarRightWindow* win = app.sidebarRight.get()) {
+            if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
+            consider(win->view->timeoutMs(now));
+        }
+        if (!app.sidebarRightOpen != !app.sidebarRight) consider(0);
+        if (app.bluez) consider(app.bluez->bus().timeoutMs(now));
+        if (!app.delayedCommand.empty()) consider(msUntil(now, app.delayedDue));
         if (app.osd.deadline()) consider(msUntil(now, *app.osd.deadline()));
         if (const OsdWindow* win = app.osdWindow.get()) {
             if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
@@ -4930,6 +5310,14 @@ int main(int argc, char** argv) {
         const size_t notificationFds = fds.size();
         const NotificationWindow* polledNotifications = app.notificationWindow.get();
         if (app.notificationWindow) app.notificationWindow->view->appendPollFds(fds);
+        const size_t rightFds = fds.size();
+        if (app.wifi) {
+            fds.push_back({app.bluez->bus().fd(), app.bluez->bus().events(), 0});
+            app.wifi->appendPollFds(fds);
+            app.toggles->jobs().appendPollFds(fds);
+        }
+        const size_t toggleFds = rightFds + 1 + 10;
+        const bool polledRight = app.wifi != nullptr;
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -4962,6 +5350,11 @@ int main(int argc, char** argv) {
         if (polledMedia && app.media.get() == polledMedia) app.media->controls->dispatch(fds, mediaFds);
         if (polledNotifications && app.notificationWindow.get() == polledNotifications) {
             app.notificationWindow->view->dispatch(fds, notificationFds);
+        }
+        if (polledRight) {
+            app.wifi->dispatch(fds, rightFds + 1);
+            app.toggles->jobs().dispatch(fds, toggleFds);
+            app.bluez->process();
         }
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
@@ -5034,6 +5427,12 @@ int main(int argc, char** argv) {
     if (app.cursorRestorePending) {
         hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
     }
+    destroySidebarRight(app);
+    for (auto& corner : app.corners) destroyCorner(app, *corner);
+    app.corners.clear();
+    app.toggles.reset();
+    app.bluez.reset();
+    app.wifi.reset();
     destroyMediaWindow(app);
     destroyOsdWindow(app);
     destroyNotificationWindow(app);
