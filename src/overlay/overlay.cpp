@@ -9,24 +9,11 @@
 #include "foundation/i18n.h"
 #include "sidebar/converter.h"
 #include "sidebar/convwidgets.h"
+#include "overlay/util.h"
 
 namespace codenamemeep {
 
 namespace {
-
-// Math.round: half up.
-double jsRound(double v) {
-    return std::floor(v + 0.5);
-}
-
-double cell(double v) {
-    return std::ceil(v - 1e-6);
-}
-
-// QtQuick Text's implicitHeight: the font's line height.
-double textHeight(const TextMeasurer& m, const TextStyle& style) {
-    return std::ceil(m.lineHeight(style) - 1e-6);
-}
 
 constexpr double kTitleButton = 30;
 constexpr double kTitleSpacing = 2;
@@ -161,6 +148,7 @@ void Overlay::sync() {
         if (it != widgets_.end()) {
             next.push_back(std::move(*it));
         } else if (auto w = factory_ ? factory_(id, env_, host_) : nullptr) {
+            w->focusChanged(keyboardFocus_);
             next.push_back(std::move(w));
         }
     }
@@ -447,9 +435,52 @@ Rect Overlay::partRect(const OverlayWidget& w) const {
         r.w += 80;
         r.h += 40;
     }
+    if (const std::optional<Rect> popup = w.popupRect()) {
+        const double left = std::min(r.x, popup->x - 20);
+        const double top = std::min(r.y, popup->y - 20);
+        const double right = std::max(r.right(), popup->right() + 20);  // room for the shadow
+        const double bottom = std::max(r.bottom(), popup->bottom() + 20);
+        r = {left, top, right - left, bottom - top};
+    }
+    if (const std::optional<ToolTipGeometry> tip = toolTipGeometry(w)) {
+        const double left = std::min(r.x, tip->popup.x);
+        const double top = std::min(r.y, tip->popup.y);
+        const double right = std::max(r.right(), tip->popup.right());
+        const double bottom = std::max(r.bottom(), tip->popup.bottom());
+        r = {left, top, right - left, bottom - top};
+    }
     const double x0 = std::floor(r.x);
     const double y0 = std::floor(r.y);
     return {x0, y0, std::ceil(r.right()) - x0, std::ceil(r.bottom()) - y0};
+}
+
+std::optional<OverlayToolTip> Overlay::toolTipFor(const OverlayWidget& w) const {
+    if (hoverWidget_ != w.identifier()) return std::nullopt;
+    if (pressKind_ == PressKind::Slider) return std::nullopt;
+    if (open_ && hoverTitleButton_ >= 0 && hoverTitleButton_ < static_cast<int>(w.frame.buttons.size())) {
+        const OverlayFrame::Button& b = w.frame.buttons[static_cast<size_t>(hoverTitleButton_)];
+        const char* text = "";
+        switch (b.kind) {
+            case OverlayTitleButton::Center: text = "Center"; break;
+            case OverlayTitleButton::Clickability: text = "Clickable when pinned"; break;
+            case OverlayTitleButton::Pin: text = "Pin"; break;
+            case OverlayTitleButton::Close: text = "Close"; break;
+        }
+        return OverlayToolTip{text, b.rect};
+    }
+    if (!contentReceivesInput(w)) return std::nullopt;
+    std::optional<OverlayToolTip> tip = w.contentToolTip();
+    if (tip && tip->text.empty()) return std::nullopt;
+    return tip;
+}
+
+std::optional<ToolTipGeometry> Overlay::toolTipGeometry(const OverlayWidget& w) const {
+    const std::optional<OverlayToolTip> tip = toolTipFor(w);
+    if (!tip) return std::nullopt;
+    const TextStyle style = toolTipTextStyle(env_.theme);
+    const double width = std::ceil(textWidth(tip->text, style) - 1e-6);
+    const double height = std::ceil(env_.measurer.measure(tip->text, style).height - 1e-6);
+    return layoutToolTip(width, height, tip->anchor, {0, 0, screenW_, screenH_});
 }
 
 Overlay::Part Overlay::widgetPart(const OverlayWidget& w) const {
@@ -564,6 +595,10 @@ void Overlay::toggleClickthrough(const std::string& identifier) {
 // ---------------------------------------------------------------- input
 
 OverlayWidget* Overlay::widgetAt(double x, double y) const {
+    for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
+        if (!contentReceivesInput(**it)) continue;
+        if (const std::optional<Rect> popup = (*it)->popupRect(); popup && popup->contains(x, y)) return it->get();
+    }
     if (!topWidget_.empty()) {
         if (OverlayWidget* top = widget(topWidget_); top && top->frame.widget.contains(x, y)) return top;
     }
@@ -612,7 +647,10 @@ void Overlay::updateHover() {
         hoverTitleButton_ = titleButton;
     }
     if (OverlayWidget* w = widget(hoverWidget_)) {
-        const bool inside = w->frame.content.contains(pointerX_, pointerY_) && contentReceivesInput(*w);
+        const std::optional<Rect> popup = w->popupRect();
+        const bool inside = (w->frame.content.contains(pointerX_, pointerY_) ||
+                             (popup && popup->contains(pointerX_, pointerY_))) &&
+                            contentReceivesInput(*w);
         w->contentHover(pointerX_, pointerY_, inside);
     }
 }
@@ -677,6 +715,18 @@ void Overlay::pointerLeave() {
 }
 
 void Overlay::press(double x, double y, uint32_t button) {
+    const bool idle = pressKind_ == PressKind::None;
+    pressImpl(x, y, button);
+    if (!idle) return;
+    // Whatever took this press took the focus from the content items of the
+    // other widgets (and from this one, unless its content took the press).
+    for (auto& w : widgets_) {
+        if (pressKind_ == PressKind::Content && w->identifier() == pressWidget_) continue;
+        w->pressedElsewhere();
+    }
+}
+
+void Overlay::pressImpl(double x, double y, uint32_t button) {
     layoutAll();
     pointerInside_ = true;
     pointerX_ = x;
@@ -691,6 +741,12 @@ void Overlay::press(double x, double y, uint32_t button) {
     if (w) {
         pressWidget_ = w->identifier();
         const OverlayFrame& f = w->frame;
+        if (const std::optional<Rect> popup = w->popupRect(); popup && popup->contains(x, y)) {
+            if (w->contentPress(x, y, button)) pressKind_ = PressKind::Content;
+            else pressWidget_.clear();
+            markAllDirty();
+            return;
+        }
         if (!open_) {
             // Pinned and clickable: only the contentItem takes input.
             if (w->contentPress(x, y, button)) pressKind_ = PressKind::Content;
@@ -830,7 +886,10 @@ void Overlay::release(double x, double y, uint32_t button) {
 void Overlay::wheel(double x, double y, double dy, bool isWheel) {
     layoutAll();
     OverlayWidget* w = widgetAt(x, y);
-    if (!w || !contentReceivesInput(*w) || !w->frame.content.contains(x, y)) return;
+    const std::optional<Rect> popup = w ? w->popupRect() : std::nullopt;
+    if (!w || !contentReceivesInput(*w) || !(w->frame.content.contains(x, y) || (popup && popup->contains(x, y)))) {
+        return;
+    }
     if (w->contentWheel(x, y, dy, isWheel)) markAllDirty();
 }
 
@@ -868,6 +927,18 @@ int Overlay::timeoutMs(Clock::time_point now) const {
         if (ms >= 0 && (timeout < 0 || ms < timeout)) timeout = ms;
     }
     return timeout;
+}
+
+void Overlay::paste(const std::string& text) {
+    for (auto& w : widgets_) w->paste(text);
+}
+
+void Overlay::resourcesSampled() {
+    for (auto& w : widgets_) w->resourcesSampled();
+}
+
+void Overlay::audioChanged() {
+    for (auto& w : widgets_) w->audioChanged();
 }
 
 void Overlay::tick(Clock::time_point now) {

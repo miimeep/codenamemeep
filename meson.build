@@ -137,7 +137,9 @@ sidebar_dep = declare_dependency(
 
 overlay_lib = static_library('overlay',
   files('src/overlay/overlay.cpp', 'src/overlay/overlay_render.cpp', 'src/overlay/floatingimage.cpp',
-        'src/overlay/widgets.cpp'),
+        'src/overlay/widgets.cpp', 'src/overlay/util.cpp', 'src/overlay/crosshair.cpp',
+        'src/overlay/recorder.cpp', 'src/overlay/resources.cpp', 'src/overlay/notes.cpp',
+        'src/overlay/volumemixer.cpp', 'src/overlay/appicons.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -221,3 +223,9 @@ overlay_test = executable('overlay-test',
   dependencies: [overlay_dep],
 )
 test('overlay', overlay_test)
+
+overlay_widgets_test = executable('overlay-widgets-test',
+  'tests/overlay_widgets_test.cpp',
+  dependencies: [overlay_dep],
+)
+test('overlay-widgets', overlay_widgets_test)

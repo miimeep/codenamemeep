@@ -114,11 +114,11 @@ void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const
 }
 
 void drawXsSlider(cairo_t* cr, const Theme& theme, const Rect& slider, double position, bool pressed,
-                  const std::vector<double>& stops) {
+                  const std::vector<double>& stops, double trackHeight) {
     const double vp = std::clamp(position, 0.0, 1.0);
     const double effW = slider.w - 8;
     const double handleW = pressed ? 1.5 : 3;
-    const double trackH = 12;  // StyledSlider.Configuration.XS
+    const double trackH = trackHeight;
     // trackRadius is height / 2 for XS, clamped by the 12 px track.
     const double trackRadius = std::min(slider.h / 2, trackH / 2);
     const double unsharpen = theme.rounding.unsharpen;

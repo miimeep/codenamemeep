@@ -101,7 +101,7 @@ struct Fixture {
     Fixture() {
         config.root() = json::parse(kConfig);
         persistent.root() = json::parse(kStates);
-        OverlayEnv env{theme, measurer, config, persistent, nullptr, "/home/u", "/tmp/cnm-test/images", {}};
+        OverlayEnv env{theme, measurer, config, persistent, nullptr, "/home/u", "/tmp/cnm-test/images", {}, nullptr, "/home/u/.config/quickshell/ii", "/tmp/cnm-test/notes.txt"};
         env.testSpawn = [this](const std::vector<std::string>& argv) { spawned.push_back(argv); };
         OverlayHost host;
         host.closeOverlay = [this] {
@@ -255,9 +255,8 @@ void testFrameGeometry() {
     CHECK(o.widgets().empty());
     o.setOpen(true);
     CHECK(o.wantsWindow());
-    // crosshair and recorder exist; volumeMixer/resources have no widget yet
-    // in this fixture; fpsLimiter is never built.
-    CHECK(o.widgets().size() == 2);
+    // Every listed widget exists except fpsLimiter, which is never built.
+    CHECK(o.widgets().size() == 4);
     CHECK(o.widget("crosshair") && o.widget("recorder") && !o.widget("fpsLimiter"));
     CHECK(o.keyboardMode() == Overlay::KeyboardMode::Exclusive);
 
@@ -579,7 +578,7 @@ void testFdSlots(const std::string& gifPath) {
     config.set("overlay.floatingImage.useLocalFile", true);
     config.set("overlay.floatingImage.localImagePath", gifPath);
     persistent.root() = json::parse(kStates);
-    OverlayEnv env{theme, measurer, config, persistent, nullptr, "/home/u", "/tmp/cnm-test/images", {}};
+    OverlayEnv env{theme, measurer, config, persistent, nullptr, "/home/u", "/tmp/cnm-test/images", {}, nullptr, "/home/u/.config/quickshell/ii", "/tmp/cnm-test/notes.txt"};
     Overlay o(env, {}, createOverlayWidget);
     o.setOpen(true);
     o.toggleWidget("floatingImage");

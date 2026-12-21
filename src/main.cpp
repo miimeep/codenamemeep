@@ -264,6 +264,8 @@ struct Seat {
     std::string dropBuffer;
 };
 
+enum class PasteTarget { Anime, Overlay };
+
 struct App {
     wl_display* display = nullptr;
     wl_registry* registry = nullptr;
@@ -321,6 +323,7 @@ struct App {
 
     ResourceSampler sampler;
     ResourceUsage resources;
+    ResourceHistory resourceHistory;  // ResourceUsage.qml's histories (overlay Resources)
     BatteryInfo battery;
     BluetoothInfo bluetooth;
     Clock::time_point nextResourcePoll{};
@@ -343,6 +346,7 @@ struct App {
     bool previewsWiped = false;
     int pasteFd = -1;
     std::string pasteBuffer;
+    PasteTarget pasteTarget = PasteTarget::Anime;
 
     // Converter tab (Module 6). The AudioConverter state lives on once
     // created (the QML content outlives the closed sidebar); the drawn page
@@ -688,7 +692,10 @@ void createAnimeTab(App& app) {
     host.redraw = [&app] { markSidebarRedraw(app); };
     host.closeSidebar = [&app] { app.sidebarLeftOpen = false; };
     host.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
-    host.requestPaste = [&app] { requestPaste(app); };
+    host.requestPaste = [&app] {
+        app.pasteTarget = PasteTarget::Anime;
+        requestPaste(app);
+    };
     app.anime = std::make_unique<AnimeTab>(std::move(env), std::move(host));
 }
 
@@ -1545,12 +1552,27 @@ void drawOverlay(App& app) {
 }
 
 Overlay& createOverlay(App& app) {
-    OverlayEnv env{app.theme, app.renderer->textMeasurer(), app.config, app.persistent, &app.translation,
-                   app.paths.home, app.paths.tempImagesDir(), {}};
+    OverlayEnv env{app.theme,
+                   app.renderer->textMeasurer(),
+                   app.config,
+                   app.persistent,
+                   &app.translation,
+                   app.paths.home,
+                   app.paths.tempImagesDir(),
+                   {},
+                   &app.resourceHistory,
+                   app.paths.configHome / "quickshell" / "ii",
+                   app.paths.stateDir() / "user" / "notes.txt"};
     OverlayHost host;
     host.closeOverlay = [&app] { app.overlay->setOpen(false); };
     host.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
-    host.copyText = [](const std::string&) {};
+    // Quickshell.clipboardText: a detached wl-copy keeps the selection, so
+    // the daemon holds no data source.
+    host.copyText = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
+    host.requestPaste = [&app] {
+        app.pasteTarget = PasteTarget::Overlay;
+        requestPaste(app);
+    };
     app.overlay = std::make_unique<Overlay>(env, std::move(host), createOverlayWidget);
     return *app.overlay;
 }
@@ -2014,7 +2036,11 @@ void readPaste(App& app) {
         break;  // EOF or error
     }
     if (app.pasteBuffer.size() > kMaxPaste) app.pasteBuffer.resize(kMaxPaste);
-    if (app.anime) app.anime->paste(app.pasteBuffer);
+    if (app.pasteTarget == PasteTarget::Overlay) {
+        if (app.overlay) app.overlay->paste(app.pasteBuffer);
+    } else if (app.anime) {
+        app.anime->paste(app.pasteBuffer);
+    }
     closePaste(app);
 }
 
@@ -2225,6 +2251,8 @@ void consumeHyprlandEvents(App& app) {
 
 void pollResources(App& app) {
     app.resources = app.sampler.sampleSystem();
+    app.resourceHistory.push(app.resources, app.config.getInt("resources.historyLength", 60));
+    if (app.overlay) app.overlay->resourcesSampled();
     app.battery = readBatteryInfo();
     app.bluetooth = readBluetoothInfo();
     markRedraw(app);
@@ -2914,6 +2942,7 @@ int main(int argc, char** argv) {
             app.audio = readAudioInfo();
             app.audioDirty = false;
             markRedraw(app);
+            if (app.overlay) app.overlay->audioChanged();
         }
 
         for (auto& bar : app.bars) {

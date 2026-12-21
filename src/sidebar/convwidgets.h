@@ -56,8 +56,9 @@ void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const
 // margins). `position` is visualPosition, `stops` the stop indicators'
 // normalized positions.
 inline constexpr double kXsSliderHeight = 45;
+// `trackHeight`: the configuration (XS 12, S 18; both trackRadius 6).
 void drawXsSlider(cairo_t* cr, const Theme& theme, const Rect& slider, double position, bool pressed,
-                  const std::vector<double>& stops);
+                  const std::vector<double>& stops, double trackHeight = 12);
 // Slider.position for a pointer at x (handle 3 px wide, 4 px padding).
 double xsSliderPositionAt(const Rect& slider, double x, double handleWidth = 3);
 // The StyledToolTip over the handle while pressed.

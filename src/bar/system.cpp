@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -96,6 +97,8 @@ ResourceUsage ResourceSampler::sample(const std::string& meminfo, const std::str
     const double memoryFree = meminfoValue(meminfo, "MemAvailable", 0);
     const double swapTotal = meminfoValue(meminfo, "SwapTotal", 1);
     const double swapFree = meminfoValue(meminfo, "SwapFree", 0);
+    usage.memoryTotalKb = memoryTotal;
+    usage.swapTotalKb = swapTotal;
     usage.memoryUsedPercentage = memoryTotal > 0 ? (memoryTotal - memoryFree) / memoryTotal : 0;
     usage.swapUsedPercentage = swapTotal > 0 ? (swapTotal - swapFree) / swapTotal : 0;
 
@@ -107,8 +110,9 @@ ResourceUsage ResourceSampler::sample(const std::string& meminfo, const std::str
         fields >> label;
         std::vector<double> stats;
         double value = 0;
-        while (fields >> value) stats.push_back(value);
-        if (stats.size() > 3) {
+        // /^cpu\s+(\d+) x7/: only the first seven fields count.
+        while (stats.size() < 7 && fields >> value) stats.push_back(value);
+        if (stats.size() == 7) {
             double total = 0;
             for (double v : stats) total += v;
             const double idle = stats[3];
@@ -318,6 +322,82 @@ std::string distroIconName(const std::string& osRelease) {
     if (id == "debian" || id == "raspbian" || id == "kali") return "debian-symbolic";
     if (id == "funtoo" || id == "gentoo") return "gentoo-symbolic";
     return "linux-symbolic";
+}
+
+}  // namespace codenamemeep
+
+namespace codenamemeep {
+
+void ResourceHistory::push(const ResourceUsage& usage, int historyLength) {
+    last = usage;
+    const auto add = [historyLength](std::vector<double>& history, double value) {
+        history.push_back(value);
+        // `if (length > historyLength) shift()`: one entry per tick.
+        if (static_cast<long>(history.size()) > historyLength) history.erase(history.begin());
+    };
+    add(memory, usage.memoryUsedPercentage);
+    add(swap, usage.swapUsedPercentage);
+    add(cpu, usage.cpuUsage);
+}
+
+std::string jsToFixed(double value, int digits) {
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return value > 0 ? "Infinity" : "-Infinity";
+    if (std::abs(value) >= 1e21) {
+        char buffer[64];
+        std::snprintf(buffer, sizeof buffer, "%.17g", value);
+        return buffer;
+    }
+    const bool negative = value < 0;
+    // The exact decimal expansion, then round half up on it.
+    char buffer[512];
+    std::snprintf(buffer, sizeof buffer, "%.80f", std::abs(value));
+    std::string text = buffer;
+    const size_t dot = text.find('.');
+    std::string whole = text.substr(0, dot);
+    std::string fraction = text.substr(dot + 1);
+    const bool roundUp = fraction.size() > static_cast<size_t>(digits) && fraction[static_cast<size_t>(digits)] >= '5';
+    std::string digitsText = whole + fraction.substr(0, static_cast<size_t>(digits));
+    if (roundUp) {
+        int i = static_cast<int>(digitsText.size()) - 1;
+        while (i >= 0) {
+            if (digitsText[static_cast<size_t>(i)] == '9') {
+                digitsText[static_cast<size_t>(i)] = '0';
+                --i;
+            } else {
+                ++digitsText[static_cast<size_t>(i)];
+                break;
+            }
+        }
+        if (i < 0) digitsText.insert(digitsText.begin(), '1');
+    }
+    const size_t wholeLength = digitsText.size() - static_cast<size_t>(digits);
+    std::string out = digitsText.substr(0, wholeLength);
+    if (digits > 0) out += "." + digitsText.substr(wholeLength);
+    const bool zero = out.find_first_not_of("0.") == std::string::npos;
+    return (negative && !zero) ? "-" + out : out;
+}
+
+std::string kbToGbString(double kb) {
+    return jsToFixed(kb / (1024.0 * 1024.0), 1) + " GB";
+}
+
+std::string maxCpuString(const std::filesystem::path& cpuRoot) {
+    std::error_code ec;
+    double maxKhz = -1;
+    for (const auto& entry : std::filesystem::directory_iterator(cpuRoot, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < 4 || name.compare(0, 3, "cpu") != 0 || !std::isdigit(static_cast<unsigned char>(name[3]))) {
+            continue;
+        }
+        long long khz = 0;
+        if (parseLong(readFirstLine(entry.path() / "cpufreq" / "cpuinfo_max_freq"), khz)) {
+            maxKhz = std::max(maxKhz, static_cast<double>(khz));
+        }
+    }
+    // parseFloat("") is NaN when lscpu has no "CPU max MHz" line.
+    const double ghz = maxKhz < 0 ? std::nan("") : maxKhz / 1000.0 / 1000.0;
+    return jsToFixed(ghz, 0) + " GHz";
 }
 
 }  // namespace codenamemeep

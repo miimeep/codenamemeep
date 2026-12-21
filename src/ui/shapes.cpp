@@ -374,6 +374,9 @@ Polygon build(MaterialShapeKind kind) {
             return customPolygon({{{0.193, 0.277}, {0.053, 0}}, {{0.176, 0.055}, {0.053, 0}}}, 10)
                 .transformed(rotation(180))
                 .normalized();
+        case MaterialShapeKind::Cookie7Sided:
+            // Five rotate28th transforms about the origin, then normalized.
+            return star(7, 1, 0.75, r50).normalized().transformed(rotation(5 * 360.0 / 28)).normalized();
         case MaterialShapeKind::Cookie9Sided:
             return star(9, 1, 0.8, r50).transformed(rotation(30)).normalized();
         case MaterialShapeKind::Pentagon:

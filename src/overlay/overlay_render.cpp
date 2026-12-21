@@ -6,6 +6,7 @@
 
 #include "overlay/overlay.h"
 #include "sidebar/convwidgets.h"
+#include "overlay/util.h"
 
 namespace codenamemeep {
 
@@ -159,6 +160,12 @@ void Overlay::drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly) {
         const double value = std::clamp(w.contentOpacity(), 0.0, 1.0);
         const std::string text = std::to_string(static_cast<long long>(std::floor(value * 100 + 0.5))) + "%";
         drawXsSliderTooltip(cr, theme, f.slider, value, text);
+    }
+    if (!contentOnly && w.popupRect()) w.drawPopup(cr);
+    if (!contentOnly) {
+        if (const std::optional<OverlayToolTip> tip = toolTipFor(w)) {
+            drawToolTip(cr, theme, tip->text, tip->anchor, {0, 0, screenW_, screenH_});
+        }
     }
 }
 

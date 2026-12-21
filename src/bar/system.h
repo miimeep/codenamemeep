@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace codenamemeep {
 
@@ -24,7 +25,26 @@ struct ResourceUsage {
     double memoryUsedPercentage = 0;
     double swapUsedPercentage = 0;
     double cpuUsage = 0;
+    double memoryTotalKb = 1;  // MemTotal (1 when missing, as the QML)
+    double swapTotalKb = 1;    // SwapTotal
 };
+
+// ResourceUsage.qml's histories (one entry per tick; the oldest dropped
+// when longer than historyLength) and maxAvailable*String.
+struct ResourceHistory {
+    std::vector<double> cpu;
+    std::vector<double> memory;
+    std::vector<double> swap;
+    ResourceUsage last;
+    void push(const ResourceUsage& usage, int historyLength);
+};
+// kbToGbString: (kb / 1024^2).toFixed(1) + " GB"
+std::string kbToGbString(double kb);
+// `lscpu | grep 'CPU max MHz'` in GHz, toFixed(0), from cpufreq's
+// cpuinfo_max_freq (the same maximum, without a process).
+std::string maxCpuString(const std::filesystem::path& cpuRoot = "/sys/devices/system/cpu");
+// Number.prototype.toFixed
+std::string jsToFixed(double value, int digits);
 
 class ResourceSampler {
 public:

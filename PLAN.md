@@ -747,7 +747,7 @@ needed because the system does not ship the `wlr-protocols` package here.
        held button).
      - Cursor shapes (resize diagonals, open/closed hand) are deferred, as in earlier
        modules.
-     - Title button hover tooltips ("Center", "Pin", …) are deferred to Module 13.
+     - Title button hover tooltips ("Center", "Pin", …) were deferred; added in 9b.
      - The `overlayToggle` GlobalShortcut is deferred to Module 12; IPC `overlay toggle`
        works now.
      - Pinned widgets show from daemon start. The QML only registers a pin once the
@@ -785,11 +785,164 @@ needed because the system does not ship the `wlr-protocols` package here.
    Verification: `ninja -C build` with zero warnings (fresh `build-check` too);
    `meson test -C build --print-errorlogs` passes (foundation, bar, sidebar, booru,
    anime, converter, imageconv, videocomp, overlay).
-9b. **Overlay widgets.** `crosshair/{Crosshair,CrosshairContent}.qml` (Valorant-style
-    code from `crosshair.code`), `recorder/Recorder.qml`, `resources/Resources.qml`
-    (SecondaryTabBar + Graph over ResourceUsage history), `notes/{Notes,NotesContent}.qml`
-    (notes.txt editor with copyable bullets) and `volumeMixer/VolumeMixer.qml`
-    (VolumeDialogContent per sink/source). `fpsLimiter` is excluded (user decision).
+9b. **Overlay widgets.** — DONE. `crosshair/{Crosshair,CrosshairContent}.qml`,
+    `recorder/Recorder.qml`, `resources/Resources.qml`, `notes/{Notes,NotesContent}.qml`
+    and `volumeMixer/VolumeMixer.qml` (with sidebarRight's `VolumeDialogContent` and
+    `VolumeMixerEntry`). `fpsLimiter` is excluded (user decision); its `states.json`
+    entry is kept untouched.
+    - **Shared** (`src/overlay/util`):
+      - StyledToolTip: text at pixelSize.smaller, padding 10/5 twice, 3 px above the
+        anchor, kept 6 px inside the screen; colTooltip / colOnTooltip, radius
+        verysmall.
+      - SecondaryTabBar: 42 px; tabs (W − (n−1)) / n wide with spacing 1, background
+        inset 3 at radius 17, a 22 px icon + 5 + text; the 3 px colPrimary indicator at
+        idx·W/n + 8 and the 1 px colOutlineVariant line. Tabs switch on press; a wheel
+        step moves to the next or previous tab.
+      - The title buttons now show their tooltips ("Center", "Clickable when pinned",
+        "Pin", "Close"), which Module 9 had deferred.
+      - A widget can open a popup outside its frame (the combo box), drawn above the
+        widget and taking input where it is. Widgets hear about presses elsewhere,
+        which closes the popup or drops the notes editor's focus.
+    - **Crosshair** (`src/overlay/crosshair`):
+      - `crosshair.code` is parsed over defaultCode: ToInt32 ints, `"1"` bools, the
+        colour as `#` plus 6 hex digits, then the unbind-axes fixups.
+      - CrosshairContent is centred in the content. Rects: x = W/2 + offset − border +
+        pixelCorrection, rotated 90° per index; drawn as dot, inner lines, outer lines.
+      - Drawing is non-antialiased and pixel-snapped, as the QML.
+      - Always clickthrough, fixed opacity, not resizable, no fancy borders.
+      - Checked against the dump: dot 958,538 4×4, inner line 963,538 12×4 with border 1.
+    - **Recorder** (`src/overlay/recorder`):
+      - Four 66 px BigRecorderButtons (radius 33, colLayer3 / Hover / Active, 28 px
+        icons) and the "Open recordings folder" button (202×36, padding 8/6).
+      - The column is centred: 294×112 at +28,+9.
+      - Commands: `qs -p <shell> ipc call region screenshot`, `bash -c "grim - | wl-copy"`,
+        `qs -p <shell> ipc call region recordWithSound`,
+        `<shell>/scripts/videos/record.sh --fullscreen --sound`, and
+        `xdg-open file://<screenRecord.savePath>`. Each closes the overlay first.
+      - The button names show as tooltips.
+    - **Resources** (`src/overlay/resources`, `src/bar/system`):
+      - CPU/RAM/Swap tabs; `tabIndex` is persisted.
+      - Summary (margins 8, spacing 12): the percent in the numbers font at huge,
+        `toFixed(1)`, then "of X" at smallie in colSubtext, 2 px below.
+      - The Graph: radius small on colSecondaryContainer, colPrimary line (2 px) with a
+        50 % fill, right-aligned over `resources.historyLength` points.
+      - `ResourceHistory` is filled by the daemon's existing resource tick (no new timer).
+        `maxCpuString` comes from cpufreq's `cpuinfo_max_freq` instead of running
+        `lscpu`.
+      - `jsToFixed` follows JS exactly (16.25 → "16.3", 1.005 → "1.00", NaN).
+      - Fixed: CPU usage reads only the first 7 `/proc/stat` fields, as the QML regex
+        does.
+    - **Notes** (`src/overlay/notes`):
+      - Loads and atomically saves `Directories.notesPath`
+        (`~/.local/state/quickshell/user/notes.txt`, created if missing).
+        Saving is debounced 500 ms; the status label shows "Saved    " / "Saving...".
+      - TextArea: padding left 28, other sides 24.
+        - Line spacing follows QFontMetrics: unhinted ascent and descent, each rounded
+          (14 + 4, plus 1 leading = 19 px).
+        - The width rule iterates as the QML does: max(placeholder + 52, widest
+          wrapped line + 52). It never grows while editing.
+      - Editing:
+        - Keys: arrows, word moves, Home/End, Page Up/Down, Backspace/Delete (word
+          with Ctrl), Enter, Tab, Ctrl+A/C/X/V, undo/redo (Ctrl+Z, Shift+Z, Y; merged,
+          200 steps), Shift+Insert / Shift+Delete / Ctrl+Insert.
+        - Mouse: click, double-click word, triple-click paragraph, drag selection.
+        - Wheel: 255 px per notch.
+        - Scroll bars: shown on hover or drag, hidden 650 ms later.
+      - Copy buttons (content_copy → check for 700 ms) appear on `- ` bullet lines,
+        except a line the caret or selection touches. Clicking one copies the bullet
+        through `wl-copy`; paste reads the clipboard through the daemon.
+    - **Volume mixer** (`src/overlay/volumemixer`, `src/overlay/appicons`):
+      - Output/Input tabs (persisted `tabIndex`), page padding 12.
+      - List: margins −22/−16/−23 with ListView margins 14/12/20; rows of 60 px with
+        spacing 4.
+      - Combo box: 40 px, bottom margin 6.
+      - Entry:
+        - A 36 px app icon. Muted: desaturated, 40 % opacity, with a 22 px
+          volume_off / mic_off over it.
+        - A click on the icon toggles mute; the tooltip reads "Click to mute" /
+          "Click to unmute".
+        - "app • media" at 15 px in colSubtext, elided.
+        - The StyledSlider S (track 18, radius 6, handle 33), with the percent
+          tooltip while dragging.
+      - "No applications" placeholder: the Cookie7Sided MaterialShape (added to
+        `src/ui/shapes`) with "widgets" at 56 px, and the title font at larger in
+        m3outline.
+      - StyledComboBox: colSecondaryContainer states; the arrow turns while open.
+        Popup: 4 px below, padding 8, m3surfaceContainerHigh with shadow, 40 px items,
+        spacing 2, at most 300 px tall.
+      - Data comes from `pactl -f json list` + `pactl -f json info`:
+        - When it runs: on open, and when the daemon's existing `pactl subscribe`
+          stream reports a change (the same 50 ms debounce as the bar). Nothing runs
+          while the widget is closed.
+        - Names: Audio.appNodeDisplayName (application.name → node.description →
+          node.name) and friendlyDeviceName (node.nick → description → "Unknown").
+        - Monitor sources are left out (they are not Pipewire nodes).
+      - Writes go through detached `pactl` commands:
+        - `set-sink-input-volume` / `set-source-output-volume` with the raw value, once
+          per percent step while dragging.
+        - `set-*-mute` for the mute toggle.
+        - `set-default-sink` / `set-default-source` from the combo box.
+      - Icons, as AppSearch.guessIcon / iconExists / Quickshell.iconPath:
+        - Lookup order: desktop entry by id, the rice's substitutions and regex
+          substitutions, the exact / lowercase / reverse-domain / kebab / underscore
+          guesses, then the heuristic lookup (StartupWMClass, name, id suffix).
+        - Theme lookup follows the icon theme spec: kdeglobals' theme
+          (breeze-plus-dark), its Inherits, hicolor, then pixmaps.
+        - PNGs load through cairo. SVGs are rasterised once by a short-lived
+          `rsvg-convert` into `/tmp/codenamemeep-icons`.
+        - The resolver and the icon surfaces exist only while the widget does.
+    - **Deviations:**
+      - No animations: popup and placeholder fades, the combo arrow turn, the 150 ms
+        desaturate, SwipeView slides, scroll easing. SwipeView pages change by tab or
+        wheel, not by a horizontal drag.
+      - guessIcon's Fuzzy steps (fuzzysort over desktop entries) are skipped. A stream
+        that only they would match falls back to application-x-executable.
+      - The combo popup clips past 300 px instead of scrolling.
+      - Notes:
+        - A pending save is flushed when the widget closes (the QML drops it).
+        - The cursor blink stops after 10 s idle.
+        - The clipboard goes through `wl-copy` and the daemon's paste reader.
+      - The recorder's region actions call the rice's region selector over `qs -p`
+        IPC, exactly as the QML does. They need the Quickshell instance until the
+        selector is ported.
+      - Pango measures text up to about 0.25 px wider than Qt per string. The
+        recorder's folder button can come out 203 px instead of 202.
+    - Verified (scratch daemon and the offscreen QML reference only; the live `qs`
+      pid 2537 was never touched):
+      - Frames match the QML: crosshair 266×157, recorder 378×193 (content 350×130),
+        resources 378×263, notes 452×371, volume mixer 378×663.
+      - Side-by-side crops against the reference: recorder, crosshair, resources, notes
+        (line pitch 19), both volume mixer pages. The reference ran on the real
+        Pipewire read-only, with Helium and the gsr streams.
+      - Rendered offscreen: the muted state, the "No applications" placeholder and the
+        open combo popup.
+      - Input was tested in unit tests, not by clicking the desktop.
+      - CPU: open with all five widgets, 10 ms per 5 s (the resource sample); closed,
+        0.
+    - Memory (daemon RSS, debug build; crosshair, recorder, resources, notes and the
+      volume mixer with one live stream):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Overlay closed (fresh daemon, nothing pinned) | 30.7 MB | 6.1 MB |
+      | Open, all five widgets | 38.1 MB | 8.6 MB |
+      | Closed again | 34.7 MB | 7.8 MB |
+      | After 6 more open/close cycles | 34.9 MB | 8.0 MB |
+
+      - Closed: no surface, no widget objects, no icon resolver or icon surfaces, no
+        notes layouts, no pactl calls.
+      - The RSS kept after the first open is mostly shared font maps (Material
+        Symbols, the title and numbers fonts) plus the glibc heap high-water mark. It
+        stays flat over cycles.
+      - Tradeoff: the mixer's pactl refresh is synchronous (about 10 ms). Reading it
+        through a child job would need a second fd state machine; the call is rare and
+        only runs while the mixer is open.
+
+    Verification: `ninja -C build` with zero warnings (clean rebuild, `build-rel`
+    too); `meson test -C build --print-errorlogs` passes 10 suites, including the new
+    `overlay-widgets` (crosshair parse and rects, recorder layout and commands,
+    resources layout / toFixed / history, notes bullets / save debounce / undo / flush,
+    pactl parsing, mixer layout and input, icon theme lookup, Cookie7Sided).
 10. **Night light + idle inhibitor.** `Hyprsunset.qml` kill/restart + auto-off fix;
     `Idle.qml` with keep-awake **default-on** and the live-config 1×1 mapped surface
     (the 0×0 window silently failed).

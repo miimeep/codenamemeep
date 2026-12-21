@@ -36,6 +36,7 @@
 namespace codenamemeep {
 
 class Translation;
+struct ResourceHistory;
 
 inline constexpr double kOverlayResizeMargin = 8;   // StyledOverlayWidget.resizeMargin
 inline constexpr double kOverlayPadding = 6;        // StyledOverlayWidget.padding
@@ -66,6 +67,9 @@ struct OverlayEnv {
     std::filesystem::path tempImages;  // Directories.tempImages
     // Tests: replaces starting widget jobs (receives the argv).
     std::function<void(const std::vector<std::string>&)> testSpawn;
+    const ResourceHistory* resources = nullptr;  // ResourceUsage
+    std::filesystem::path shellDir;               // Quickshell.shellPath("") of the rice
+    std::filesystem::path notesPath;              // Directories.notesPath
 };
 
 // What a widget may ask of the overlay and the daemon.
@@ -73,6 +77,15 @@ struct OverlayHost {
     std::function<void()> closeOverlay;                          // GlobalStates.overlayOpen = false
     std::function<void(const std::vector<std::string>&)> spawn;  // Quickshell.execDetached
     std::function<void(const std::string&)> copyText;            // Quickshell.clipboardText
+    std::function<void()> requestPaste;                          // clipboard text -> Overlay::paste()
+};
+
+struct ToolTipGeometry;
+
+// A StyledToolTip shown while its parent is hovered.
+struct OverlayToolTip {
+    std::string text;
+    Rect anchor;  // the parent item, overlay coordinates
 };
 
 // A title bar button of the frame.
@@ -142,8 +155,16 @@ public:
     virtual bool contentWheel(double, double, double, bool) { return false; }
     virtual bool key(uint32_t, const std::string&, KeyModifiers) { return false; }
     virtual void focusChanged(bool) {}
+    // A press elsewhere (another item took the focus).
+    virtual void pressedElsewhere() {}
+    // The clipboard text a requestPaste() asked for.
+    virtual void paste(const std::string&) {}
 
     virtual void configChanged() {}
+    // ResourceUsage ticked (a new sample in env.resources).
+    virtual void resourcesSampled() {}
+    // The pactl subscribe stream reported a sink, source or stream change.
+    virtual void audioChanged() {}
     // Animation/timers; tick returns true when the widget needs a redraw.
     virtual int timeoutMs(Clock::time_point) const { return -1; }
     virtual bool tick(Clock::time_point) { return false; }
@@ -156,7 +177,14 @@ public:
     bool persistentBool(const char* key, bool fallback = false) const;
     void setPersistent(const char* key, const json& value);
     bool pinned() const { return persistentBool("pinned"); }
-    bool clickthrough() const { return persistentBool("clickthrough"); }
+    // `clickthrough: persistentStateEntry.clickthrough` unless a widget overrides it.
+    virtual bool clickthrough() const { return persistentBool("clickthrough"); }
+    // An open Popup of the content (drawn above everything, outside the
+    // widget's clip, and taking input where it is), in overlay coordinates.
+    virtual std::optional<Rect> popupRect() const { return std::nullopt; }
+    virtual void drawPopup(cairo_t*) {}
+    // The StyledToolTip of the hovered content item, if any.
+    virtual std::optional<OverlayToolTip> contentToolTip() const { return std::nullopt; }
 
     // Overlay-owned frame state.
     std::optional<double> dragX, dragY;          // root.x/y while moved
@@ -249,8 +277,11 @@ public:
     // Returns true when the key was used.
     bool key(uint32_t sym, const std::string& text, KeyModifiers mods);
     void setKeyboardFocus(bool focused);
+    void paste(const std::string& text);
 
     void configChanged();
+    void resourcesSampled();
+    void audioChanged();
     int timeoutMs(Clock::time_point now) const;
     void tick(Clock::time_point now);
     void appendPollFds(std::vector<pollfd>& fds) const;
@@ -288,6 +319,7 @@ private:
     enum class PressKind { None, Canvas, TaskbarButton, TaskbarBackground, Widget, Slider, Content };
 
     void layoutAll();
+    void pressImpl(double x, double y, uint32_t button);
     OverlayWidget* widgetAt(double x, double y) const;
     bool contentReceivesInput(const OverlayWidget& w) const;
     void savePosition(OverlayWidget& w, double x, double y, double width, double height);
@@ -297,6 +329,8 @@ private:
     void drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly = false);
     void updateHover();
     Rect partRect(const OverlayWidget& w) const;
+    std::optional<OverlayToolTip> toolTipFor(const OverlayWidget& w) const;
+    std::optional<ToolTipGeometry> toolTipGeometry(const OverlayWidget& w) const;
     Part widgetPart(const OverlayWidget& w) const;
     // Text metrics for layout, cached: the overlay lays out on every
     // pointer motion, and Pango measuring is the expensive part.
