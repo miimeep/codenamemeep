@@ -195,7 +195,12 @@ void fitImageSize(int width, int height, int maxW, int maxH, int& outW, int& out
 cairo_surface_t* decodeImageFile(const std::string& path, int maxW, int maxH) {
     if (maxW <= 0 || maxH <= 0) return nullptr;
     std::vector<unsigned char> data;
-    if (!readFile(path, data) || data.size() < 12) return nullptr;
+    if (!readFile(path, data)) return nullptr;
+    return decodeImageBytes(data, maxW, maxH);
+}
+
+cairo_surface_t* decodeImageBytes(const std::vector<unsigned char>& data, int maxW, int maxH) {
+    if (maxW <= 0 || maxH <= 0 || data.size() < 12) return nullptr;
     const unsigned char* d = data.data();
     if (d[0] == 0xFF && d[1] == 0xD8) return decodeJpeg(data, maxW, maxH);
     if (std::memcmp(d, "\x89PNG", 4) == 0) return decodePng(data, maxW, maxH);

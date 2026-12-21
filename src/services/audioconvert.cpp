@@ -263,34 +263,13 @@ void AudioConverterService::finishConversion(int exitCode) {
 }
 
 void AudioConverterService::openFileDialog() {
-    if (dialog_.running()) return;  // FileDialog.open() on an open dialog
-    const char* home = std::getenv("HOME");
-    const std::string start = home ? home : "/";
-    if (commandExists("kdialog")) {
-        dialogIsZenity_ = false;
-        // KDE filter syntax: "patterns|label".
-        std::string filter = kNameFilter;
-        const size_t open = filter.find('(');
-        filter = filter.substr(open + 1, filter.size() - open - 2) + "|" + filter.substr(0, open - 1);
-        dialog_.start({"kdialog", "--getopenfilename", "--multiple", "--separate-output", start, filter}, true);
-    } else if (commandExists("zenity")) {
-        dialogIsZenity_ = true;
-        std::string patterns = kNameFilter;
-        patterns = patterns.substr(patterns.find('(') + 1);
-        patterns.pop_back();
-        dialog_.start({"zenity", "--file-selection", "--multiple", "--separator=\n",
-                       "--file-filter=Audio files | " + patterns},
-                      true);
-    }
+    dialog_.open(kNameFilter);
     changed();
 }
 
 void AudioConverterService::finishDialog(const std::string& output, int exitCode) {
-    // onAccepted only: a cancelled dialog (non-zero exit) changes nothing.
-    if (exitCode == 0) {
-        const std::vector<std::string> paths = splitLines(output);
-        if (!paths.empty()) enqueuePaths(paths);
-    }
+    const std::vector<std::string> paths = FileDialogProcess::accepted(output, exitCode);
+    if (!paths.empty()) enqueuePaths(paths);
     changed();
 }
 
@@ -312,9 +291,9 @@ void AudioConverterService::dispatch(const std::vector<pollfd>& fds, size_t inde
         changed();
     }
     if (converter_.dispatch(fds, index)) finishConversion(converter_.exitCode());
-    if (dialog_.dispatch(fds, index)) {
-        const int code = dialog_.exitCode();
-        finishDialog(dialog_.takeOutput(), code);
+    if (const auto paths = dialog_.dispatch(fds, index)) {
+        if (!paths->empty()) enqueuePaths(*paths);
+        changed();
     }
 }
 

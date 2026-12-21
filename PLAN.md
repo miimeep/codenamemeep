@@ -427,9 +427,115 @@ needed because the system does not ship the `wlr-protocols` package here.
 
    Verification: `ninja -C build` with zero warnings; `meson test -C build
    --print-errorlogs` passes (foundation, bar, sidebar, booru, anime, converter).
-7. **ImageConverter.** Modes convert/resize; full-size picker; stacked X/Y/lock/resize/cancel
-   controls; live ratio-stretch preview; GIF frame splitting into a sibling folder with
-   format fallback notice; real-ESRGAN upscale hook; mixed-drop queue ordering.
+7. **ImageConverter. DONE.** Port of `ImageConverter.qml` (the `dot-changes/` arch and
+   gentoo copies and the live `ii/` file are identical), in the Converter tab's middle slot.
+   - Reference: the isolated offscreen Quickshell instance from Module 6, now with the live
+     `shell.qml` pragmas (Basic style, so the Slider is 45 px). It dumped the item tree for
+     each mode and state (idle, loaded, done, converting, GIF selected, popup open). The
+     live `qs` was not touched.
+   - Layout (`src/sidebar/imageconv`), equal to the dumps within 0.1 px:
+     - Modes Convert / Upscale / Resize. The buttons grow in proportion to their implicit
+       widths (134/133/118), and the format Flow is reused from Module 6.
+     - Convert: drop zone, "Convert to:" with 8 formats, and the Delay slider (Basic
+       Slider, 12 px track, tooltip while pressed) when GIF is selected. Only this case
+       overflows the slot: it scrolls with the wheel (Basic ScrollBar, fades after 650 ms).
+     - Resize: the full-size picker before a file is loaded. Once loaded:
+       - Stacked X / Y fields with "px" and Lock, then the Resize N images and Cancel
+         buttons and the status row.
+       - The preview on the right shows the target ratio stretched into the fitted box,
+         and is recomputed on every commit.
+       - Fields: a caret, cursor keys, Home/End, Backspace and Delete. Return or focus
+         loss commits through the QML's `parseInt` rules, and Lock keeps the ratio.
+     - Upscale: Model / Size / Format combos with their popup (Basic ComboBox and Popup
+       geometry, 40 px items), the TTA switch, Upscale and Cancel, and the
+       "W × H → W' × H'" info.
+       - x4plus forces ×4.
+       - The preview is clipped with radius 17 and gets a `colOutlineVariant` border.
+     - Column spare-space rules are as in Module 6. Fill items water-fill (the upscale
+       spacer and the status row).
+   - Text metrics, shared with Modules 5 and 6: Qt's `implicitWidth` adds the last
+     glyph's negative right bearing in whole pixels (`ceil(ink right) − round(advance)`).
+     "px" is 17.22 and not 16.22. `TextMeasurer::naturalWidth` now does the same, and all
+     earlier tests still pass.
+   - Service (`src/services/imageconvert`): the QML root's state machine, outliving the
+     closed sidebar like the QML content.
+     - One `ChildProcess` per QML Process (converter, gifSplitter, pdfMaker, gifMaker,
+       dimProbe, resizer, upscaler), with the QML's argv: `ffmpeg -y -i`, `convert` for
+       PDF merge and GIF make (`-delay D -loop 0`), ffprobe `csv=p=0:s=x`, the
+       `bash -c` ffmpeg scale, and
+       `scripts/realesrgan/realesrgan-ncnn-vulkan -i -o -m -n -s -f -t 0 -j 1:2:2 [-x]`.
+       - The Real-ESRGAN dir resolves to `$XDG_CONFIG_HOME/quickshell/ii/scripts/realesrgan`
+         (Quickshell.shellPath). The probe is a stat/access check when Upscale is
+         selected.
+     - Mixed-drop queue ordering: GIFs dropped while a non-GIF format is selected are
+       split first (each into a sibling `<name>/` folder as `<name>_%04d.<ext>`, with
+       `-fps_mode vfr`). The non-GIF files are converted after them.
+     - Frame format fallback: frames for WebP/AVIF/GIF/PDF are written as PNG, and the
+       message starts with "Frames extracted as PNG —".
+     - Messages, counters and the 3.5 s done/error reset match the QML.
+   - `FileDialogProcess` (`src/services/filedialog`), split out of Module 6's audio service
+     and shared by both: kdialog with the KDE filter form, or zenity.
+   - Preview decode: JPEG and WebP (decoded scaled), and PNG up to 1 MP, are decoded in
+     the daemon. Larger PNGs and BMP/TIFF/AVIF/GIF go through a short-lived `ffmpeg … -f
+     image2pipe -c:v png -` child, read through the poll loop.
+     - Only one surface is kept, sized to the on-screen box × scale, and it is freed with
+       the page.
+     - `malloc_trim` runs after each decode. Without it, one 1920×1080 PNG left the heap
+       about 9 MB higher while the sidebar stayed open.
+   - IPC: `imgconv state | mode M | format F | drop URL… | dialog | resize | cancel |
+     upscale | upscale-cancel | lock | x N | y N | commit x|y | model M | scale N |
+     uformat F | tta | delay N | popup N | focus x|y`.
+   - Deviations from the QML (race guards and simplifications):
+     - **Drops while busy and drag hover:** handled as in Module 6. A drop while busy
+       says "Already converting, please wait..." and does not start a second queue
+       that overwrites the first. A drag hover over a running job keeps the converting
+       indicator.
+     - **Double clicks:** Resize is ignored while a resize is already running. Upscale
+       is ignored until a cancelled upscaler has actually exited, because the QML would
+       start a second one whose exit would clobber the new state.
+     - **`setsid`:** dropped from the GIF splitter, since `ChildProcess` already leads
+       its own process group. Cancel and quit end the whole group, Real-ESRGAN included.
+     - **Animations:** none for the Behaviors (colour, radius, opacity, popup
+       enter/exit), and no drag-to-flick scrolling. The pointing-hand cursor is still
+       deferred.
+     - **Fields:** no text selection or clipboard paste. Tab moves between X and Y.
+     - **GIF previews:** first frame only. The QML's AnimatedImage plays the GIF.
+   - Verified live (scratch daemon with scratch XDG dirs. The live `qs` was not touched;
+     its pid did not change):
+     - Screenshots of convert idle, resize loaded, upscale with popup open, upscaling, and
+       the scrolled GIF row look like the QML renders.
+     - Convert queue (BMP/TIFF/PNG → WebP), GIF split (5 frames into `anim/`) followed by
+       the queued WebP, PDF merge, GIF make with delay 35 (checked with `identify`).
+     - AVIF failed with "Failed: sq.webp": this machine's ffmpeg cannot encode AVIF, and
+       the QML runs the same command.
+     - Resize: typed into the X field with the scratch sidebar holding keyboard focus,
+       committed, locked, and ran 2 images (960×540 and 960×1440). Also 640 px via IPC.
+     - Real-ESRGAN x4plus-anime: a 160×240 input became a 640×960 output. Cancel
+       mid-run ("Cancelled") and quit mid-run both ended the upscaler.
+     - File dialog via a scratch stub `kdialog` on PATH: argv and filter checked, the
+       focus grab was released while it was open, and both picks were converted.
+     - Drag and drop with the scratch drag source: hover, drop, `dnd_finished`. A `.txt`
+       in the list was filtered out.
+   - Memory (daemon RSS; the encoders run as transient children):
+
+     | State | RSS | Anonymous |
+     |---|---|---|
+     | Closed (fresh daemon) | 34.8 MB | 6.1 MB |
+     | Open on the Converter tab | 39.4 MB | 7.4 MB |
+     | During a 3-file convert queue | 39.5 MB, plus ffmpeg (transient) | 7.4 MB |
+     | Resize mode with a 1920×1080 preview | 40.1 MB | 7.6 MB |
+     | During a Real-ESRGAN upscale | 41.6 MB, plus realesrgan-ncnn-vulkan ≈ 190–310 MB while it runs | 8.1 MB |
+     | Sidebar closed afterwards | 38.3–39.6 MB | 7.6–7.9 MB |
+     | After 6 more open/close cycles | 39.8 MB | 8.2 MB |
+
+     - No zombies, and 9 fds when idle.
+     - Tradeoff: the in-process decode of small images saves a subprocess per preview, at
+       the cost of a bounded transient buffer that is trimmed right after. Real-ESRGAN's
+       Vulkan footprint is the same process the QML runs, and it exists only during the
+       upscale.
+
+   Verification: `ninja -C build` with zero warnings; `meson test -C build
+   --print-errorlogs` passes (foundation, bar, sidebar, booru, anime, converter, imageconv).
 8. **VideoCompressor.** `VideoCompressor.qml`: ffprobe duration, two-pass libx264,
    progress parsing, custom-size editor, process-group cancel, drag-and-drop.
 9. **Overlay base + FloatingImage.** `StyledOverlayWidget.qml` (resizable, transparency

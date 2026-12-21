@@ -1,6 +1,6 @@
-// Converter.qml (the second sidebarLeft page) and its AudioConverter.qml
-// slot. The ImageConverter and VideoCompressor slots keep their place in
-// the layout and are filled by Modules 7 and 8.
+// Converter.qml (the second sidebarLeft page): the AudioConverter.qml slot,
+// the ImageConverter.qml slot (sidebar/imageconv) and the VideoCompressor
+// slot, which keeps its place in the layout until Module 8.
 //
 // Geometry follows the QtQuick layouts exactly (checked against the QML item
 // tree): three fillHeight slots with zero implicit height split the page
@@ -11,13 +11,18 @@
 
 #include <cairo.h>
 
+#include <poll.h>
+
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "foundation/theme.h"
 #include "services/audioconvert.h"
+#include "services/imageconvert.h"
+#include "sidebar/imageconv.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
@@ -68,6 +73,7 @@ public:
         const Theme& theme;
         const TextMeasurer& measurer;
         AudioConverterService& audio;
+        ImageConverterService& image;
     };
     struct Host {
         std::function<void()> redraw;
@@ -82,6 +88,7 @@ public:
     static constexpr double kDropZoneHeight = 100;
 
     ConverterTab(Env env, Host host);
+    ~ConverterTab();
 
     void setPage(const Rect& page, int scale);
     ConverterLayout layout() const;
@@ -90,18 +97,30 @@ public:
     void pointerMotion(double x, double y);
     void pointerLeave();
     void pointerButton(double x, double y, uint32_t button, bool pressed);
+    // Wheel/touchpad over the page: the ImageConverter Flickable.
+    void scroll(double dx, double dy, bool wheel);
+    // A focused size field takes the keys; false leaves them to the sidebar.
+    bool key(uint32_t keysym, const std::string& utf8, KeyModifiers mods);
+    void setWindowFocused(bool focused);
 
     // DropArea { keys: ["text/uri-list"] }. Returns whether the drag is
     // accepted at (x, y).
     bool dragMotion(double x, double y, bool hasUriList);
     void dragLeave();
-    // The drop happened over the DropArea; its data follows with drop().
-    void dropBegin() { dragInside_ = false; }
+    // The drop happened over a DropArea; its data follows with drop().
+    void dropBegin();
     // onDropped: `urls` from the text/uri-list payload.
     void drop(const std::vector<std::string>& urls);
 
-    // The loading indicator turns while converting.
+    // A loading indicator turns while converting.
     bool animating() const;
+    // Caret blink and ScrollBar fade.
+    int timeoutMs(Clock::time_point now) const;
+    void tick(Clock::time_point now);
+    // The ImageConverter preview decoder.
+    void appendPollFds(std::vector<pollfd>& fds) const;
+    void dispatch(const std::vector<pollfd>& fds, size_t index);
+    ImageConverterView& image() { return *image_; }
 
     enum class HitKind { None, DropZone, FormatButton };
     struct Hit {
@@ -125,6 +144,10 @@ private:
     double pointerY_ = -1;
     Hit pressed_;   // GroupButton.down / the MouseArea's press
     bool dragInside_ = false;
+    enum class DropTarget { None, Audio, Image };
+    DropTarget dropTarget_ = DropTarget::None;
+    bool imagePress_ = false;  // the current press belongs to the ImageConverter
+    std::unique_ptr<ImageConverterView> image_;
 };
 
 }  // namespace codenamemeep

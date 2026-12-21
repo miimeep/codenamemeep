@@ -19,8 +19,12 @@
 #include <poll.h>
 
 #include "bar/process.h"
+#include "services/filedialog.h"
 
 namespace codenamemeep {
+
+// dropStatus of the converter components: idle | hover | converting | done | error.
+enum class ConvertStatus { Idle, Hover, Converting, Done, Error };
 
 struct AudioFormat {
     std::string displayName;
@@ -56,7 +60,7 @@ public:
     using Clock = std::chrono::steady_clock;
     static constexpr std::chrono::milliseconds kResetInterval{3500};  // resetTimer
 
-    enum class Status { Idle, Hover, Converting, Done, Error };
+    using Status = ConvertStatus;
 
     AudioConverterService();
     ~AudioConverterService();
@@ -91,7 +95,7 @@ public:
     // FileDialog: `kdialog` (the KDE dialog Qt shows with the kde platform
     // theme), `zenity` as a fallback. fileDialogActive while it is open.
     void openFileDialog();
-    bool fileDialogActive() const { return dialog_.running(); }
+    bool fileDialogActive() const { return dialog_.active(); }
 
     // Main-loop plumbing.
     void appendPollFds(std::vector<pollfd>& fds) const;
@@ -132,8 +136,7 @@ private:
 
     ChildProcess encoderCheck_;
     ChildProcess converter_;
-    ChildProcess dialog_;
-    bool dialogIsZenity_ = false;
+    FileDialogProcess dialog_;
 };
 
 }  // namespace codenamemeep

@@ -222,8 +222,27 @@ double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& styl
     pango_layout_set_text(layout, text.c_str(), -1);
     PangoRectangle logical;
     pango_layout_get_extents(layout, nullptr, &logical);
+    double width = logical.width / static_cast<double>(PANGO_SCALE);
+    // QTextLine adds the last glyph's negative right bearing, in whole pixels
+    // as FreeType's glyph metrics give it: ceil(ink right) - round(advance).
+    // ("px" at 15 px and "Lock" at 12 px are one pixel wider in Qt.)
+    if (const int lines = pango_layout_get_line_count(layout); lines == 1) {
+        PangoLayoutLine* line = pango_layout_get_line_readonly(layout, 0);
+        GSList* last = line && line->runs ? g_slist_last(line->runs) : nullptr;
+        const auto* run = last ? static_cast<const PangoGlyphItem*>(last->data) : nullptr;
+        if (run && run->glyphs && run->glyphs->num_glyphs > 0) {
+            const PangoGlyphInfo& glyph = run->glyphs->glyphs[run->glyphs->num_glyphs - 1];
+            if (!(glyph.glyph & PANGO_GLYPH_UNKNOWN_FLAG) && glyph.glyph != PANGO_GLYPH_EMPTY) {
+                PangoRectangle ink;
+                pango_font_get_glyph_extents(run->item->analysis.font, glyph.glyph, &ink, nullptr);
+                const double inkRight = (ink.x + ink.width) / static_cast<double>(PANGO_SCALE);
+                const double advance = glyph.geometry.width / static_cast<double>(PANGO_SCALE);
+                if (ink.width > 0) width += std::max(0.0, std::ceil(inkRight - 1e-6) - std::round(advance));
+            }
+        }
+    }
     g_object_unref(layout);
-    return logical.width / static_cast<double>(PANGO_SCALE);
+    return width;
 }
 
 double TextMeasurer::lineHeight(const TextStyle& style) const {

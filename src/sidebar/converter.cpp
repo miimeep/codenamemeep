@@ -56,11 +56,17 @@ std::vector<double> distributeColumn(const std::vector<double>& heights, double 
     return ys;
 }
 
-ConverterTab::ConverterTab(Env env, Host host) : env_(env), host_(std::move(host)) {}
+ConverterTab::ConverterTab(Env env, Host host) : env_(env), host_(std::move(host)) {
+    image_ = std::make_unique<ImageConverterView>(ImageConverterView::Env{env_.theme, env_.measurer, env_.image},
+                                                  [this] { redraw(); });
+}
+
+ConverterTab::~ConverterTab() = default;
 
 void ConverterTab::setPage(const Rect& page, int scale) {
     page_ = page;
     scale_ = scale;
+    image_->setSlot(layout().slots[1], scale);
 }
 
 void ConverterTab::redraw() {
@@ -180,6 +186,7 @@ ConverterTab::Hit ConverterTab::hitTest(double x, double y) const {
 }
 
 void ConverterTab::pointerMotion(double x, double y) {
+    image_->pointerMotion(x, y);
     const Hit before = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     pointerInside_ = true;
     pointerX_ = x;
@@ -188,6 +195,7 @@ void ConverterTab::pointerMotion(double x, double y) {
 }
 
 void ConverterTab::pointerLeave() {
+    image_->pointerLeave();
     pointerInside_ = false;
     pointerX_ = pointerY_ = -1;
     redraw();
@@ -196,7 +204,17 @@ void ConverterTab::pointerLeave() {
 void ConverterTab::pointerButton(double x, double y, uint32_t button, bool pressed) {
     if (button != BTN_LEFT) return;
     if (pressed) {
-        pressed_ = hitTest(x, y);
+        // An open ComboBox popup or the ImageConverter slot takes the press.
+        imagePress_ = image_->pointerButton(x, y, button, true);
+        pressed_ = imagePress_ ? Hit{} : hitTest(x, y);
+        // A GroupButton takes focus from the ImageConverter size field.
+        if (pressed_.kind == HitKind::FormatButton) image_->focusField(0);
+        redraw();
+        return;
+    }
+    if (imagePress_) {
+        imagePress_ = false;
+        image_->pointerButton(x, y, button, false);
         redraw();
         return;
     }
@@ -219,22 +237,63 @@ bool ConverterTab::dragMotion(double x, double y, bool hasUriList) {
     if (inside && !dragInside_) env_.audio.dragEntered();
     if (!inside && dragInside_) env_.audio.dragExited();
     dragInside_ = inside;
-    return inside;
+    const bool image = image_->dragMotion(x, y, hasUriList);
+    return inside || image;
 }
 
 void ConverterTab::dragLeave() {
     if (dragInside_) env_.audio.dragExited();
     dragInside_ = false;
+    image_->dragLeave();
+}
+
+void ConverterTab::dropBegin() {
+    dropTarget_ = dragInside_ ? DropTarget::Audio : image_->dragInside() ? DropTarget::Image : DropTarget::None;
+    dragInside_ = false;
 }
 
 void ConverterTab::drop(const std::vector<std::string>& urls) {
     dragInside_ = false;
+    const DropTarget target = dropTarget_;
+    dropTarget_ = DropTarget::None;
+    if (target == DropTarget::Image) {
+        image_->drop(urls);
+        return;
+    }
     if (urls.empty()) env_.audio.dropFailed();
     else env_.audio.enqueueUrls(urls);
 }
 
 bool ConverterTab::animating() const {
-    return env_.audio.status() == AudioConverterService::Status::Converting;
+    return env_.audio.status() == AudioConverterService::Status::Converting || image_->animating();
+}
+
+void ConverterTab::scroll(double dx, double dy, bool wheel) {
+    image_->scroll(dx, dy, wheel);
+}
+
+bool ConverterTab::key(uint32_t keysym, const std::string& utf8, KeyModifiers mods) {
+    return image_->key(keysym, utf8, mods);
+}
+
+void ConverterTab::setWindowFocused(bool focused) {
+    image_->setWindowFocused(focused);
+}
+
+int ConverterTab::timeoutMs(Clock::time_point now) const {
+    return image_->timeoutMs(now);
+}
+
+void ConverterTab::tick(Clock::time_point now) {
+    image_->tick(now);
+}
+
+void ConverterTab::appendPollFds(std::vector<pollfd>& fds) const {
+    image_->appendPollFds(fds);
+}
+
+void ConverterTab::dispatch(const std::vector<pollfd>& fds, size_t index) {
+    image_->dispatch(fds, index);
 }
 
 std::string ConverterTab::summary() const {
@@ -264,6 +323,7 @@ std::string ConverterTab::summary() const {
         out << "button " << b.value << " " << b.rect.x << "," << b.rect.y << " " << b.rect.w << "x" << b.rect.h
             << (b.leftmost ? " leftmost" : "") << (b.rightmost ? " rightmost" : "") << "\n";
     }
+    out << image_->summary();
     return out.str();
 }
 

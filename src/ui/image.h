@@ -7,6 +7,7 @@
 #include <cairo/cairo.h>
 
 #include <string>
+#include <vector>
 
 namespace codenamemeep {
 
@@ -19,5 +20,7 @@ void fitImageSize(int width, int height, int maxW, int maxH, int& outW, int& out
 // Decodes `path` to an ARGB32 surface that fits `maxW x maxH`. nullptr when
 // the file is missing, too large, or not a supported format. Caller destroys.
 cairo_surface_t* decodeImageFile(const std::string& path, int maxW, int maxH);
+// The same for an encoded image already in memory.
+cairo_surface_t* decodeImageBytes(const std::vector<unsigned char>& data, int maxW, int maxH);
 
 }  // namespace codenamemeep

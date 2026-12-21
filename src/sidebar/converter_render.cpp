@@ -43,6 +43,8 @@ void ConverterTab::draw(cairo_t* cr) {
     const Color line = env_.theme.color("colOutlineVariant");
     for (const Rect& r : l.lines) fillRounded(cr, r, 0, line);
     drawAudio(cr, l);
+    image_->draw(cr);
+    image_->drawPopup(cr);
     cairo_restore(cr);
 }
 

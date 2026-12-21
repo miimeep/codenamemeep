@@ -296,6 +296,7 @@ struct App {
     // created (the QML content outlives the closed sidebar); the drawn page
     // exists only while the window does and the tab has been shown.
     std::unique_ptr<AudioConverterService> audioConverter;
+    std::unique_ptr<ImageConverterService> imageConverter;  // Module 7, same lifetime rule
     std::unique_ptr<ConverterTab> converter;
 
     AudioInfo audio;
@@ -643,9 +644,21 @@ AudioConverterService& audioConverterService(App& app) {
     return *app.audioConverter;
 }
 
+// ImageConverter.qml: upscaleProbe runs on creation; the Real-ESRGAN binary
+// lives in the rice's scripts/realesrgan (Quickshell.shellPath).
+ImageConverterService& imageConverterService(App& app) {
+    if (!app.imageConverter) {
+        const std::filesystem::path dir = app.paths.configHome / "quickshell" / "ii" / "scripts" / "realesrgan";
+        app.imageConverter = std::make_unique<ImageConverterService>(dir.string());
+        app.imageConverter->onChanged = [&app] { markSidebarRedraw(app); };
+    }
+    return *app.imageConverter;
+}
+
 ConverterTab& ensureConverterTab(App& app) {
     if (!app.converter) {
-        ConverterTab::Env env{app.theme, app.renderer->textMeasurer(), audioConverterService(app)};
+        ConverterTab::Env env{app.theme, app.renderer->textMeasurer(), audioConverterService(app),
+                              imageConverterService(app)};
         ConverterTab::Host host;
         host.redraw = [&app] { markSidebarRedraw(app); };
         app.converter = std::make_unique<ConverterTab>(env, std::move(host));
@@ -779,6 +792,7 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     if (app.sidebarLeftState.currentTab == 1) {
         ConverterTab& converter = ensureConverterTab(app);
         converter.setPage(layout.page, scale);
+        converter.setWindowFocused(win.keyboardFocus);
         converter.draw(cr);
     }
     cairo_destroy(cr);
@@ -950,6 +964,8 @@ void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
     }
     if (hit.region == SidebarLeftRegion::TabButton && button == BTN_LEFT
         && hit.index != app.sidebarLeftState.currentTab) {
+        // The TabButton takes focus from a Converter size field (onEditingFinished).
+        if (app.converter) app.converter->image().focusField(0);
         app.sidebarLeftState.currentTab = hit.index;  // TabButton clicks on press
         if (app.previews) app.previews->dropDecoded();
         markRedraw(app);
@@ -982,6 +998,7 @@ void handleSidebarScroll(App& app, SidebarLeftWindow& win, double dx, double dy,
         return;
     }
     if (app.anime && app.sidebarLeftState.currentTab == 0) app.anime->scroll(dx, dy, wheel);
+    if (app.converter && app.sidebarLeftState.currentTab == 1) app.converter->scroll(dx, dy, wheel);
 }
 
 // ---------------------------------------------------------------- actions
@@ -1255,6 +1272,9 @@ void sidebarKey(Seat& seat, uint32_t key) {
     const uint32_t sym = seat.xkb->keysym(key);
     const KeyModifiers mods = seat.xkb->modifiers();
     if (app.anime && app.sidebarLeftState.currentTab == 0 && app.anime->key(sym, seat.xkb->utf8(key), mods)) return;
+    if (app.converter && app.sidebarLeftState.currentTab == 1 && app.converter->key(sym, seat.xkb->utf8(key), mods)) {
+        return;
+    }
     runSidebarKeyAction(app, sidebarLeftKeyAction(sym, mods, detached));
 }
 
@@ -1854,6 +1874,48 @@ void configChanged(App& app) {
     markRedraw(app);
 }
 
+// `imgconv` IPC: state | mode M | format F | drop URL... | dialog | resize |
+// cancel | upscale | upscale-cancel | lock | x N | y N | commit x|y | model V |
+// scale N | uformat V | tta 0|1 | delay N | popup N | focus x|y|-
+std::string imageConverterCommand(App& app, const std::string& args) {
+    ImageConverterService& s = imageConverterService(app);
+    std::istringstream in(args);
+    std::string verb;
+    in >> verb;
+    std::string arg;
+    std::getline(in >> std::ws, arg);
+    using Mode = ImageConverterService::Mode;
+    if (verb.empty() || verb == "state") {
+        if (app.converter) return app.converter->image().summary();
+        return "page=closed\n";
+    }
+    if (verb == "mode") s.setMode(arg == "upscale" ? Mode::Upscale : arg == "resize" ? Mode::Resize : Mode::Convert);
+    else if (verb == "format") s.selectFormat(arg);
+    else if (verb == "drop") {
+        std::vector<std::string> urls;
+        std::istringstream list(arg);
+        for (std::string url; list >> url;) urls.push_back(url);
+        s.enqueueUrls(urls);
+    } else if (verb == "dialog") s.openFileDialog();
+    else if (verb == "resize") s.startResize();
+    else if (verb == "cancel") s.cancelResize();
+    else if (verb == "upscale") s.startUpscale();
+    else if (verb == "upscale-cancel") s.cancelUpscale();
+    else if (verb == "lock") s.toggleLock();
+    else if (verb == "x" || verb == "y") s.editField(verb[0], arg);
+    else if (verb == "commit") s.commitDim(arg == "y" ? 'y' : 'x');
+    else if (verb == "model") s.setUpscaleModel(arg);
+    else if (verb == "scale") s.setUpscaleScale(std::atoi(arg.c_str()));
+    else if (verb == "uformat") s.setUpscaleFormat(arg);
+    else if (verb == "tta") s.setUpscaleTta(arg == "1");
+    else if (verb == "delay") s.moveDelaySlider(std::atof(arg.c_str()));
+    else if (verb == "popup" && app.converter) app.converter->image().openPopup(std::atoi(arg.c_str()));
+    else if (verb == "focus" && app.converter) app.converter->image().focusField(arg == "x" ? 'x' : arg == "y" ? 'y' : 0);
+    else return "error: unknown imgconv command\n";
+    markSidebarRedraw(app);
+    return "ok\n";
+}
+
 std::string handleCommand(App& app, const std::string& command) {
     if (command == "ping") return "pong\n";
     if (command == "version") return std::string("codenamemeep ") + kVersion + "\n";
@@ -1941,6 +2003,8 @@ std::string handleCommand(App& app, const std::string& command) {
         audioConverterService(app).openFileDialog();
         return "ok\n";
     }
+    // ImageConverter (Module 7), without clicking.
+    if (command.compare(0, 7, "imgconv") == 0) return imageConverterCommand(app, command.substr(7));
 
     // Booru.qml / Anime.qml handleInput without the UI.
     if (command == "booru state") return booruSummary(app);
@@ -2185,10 +2249,13 @@ int main(int argc, char** argv) {
             seat->repeatDue = std::max(seat->repeatDue + interval, now);
             sidebarKey(*seat, seat->repeatKey);
         }
-        if (app.audioConverter) {
-            app.audioConverter->tick(now);
+        if (app.audioConverter) app.audioConverter->tick(now);
+        if (app.imageConverter) app.imageConverter->tick(now);
+        if (app.converter) app.converter->tick(now);
+        if (app.audioConverter || app.imageConverter) {
             // Converter.fileDialogActive: the focus grab is released while it is open.
-            const bool dialog = app.audioConverter->fileDialogActive();
+            const bool dialog = (app.audioConverter && app.audioConverter->fileDialogActive()) ||
+                                (app.imageConverter && app.imageConverter->fileDialogActive());
             if (dialog != app.sidebarLeftState.fileDialogActive) {
                 app.sidebarLeftState.fileDialogActive = dialog;
                 markSidebarRedraw(app);
@@ -2271,6 +2338,8 @@ int main(int argc, char** argv) {
         }
         if (app.anime) consider(app.anime->timeoutMs(now));
         if (app.audioConverter) consider(app.audioConverter->timeoutMs(now));
+        if (app.imageConverter) consider(app.imageConverter->timeoutMs(now));
+        if (app.converter) consider(app.converter->timeoutMs(now));
 
         std::vector<pollfd> fds = {
             {wl_display_get_fd(app.display), POLLIN, 0},
@@ -2288,6 +2357,10 @@ int main(int argc, char** argv) {
         fds.push_back({app.pasteFd, POLLIN, 0});
         const size_t converterFds = fds.size();
         if (app.audioConverter) app.audioConverter->appendPollFds(fds);
+        const size_t imageFds = fds.size();
+        if (app.imageConverter) app.imageConverter->appendPollFds(fds);
+        const size_t pageFds = fds.size();
+        if (app.converter) app.converter->appendPollFds(fds);
         const size_t dropFds = fds.size();
         for (const auto& seat : app.seats) fds.push_back({seat->dropFd, POLLIN, 0});
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -2311,6 +2384,8 @@ int main(int argc, char** argv) {
             readPaste(app);
         }
         if (app.audioConverter) app.audioConverter->dispatch(fds, converterFds);
+        if (app.imageConverter) app.imageConverter->dispatch(fds, imageFds);
+        if (app.converter) app.converter->dispatch(fds, pageFds);
         for (size_t i = 0; i < app.seats.size() && dropFds + i < fds.size(); ++i) {
             Seat& seat = *app.seats[i];
             const pollfd& p = fds[dropFds + i];
@@ -2336,6 +2411,7 @@ int main(int argc, char** argv) {
     app.booru.reset();  // stops any curl children
     app.converter.reset();
     app.audioConverter.reset();  // terminates a running conversion's process group
+    app.imageConverter.reset();
     app.pactlSubscribe.stop();
 
     if (app.cursorRestorePending) {
