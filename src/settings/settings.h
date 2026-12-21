@@ -6,7 +6,7 @@
 // Module 11 ports the window and the About page (modules/settings/About.qml,
 // identical in the dot-changes arch and gentoo copies and the live ii/
 // file). The other seven pages have their rail entries; their bodies come in
-// later modules (Interface in Module 12), so selecting one shows the empty
+// later modules (Interface in Module 21, the rest in 21b), so selecting one shows the empty
 // content pane.
 //
 // This file knows nothing about Wayland. The host creates the xdg_toplevel

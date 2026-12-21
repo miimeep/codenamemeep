@@ -89,11 +89,11 @@ needed because the system does not ship the `wlr-protocols` package here.
    - Memory: idle daemon 38.8 MB RSS (6.8 MB anonymous; the rest mostly shared font/library
      pages) + `pactl subscribe` 5 MB, vs. 583 MB for `qs -c ii`.
 
-   Deferred (need D-Bus or later modules): MPRIS media (shows "No media" like QML with no
-   player), SysTray, notification unread count, power-profiles via D-Bus (uses
+   Deferred (need D-Bus or later modules): MPRIS media (Module 15), SysTray,
+   notification unread count (Module 17), power-profiles via D-Bus (uses
    `powerprofilesctl` if present), brightness scroll (done in Module 10), bar
-   popups/tooltips, workspace app icons (icon-theme lookup), weather (`bar.weather.enable`),
-   animations (states are applied instantly), vertical bar, OSK layout write-back.
+   popups/tooltips, workspace app icons (Module 18), weather (`bar.weather.enable`),
+   animations (Module 13), vertical bar, OSK layout write-back.
 
    Verification: `meson setup --reconfigure build && ninja -C build` with zero warnings;
    `meson test -C build --print-errorlogs` passes (foundation, bar).
@@ -1033,7 +1033,8 @@ needed because the system does not ship the `wlr-protocols` package here.
       - The inhibitor window exists only while inhibiting. QML keeps its window
         and toggles only the inhibitor.
       - The `brightnessIncrease/Decrease` GlobalShortcuts are deferred to Module 12
-        with the other keybinds. The lock screen's `toggleInhibit(true)` waits for
+        with the other keybinds (still Module 12 after the roadmap audit). The lock
+        screen's `toggleInhibit(true)` waits for
         a lock screen port.
     - Verified live (scratch daemon with a scratch PATH of logging stand-ins for
       `hyprctl`, `killall`, `pidof`, `hyprsunset`, `ddcutil` and `brightnessctl`):
@@ -1078,8 +1079,8 @@ needed because the system does not ship the `wlr-protocols` package here.
     `ii/` files are identical), inside a port of the Settings app window
     (`settings.qml`), which About only exists in. By the user's decision the window and
     all eight rail entries are ported now. Only the About page has a body: the other
-    seven show the empty content pane. Interface comes in Module 12, the other six in
-    Module 12b.
+    seven show the empty content pane. Interface comes in Module 21, the other six in
+    Module 21b.
     - **SystemInfo** (`src/foundation/sysinfo`, read once at startup like the QML's
       1 ms Timer):
       - Fields: distroName (PRETTY_NAME, else NAME minus its first "Linux"), distroId,
@@ -1187,24 +1188,302 @@ needed because the system does not ship the `wlr-protocols` package here.
     lookup, expanded and collapsed geometry against the reference, About geometry,
     page-switch timing, keys, FAB/close/expand actions, About buttons and links,
     scrolling at the minimum size, and a render.
-12. **Settings, translations, desktop scripts.** `InterfaceConfig.qml` toggles (the
-    Interface page body in the Module 11 Settings window), `en_US.json` strings,
-    `keybinds.lua` (Super-catchall fix; `Super+I` / `settingsApp` should open
-    `codenamemeep settings open`), eza/Kitty fix docs, installer file map.
-12b. **Remaining Settings pages.** The bodies of Quick, General, Bar, Background,
-    Services and Advanced (`modules/settings/*Config.qml`) in the Module 11 window,
-    after Module 12 fills Interface. Port them in small batches, one or two pages per
-    turn, each verified against the offscreen reference and the memory rule, with
-    the shared ContentSection/ConfigSwitch/ConfigSpinBox/… widgets added as the
-    pages need them.
-13. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths remain,
-    README documenting modules and build, final commit.
+### Daily-driver roadmap (audit of 2026-12-21)
+
+The user now runs codenamemeep in place of `qs`. These modules close the gaps that
+audit found, in order. The order puts reachability first (keybinds), then what is
+visible all day (wallpaper, notifications, media, OSD), then the larger panels.
+
+Every module below follows the memory rule:
+- Surfaces are created on demand and destroyed with their buffers when hidden.
+- Caches are bounded, and decoded images are freed as soon as they leave the screen.
+- All I/O (Wayland, D-Bus, child processes, inotify, timers) is an fd or a deadline in
+  the single `poll()` loop: no threads, no polling loops.
+- No AI/Gemini/Translator paths. `regionSearch` (Google Lens) and `screenTranslate`
+  stay out.
+- Each module ends as the others did: offscreen QML reference first, verify, update
+  this file, commit locally, stop for review.
+
+Audit findings that several modules rely on:
+- **Hyprland** (0.57, Lua config, read-only):
+  - Shell binds are `hl.dsp.global("quickshell:NAME")`, delivered through the
+    `hyprland-global-shortcuts-v1` protocol (in `/usr/share/hyprland-protocols`). If
+    the daemon registers the same `quickshell:NAME` shortcuts, the existing binds
+    work unchanged.
+  - The fallback binds are `exec_cmd(qsIsAlive .. " || …")` with
+    `qsIsAlive = "qs -c ii ipc call TEST_ALIVE"`. With `qs` gone, they always run
+    their fallback.
+  - `hl.unbind(key)` exists, so a drop-in file can replace a bind.
+  - `hyprctl dispatch` takes Lua expressions (`hl.dsp.…`); the legacy
+    `dispatch global x:y` form fails.
+- **The Super-key bug:** `keybinds.lua` binds `SUPER + SUPER_L/R` (a *press* bind) to
+  `qsIsAlive .. " || pkill fuzzel || fuzzel"`. With `qs` dead, fuzzel launches the
+  moment Super goes down, before any combo. The `quickshell:searchToggleRelease`
+  release bind and the dot-changes `input.keyboard.key` interrupt hook
+  (`quickshell:searchToggleReleaseInterrupt`) are the intended path, and nothing
+  answers them now.
+- **Autostart** (`execs.lua`): `qs -c $qsConfig`. Both `wl-paste --watch` cliphist
+  hooks end in `qs … ipc call cliphistService update`; that fails harmlessly after
+  `cliphist store`. `settingsApp` (`Super+I`) runs `qs -p …/settings.qml`.
+- **Lock:** hypridle's `lock_cmd` is
+  `hyprctl dispatch global quickshell:lock & pidof qs quickshell hyprlock || hyprlock`.
+  Without `qs`, hyprlock locks, so the daemon must not register `lock` until a lock
+  screen is ported.
+- **D-Bus:**
+  - sd-bus is available on both distros: libelogind 257 here
+    (`-I/usr/include/elogind`, `#include <systemd/sd-bus.h>`), libsystemd on Arch.
+    It is fd-based (`sd_bus_get_fd`, `sd_bus_get_events`, `sd_bus_get_timeout`), so
+    it fits `poll()` with no thread. libdbus-1, GIO and sdbus-c++ are also installed
+    but not needed.
+  - `org.freedesktop.Notifications` is owned by **swaync**, D-Bus-activated
+    (`/usr/share/dbus-1/services/org.erikreider.swaync.service`) when nobody holds the
+    name. That is the unstyled popup the user sees.
+  - `org.kde.StatusNotifierWatcher` was owned by `qs` (the tray; not in this roadmap).
+  - The browser exposes `org.mpris.MediaPlayer2.chromium.instance*`;
+    `org.mpris.MediaPlayer2.playerctld` is activatable.
+- **qs dependencies inside codenamemeep:**
+  - `qs -p … ipc call region screenshot` from the bar's screenshot util button
+    (`main.cpp` `runUtilButton`) and from the recorder widget (`recorder.cpp`, cases 0
+    and 2: screenshot and record-with-sound).
+  - Rice scripts it borrows: `scripts/videos/record.sh`, `scripts/colors/switchwall.sh`,
+    and `scripts/realesrgan/realesrgan-ncnn-vulkan` (with `models/`, currently
+    present).
+
+12. **Global shortcuts, keybind snippet and the Super-key fix.** Makes everything
+    already ported reachable from the keyboard.
+    - Bind `hyprland_global_shortcuts_manager_v1` and register the `quickshell:NAME`
+      shortcuts (app id `quickshell`) for ported features only:
+      - `sidebarLeftToggle`, `sidebarLeftToggleDetach`, `overlayToggle`, `barToggle`
+      - `workspaceNumber` (press/release drives `superDown`, replacing the IPC
+        stand-in)
+      - `settingsToggle`, `searchToggleRelease`, `searchToggleReleaseInterrupt`
+      - Each later module registers its own (`sidebarRightToggle`,
+        `mediaControlsToggle`, `osdVolumeTrigger`/`Hide`, `regionScreenshot`,
+        `regionRecord`, …).
+      - `lock` stays unregistered (hyprlock fallback).
+      - One registration per name: if `qs` is running, report the conflict in the
+        log instead of fighting it.
+    - Super tap: until search/overview is ported, `searchToggleRelease` launches the
+      configured fallback launcher (fuzzel) on *release*, and only if no other key,
+      button or wheel event cancelled it through `searchToggleReleaseInterrupt`.
+      This is the dot-changes semantics.
+    - `docs/hyprland/codenamemeep.lua`: a drop-in, opt-in file. The user enables it
+      by adding one `require` to `custom/`; nothing in the live config is edited
+      without asking. It contains:
+      - `hl.unbind` plus rebind of the fuzzel press binds, so they no longer fire
+        on press.
+      - `qsIsAlive` equivalents rewritten to `codenamemeep ping || …`.
+      - Brightness keys to `codenamemeep brightness increment|decrement`, and
+        `settingsApp` to `codenamemeep settings open`.
+      - Autostart `codenamemeep` instead of `qs -c ii`, and the cliphist hooks
+        without the `qs` call.
+      - A comment table mapping every `quickshell:*` bind to its codenamemeep
+        status: ported, later module, or not planned (wTaskView/wStartMenu
+        (waffle), panelFamilyCycle, cheatsheet, osk, overview, session,
+        wallpaperSelector, clipboard/emoji overview, regionSearch, regionOcr,
+        screenTranslate).
+    - Memory: one protocol object plus a few dozen shortcut objects; no new fds.
+    - Tests: shortcut name table, the release-interrupt state machine, a Lua lint
+      (`luac -p` if available) of the snippet.
+13. **Animation core and first retrofits.** Before more surfaces are added.
+    - A small `Animator` over the Module 11 `Tween`s, with QEasingCurve BezierSpline
+      and Appearance durations. It requests `wl_surface_frame` only while a tween on
+      that surface runs, so there is no frame callback, timer or CPU at rest
+      (measure 0 ticks idle).
+    - Retrofits, matching the QML's Behaviors and durations:
+      - Bar workspaces: the active pill's position/width (`elementMoveFast`) and the
+        hover state layers.
+      - Left sidebar: the tab switch between Anime and Converter (SwipeView
+        `currentIndex` slide) and the open/close slide.
+      - Hover/press colour animations on RippleButton (the deviation noted in
+        Modules 9 and 11).
+    - Memory: no per-frame allocations (layouts reused); verify RSS stays flat over
+      100 animated transitions.
+14. **Wallpaper.** `modules/ii/background/Background.qml`: qs draws the wallpaper
+    itself (`quickshell:background`, Bottom layer, `ExclusionMode.Ignore`,
+    PreserveAspectCrop). Videos are played by `mpvpaper`, started by `switchwall.sh`,
+    with `background.thumbnailPath` as the still image.
+    - One layer surface per output. The image `background.wallpaperPath` (or the
+      thumbnail for a video) is decoded once (JPEG/PNG/WebP decoders already
+      linked), scaled and cropped to the output size, and the source is freed at
+      once. Keep a single output-sized buffer; re-render only on output, config or
+      file change.
+    - Watch `config.json` (already watched) for `wallpaperPath` changes, as
+      switchwall.sh writes them.
+    - The user's config: parallax off, clock/weather widgets off, lock blur off,
+      work safety off. Port those paths only as config-gated follow-ups.
+      `hideWhenFullscreen` hides the surface over a fullscreen workspace.
+    - Memory: about 8 MB of shm per 1920×1080 output while shown, the price of a
+      wallpaper. Report it against qs.
+15. **D-Bus core and MPRIS** (`services/MprisController.qml`, `modules/ii/bar/Media.qml`).
+    - `src/services/dbus`: one sd-bus user-bus connection, opened lazily by the first
+      service that needs it, with its fd/events/timeout in `poll()`. Match rules
+      only, never periodic queries. Meson: `libsystemd` or `libelogind`.
+    - MPRIS: track `NameOwnerChanged` for `org.mpris.MediaPlayer2.*` and
+      `PropertiesChanged` on `/org/mpris/MediaPlayer2`.
+      - Port `isRealPlayer` and `media.filterDuplicatePlayers`: skip playerctld, the
+        plasma-integration duplicates, and `.mpd` instances. Track the active
+        player.
+      - Position: read `Position` while playing, at `resources.updateInterval`,
+        exactly like the QML Timer (no timer while paused).
+    - Bar Media widget:
+      - Cleaned title • artist, and the circular progress with
+        `pause`/`music_note`.
+      - Middle click toggles play, Back/Forward/Right buttons go to
+        previous/next, left click toggles `mediaControlsOpen`.
+      - IPC `mpris playPause|previous|next|pauseAll|state` (the QML IpcHandler).
+    - Memory: player metadata strings only. Art URLs are not fetched in this
+      module.
+15b. **Media controls popup** (`modules/ii/mediaControls`, `Super+M`
+    `mediaControlsToggle`): a lazy layer surface with the player card, art
+    (downloaded to a bounded cache, decoded at display size and freed on close),
+    progress and controls.
+16. **On-screen display** (`modules/ii/onScreenDisplay`): OsdValueIndicator with the
+    Volume, Brightness and Gamma indicators.
+    - Triggers are edge-driven:
+      - Volume/mute: a sink change seen by the existing `pactl subscribe` refresh.
+        Hyprland's `wpctl` volume keys count too.
+      - Brightness: Module 10's Brightness service.
+      - `onGammaChangeAttempt`: Hyprsunset.
+      - The protection message, if the volume-protection logic is ported.
+    - `quickshell:onScreenDisplay` overlay layer. The surface is created on trigger;
+      the `osd.timeout` deadline (1000 ms in the user's config) destroys it.
+      Hovering hides it (`onEntered`).
+    - IPC `osdVolume trigger|hide|toggle`; global shortcuts `osdVolumeTrigger` and
+      `osdVolumeHide`.
+    - Memory: zero while hidden; one small buffer while shown.
+17. **Notification server** (`services/Notifications.qml`).
+    - Own `org.freedesktop.Notifications` on the Module 15 bus:
+      - Capabilities as the QML: actions, body markup, images, persistence; inline
+        reply off. Methods `Notify`, `CloseNotification`, `GetCapabilities`,
+        `GetServerInformation`; signals `NotificationClosed` and `ActionInvoked`.
+      - Persist to `Directories.notificationsPath` like the QML; `keepOnReload`
+        false.
+      - Per-notification expiry deadlines (`expireTimeout`, else
+        `notifications.timeout` = 7000), kept in one sorted list (no timers per
+        notification).
+      - `silent` (DND) and `unread`, and the popup inhibition while the right
+        sidebar is open.
+    - Name handover: request the name at startup without queueing. If swaync holds
+      it, log clearly and leave it alone. While the daemon holds the name, swaync's
+      D-Bus activation never triggers. Document `pkill swaync` for the switch-over;
+      nothing outside the repo is changed.
+    - Bar: `NotificationUnreadCount` (`notifications`/`notifications_paused` and the
+      count, revealed when `silent || unread > 0`), as the Module 2 deferred note.
+    - Memory: a bounded history (cap and trim the oldest, like the persisted file).
+      Notification images are decoded only while a popup or the list shows them.
+    - Tests: D-Bus round-trip against a private bus (`dbus-daemon --session
+      --address=…` in the test, skipped if absent), expiry ordering, persistence
+      format.
+17b. **Notification popups** (`modules/ii/notificationPopup/NotificationPopup.qml`
+    plus `common/widgets/Notification{ListView,Group,Item,AppIcon,ActionButton,
+    GroupExpandButton}.qml`).
+    - A styled `quickshell:notificationPopup` layer surface, created while
+      `popupList` is non-empty and destroyed when it empties. Groups by app, app icon
+      (Module 9b resolver), image, actions, expand, swipe/close, and hover pausing
+      the timeout as the QML does.
+    - `notifications.monitor` placement (off in the user's config).
+18. **Workspace app icons** (`Workspaces.qml` App icons layer,
+    `WorkspaceModel.biggestWindow`, `HyprlandData.biggestWindowForWorkspace`).
+    - The biggest window per workspace from the existing clients snapshot.
+      `AppSearch.guessIcon(class)` and `Quickshell.iconPath(…, "image-missing")` use
+      the existing `AppIconResolver`.
+    - Icon size `roundToEven(buttonWidth × 0.69)`, shrunk to 0.55 with a −4 corner
+      margin while Super is held, round mask. Colorizer: `colOnSecondaryContainer`
+      in dark mode (`colOnPrimary` in light) at 0.8 for `monochromeIcons` (the
+      user's setting), otherwise 0.5.
+    - Honour `showAppIcons` and `alwaysShowNumbers`. Opacity/scale animations come
+      from Module 13.
+    - Memory: decoded icons in a small LRU keyed by (icon, size), capped at about
+      2× `workspaces.shown` entries and freed when the bar is destroyed. The
+      resolver's lookup cache is already bounded.
+19. **Right sidebar host and quick toggles** (`SidebarRight.qml`,
+    `SidebarRightContent.qml`, `quickToggles/`).
+    - The panel, created on `sidebarRightToggle` (`Super+N`), the bar's right-side
+      click and the clickless corner (`sidebar.cornerOpen`, enabled in the user's
+      config). Destroyed on close, ignoring `keepRightSidebarLoaded`, per the memory
+      rule.
+    - Header (`Up %1` uptime, edit toggles, `hyprctl reload`, Settings opens the
+      Module 11 window instead of `qs -p settings.qml`, Session).
+    - Android quick panel (`sidebar.quickToggles.style: android`, 5 columns). The
+      user's list, in order: network(2), bluetooth(2), idleInhibitor,
+      notifications (DND, Module 17), audio, mic, colorPicker, cloudflareWarp.
+      Night light, anti-flashbang and the rest are available too (Module 10
+      services). Edit mode: LMB enable, RMB size, scroll to swap, persisted to
+      config.
+    - QuickSliders (off in the user's config; config-gated).
+19b. **Right sidebar dialogs:** Wi-Fi (nmcli), Bluetooth (bluetoothctl or BlueZ over
+    D-Bus), Night light (Module 10 schedule, temperature, gamma), Volume (mixer and
+    device selector, reusing the Module 9b mixer code). Each is loaded on show and
+    freed on hide (the QML `ToggleDialog` loader).
+19c. **Right sidebar notification list** (`CenterWidgetGroup.qml`,
+    `notifications/NotificationList.qml`, status buttons), on Module 17 data. Opening
+    it clears `unread`.
+19d. **Calendar** (`BottomWidgetGroup.qml` tab 0, `calendar/`): the collapsed row
+    (`%1 • %2 tasks`) and the collapse state from `Persistent.states.sidebar.
+    bottomGroup`, plus the tab rail.
+19e. **To-do and Pomodoro/Stopwatch** (`todo/`, `pomodoro/`, `services/Todo.qml`
+    (`user/todo.json`), `services/TimerService.qml` with `Persistent.states.timer`).
+    Timers are deadlines in the loop, ticking only while running and visible.
+20. **Native region selector** (`modules/ii/regionSelector`: screenshot, record,
+    record with sound, circle/rect selection, options toolbar).
+    - Replaces the three `qs -p … ipc call region …` calls, so codenamemeep has no
+      runtime dependency on `qs`. Register `regionScreenshot` and `regionRecord` and
+      answer IPC `region screenshot|record|recordWithSound`.
+    - A full-screen overlay layer exists only during selection. The frozen frame is
+      captured with `grim` and freed when the selection ends.
+    - `search` (Google Lens) and `ocr` are not ported (search is the Lens/web flow;
+      OCR optional later).
+21. **Settings: Interface page, translations, desktop scripts** (the former
+    Module 12). `InterfaceConfig.qml` toggles as the Interface page body in the
+    Module 11 window, `en_US.json` strings, eza/Kitty fix docs. The keybind work
+    moved to Module 12.
+21b. **Remaining Settings pages.** The bodies of Quick, General, Bar, Background,
+    Services and Advanced (`modules/settings/*Config.qml`), after Module 21 fills
+    Interface. Port them in small batches, one or two pages per turn, each verified
+    against the offscreen reference and the memory rule. Add the shared
+    ContentSection/ConfigSwitch/ConfigSpinBox/… widgets as pages need them.
+22. **Installer (`install.sh`).**
+    - Detect the distro from `/etc/os-release` (the Module 11 parser rules) and the
+      package manager: Gentoo `emerge`, Arch `pacman`. Anything else gets a list of
+      what is missing.
+    - Check build deps and offer to install them: meson, ninja, a C++20 compiler,
+      wayland, wayland-protocols, hyprland-protocols, wayland-scanner, cairo, pango,
+      harfbuzz, xkbcommon, libjpeg, libwebp, giflib, nlohmann-json,
+      libelogind/libsystemd.
+    - Check runtime deps and offer to install them: ffmpeg, ffprobe, lame, curl,
+      wl-clipboard, kdialog or zenity, rsvg-convert, ddcutil, brightnessctl,
+      hyprsunset, hyprpicker, grim, slurp, imagemagick, pactl/wpctl, nmcli,
+      powerprofilesctl (optional), xdg-utils, fuzzel (launcher fallback),
+      mpvpaper (video wallpapers).
+      - Gentoo: map to atoms and print the `emerge` command; ask before running it
+        with sudo/doas.
+      - Arch: the same with `pacman -S --needed`.
+    - Real-ESRGAN-ncnn-vulkan (https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan):
+      detect it in the path the daemon expects (`scripts/realesrgan/` of the rice
+      dir today; make it configurable in this module, defaulting to the
+      codenamemeep data dir). Offer to download the upstream release zip (binary
+      plus `realesrgan-x4plus` and `realesrgan-x4plus-anime` models), with checksum
+      shown, or to build from source (ncnn, Vulkan SDK). Nothing is downloaded
+      without consent.
+    - Build with meson, install to `~/.local`, and copy the Module 12 snippet into
+      `docs/` for the user to enable.
+    - No edits to the user's Hyprland config or rice files.
+23. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths and no `qs`
+    invocations remain (grep in CI), and a README documenting modules, build,
+    switch-over (snippet, swaync) and memory figures. Final commit.
+
+Not planned (as of this audit): overview/search (Super tap falls back to fuzzel),
+cheatsheet, on-screen keyboard, session screen (wlogout fallback), lock screen
+(hyprlock fallback), wallpaper selector (switchwall.sh still works), dock, screen
+corners, tray (StatusNotifierWatcher), polkit agent, waffle family. Each can become a
+module on request.
 
 ## Deferred / decision points
 
-- `libsystemd` is not installed in this environment. D-Bus-backed notifications, tray,
-  and polkit are out of scope for the scaffold; add `systemd-libs` or a libdbus fallback
-  when those modules are ported.
+- D-Bus: `libsystemd` is not installed here, but libelogind 257 provides the same
+  sd-bus API (`-I/usr/include/elogind`). Module 15 uses sd-bus from whichever of
+  libsystemd/libelogind meson finds. The tray and polkit stay unplanned.
 - The `waffle` panel family is not part of the custom delta; its equivalent styling can
   be added after the `ii` family behavior is complete.
 - Idle-RAM goal (set during Module 2): stay far below Quickshell. Lazily create and free
