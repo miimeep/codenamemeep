@@ -53,6 +53,8 @@
 #include "overlay/widgets.h"
 #include "services/booru.h"
 #include "services/brightness.h"
+#include "media/coverart.h"
+#include "media/mediacontrols.h"
 #include "services/dbus.h"
 #include "services/idle.h"
 #include "services/mpris.h"
@@ -138,7 +140,7 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -213,8 +215,18 @@ struct SidebarLeftWindow : Surface {
     Tween sidebarWidth;  // sidebarLeftBackground `Behavior on width`
     bool placed = false;
     Effects fx;
-    hyprland_focus_grab_v1* grab = nullptr;
-    std::vector<wl_surface*> grabSurfaces;
+};
+
+// MediaControls.qml's PanelWindow: exists only while mediaControlsOpen.
+struct MediaWindow : Surface {
+    MediaWindow() : Surface(SurfaceKind::Media) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    uint32_t appliedWidth = 0;
+    uint32_t appliedHeight = 0;
+    bool mapped = false;
+    bool closed = false;
+    std::unique_ptr<MediaControls> controls;
 };
 
 // settings.qml's ApplicationWindow (Module 11): an xdg_toplevel that exists
@@ -495,6 +507,12 @@ struct App {
     // Module 11: the Settings app window (and its About page) while open.
     std::unique_ptr<SettingsSurface> settings;
 
+    // Module 15b: the media popup while open.
+    std::unique_ptr<MediaWindow> media;
+    // GlobalFocusGrab.qml: one grab for the sidebar and the popup.
+    hyprland_focus_grab_v1* grab = nullptr;
+    std::vector<wl_surface*> grabSurfaces;
+
     // Module 15: opened with the first bar (or `mpris` IPC command).
     SessionBus bus;
     std::unique_ptr<Mpris> mpris;
@@ -684,6 +702,7 @@ void startMpris(App& app) {
     if (app.mpris) return;
     app.mpris = std::make_unique<Mpris>(app.bus, [&app] {
         for (auto& bar : app.bars) bar->needsDraw = true;
+        if (app.media) app.media->controls->update();
     });
     if (app.bus.open()) app.mpris->start();
 }
@@ -1116,10 +1135,10 @@ ConverterTab& ensureConverterTab(App& app) {
     return *app.converter;
 }
 
-void destroySidebarGrab(SidebarLeftWindow& win) {
-    if (win.grab) hyprland_focus_grab_v1_destroy(win.grab);
-    win.grab = nullptr;
-    win.grabSurfaces.clear();
+void destroyFocusGrab(App& app) {
+    if (app.grab) hyprland_focus_grab_v1_destroy(app.grab);
+    app.grab = nullptr;
+    app.grabSurfaces.clear();
 }
 
 void createSidebarLeft(App& app) {
@@ -1174,7 +1193,7 @@ void destroySidebarLeft(App& app) {
         if (seat->focus == &win) seat->focus = nullptr;
         if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
     }
-    destroySidebarGrab(win);
+    destroyFocusGrab(app);  // syncFocusGrab() makes a new one if still needed
     if (win.frame) wl_callback_destroy(win.frame);
     if (win.toplevel) xdg_toplevel_destroy(win.toplevel);
     if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
@@ -1342,50 +1361,192 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     win.mapped = true;
 }
 
-void sidebarGrabCleared(void* data, hyprland_focus_grab_v1*) {
+void focusGrabCleared(void* data, hyprland_focus_grab_v1*) {
     // GlobalFocusGrab.dismiss(): clicked outside every grabbed surface.
-    auto& win = *static_cast<SidebarLeftWindow*>(data);
-    App& app = *win.app;
-    destroySidebarGrab(win);
-    if (!app.sidebarLeftState.fileDialogActive) app.sidebarLeftOpen = false;
+    App& app = *static_cast<App*>(data);
+    destroyFocusGrab(app);
+    app.mediaControlsOpen = false;
+    if (app.sidebarLeft && !app.sidebarLeft->detached && !app.sidebarLeftState.fileDialogActive) {
+        app.sidebarLeftOpen = false;
+    }
 }
-const hyprland_focus_grab_v1_listener kSidebarGrabListener = {sidebarGrabCleared};
+const hyprland_focus_grab_v1_listener kFocusGrabListener = {focusGrabCleared};
 
-// GlobalFocusGrab: the attached sidebar is "dismissable" while visible and no
-// file dialog is open. The bars ("persistent") join the grab while the
-// sidebar has keyboard focus, so clicking them does not dismiss it.
+// GlobalFocusGrab: the attached sidebar (while visible, without a file
+// dialog) and the media popup are "dismissable". The bars ("persistent")
+// join while no dismissable window takes the keyboard, or one has it, so
+// clicking them does not dismiss anything.
 void syncFocusGrab(App& app) {
-    SidebarLeftWindow* win = app.sidebarLeft.get();
-    if (!win) return;
-    const bool wanted = app.focusGrabManager && !win->detached && win->mapped
-                     && !app.sidebarLeftState.fileDialogActive;
-    if (!wanted) {
-        destroySidebarGrab(*win);
+    const SidebarLeftWindow* sidebar = app.sidebarLeft.get();
+    // It takes the focus when it maps, which would clear the popup's grab: it
+    // must be in there before.
+    if (sidebar && (sidebar->detached || !(sidebar->mapped || app.grab || app.media) || app.sidebarLeftState.fileDialogActive)) {
+        sidebar = nullptr;
+    }
+    const MediaWindow* media = app.media && app.media->mapped ? app.media.get() : nullptr;
+    if (!app.focusGrabManager || (!sidebar && !media)) {
+        destroyFocusGrab(app);
         return;
     }
-    std::vector<wl_surface*> desired = {win->surface};
-    if (win->keyboardFocus) {
+    std::vector<wl_surface*> desired;
+    if (sidebar) desired.push_back(sidebar->surface);
+    if (media) desired.push_back(media->surface);
+    // Bars already in the grab stay: Hyprland may have given one the focus, and
+    // taking that one out would clear the grab.
+    const bool barsGrabbed = std::any_of(app.bars.begin(), app.bars.end(), [&app](const auto& bar) {
+        return std::find(app.grabSurfaces.begin(), app.grabSurfaces.end(), bar->surface) != app.grabSurfaces.end();
+    });
+    if (!sidebar || sidebar->keyboardFocus || barsGrabbed) {
         for (auto& bar : app.bars) {
             if (bar->surface) desired.push_back(bar->surface);
         }
     }
-    if (win->grab && desired == win->grabSurfaces) return;
-    if (!win->grab) {
-        win->grab = hyprland_focus_grab_manager_v1_create_grab(app.focusGrabManager);
-        hyprland_focus_grab_v1_add_listener(win->grab, &kSidebarGrabListener, win);
+    if (app.grab && desired == app.grabSurfaces) return;
+    if (!app.grab) {
+        app.grab = hyprland_focus_grab_manager_v1_create_grab(app.focusGrabManager);
+        hyprland_focus_grab_v1_add_listener(app.grab, &kFocusGrabListener, &app);
     }
-    for (wl_surface* surface : win->grabSurfaces) {
+    for (wl_surface* surface : app.grabSurfaces) {
         if (std::find(desired.begin(), desired.end(), surface) == desired.end()) {
-            hyprland_focus_grab_v1_remove_surface(win->grab, surface);
+            hyprland_focus_grab_v1_remove_surface(app.grab, surface);
         }
     }
     for (wl_surface* surface : desired) {
-        if (std::find(win->grabSurfaces.begin(), win->grabSurfaces.end(), surface) == win->grabSurfaces.end()) {
-            hyprland_focus_grab_v1_add_surface(win->grab, surface);
+        if (std::find(app.grabSurfaces.begin(), app.grabSurfaces.end(), surface) == app.grabSurfaces.end()) {
+            hyprland_focus_grab_v1_add_surface(app.grab, surface);
         }
     }
-    hyprland_focus_grab_v1_commit(win->grab);
-    win->grabSurfaces = std::move(desired);
+    hyprland_focus_grab_v1_commit(app.grab);
+    app.grabSurfaces = std::move(desired);
+}
+
+// ---------------------------------------------------------------- media popup
+
+void mediaLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<MediaWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void mediaLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<MediaWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kMediaLayerListener = {mediaLayerConfigure, mediaLayerClosed};
+
+void destroyMediaWindow(App& app) {
+    if (!app.media) return;
+    MediaWindow& win = *app.media;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    destroyFocusGrab(app);
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.media.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);  // the covers and cached card backgrounds
+#endif
+}
+
+std::string focusedMonitorName(const App& app);
+
+void createMediaWindow(App& app) {
+    // PanelWindow without a screen: the focused output. Its size is needed
+    // for the margins, so it is chosen here.
+    Output* output = nullptr;
+    const std::string focused = focusedMonitorName(app);
+    for (auto& o : app.outputs) {
+        if (o->done && (!output || o->name == focused)) output = o.get();
+    }
+    if (!output) return;
+    const bool turned = output->transform % 2 != 0;
+    double width = static_cast<double>(turned ? output->modeHeight : output->modeWidth) / std::max(1, output->scale);
+    const double height = static_cast<double>(turned ? output->modeWidth : output->modeHeight) / std::max(1, output->scale);
+    for (const auto& bar : app.bars) {
+        if (bar->output == output && bar->width > 0) width = bar->width;  // right with fractional scales too
+    }
+
+    startMpris(app);
+    auto win = std::make_unique<MediaWindow>();
+    win->app = &app;
+    win->output = output;
+    win->controls = std::make_unique<MediaControls>(
+        MediaControls::Env{app.theme, app.config, app.translation, *app.mpris, app.paths.coverArtDir(),
+                           app.paths.dataDir() / "cava" / "raw_output_config.txt"});
+    win->controls->setScale(std::max(1, output->scale));
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell:mediaControls");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kMediaLayerListener, win.get());
+    const MediaPlacement at = mediaPlacement(app.config, app.theme, width, height);
+    uint32_t anchor = 0;
+    if (at.top) anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+    if (at.bottom) anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+    if (at.left) anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+    if (at.right) anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    zwlr_layer_surface_v1_set_anchor(win->layer, anchor);
+    const auto px = [](double v) { return static_cast<int32_t>(std::lround(v)); };
+    zwlr_layer_surface_v1_set_margin(win->layer, px(at.marginTop), px(at.marginRight), px(at.marginBottom),
+                                     px(at.marginLeft));
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+    const TextSize size = win->controls->size();
+    win->appliedWidth = static_cast<uint32_t>(size.width);
+    win->appliedHeight = static_cast<uint32_t>(size.height);
+    zwlr_layer_surface_v1_set_size(win->layer, win->appliedWidth, win->appliedHeight);
+    wl_surface_commit(win->surface);
+    app.media = std::move(win);
+}
+
+void syncMediaWindow(App& app) {
+    if (app.media && app.media->closed) app.mediaControlsOpen = false;  // its output is gone
+    if (app.media && !app.mediaControlsOpen) destroyMediaWindow(app);
+    if (app.mediaControlsOpen && !app.media) createMediaWindow(app);
+    if (!app.media) app.mediaControlsOpen = false;
+}
+
+void drawMediaWindow(App& app) {
+    if (!app.media) return;
+    MediaWindow& win = *app.media;
+    if (win.controls->needsDraw()) win.needsDraw = true;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const TextSize size = win.controls->size();
+    const auto w = static_cast<uint32_t>(size.width);
+    const auto h = static_cast<uint32_t>(size.height);
+    if (w != win.appliedWidth || h != win.appliedHeight) {
+        zwlr_layer_surface_v1_set_size(win.layer, w, h);
+        win.appliedWidth = w;
+        win.appliedHeight = h;
+        win.configured = false;
+        wl_surface_commit(win.surface);  // wait for the matching configure
+        return;
+    }
+    const int32_t scale = std::max(1, win.output->scale);
+    win.controls->setScale(scale);
+    const int width = static_cast<int>(w) * scale;
+    const int height = static_cast<int>(h) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    win.controls->draw(cr, Clock::now());
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.mapped = true;
+    win.needsDraw = false;  // the controls say when something moves
 }
 
 void toggleSidebarDetach(App& app) {
@@ -2350,6 +2511,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     }
     if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
     if (app.settings && app.settings->surface == surface) return app.settings.get();
+    if (app.media && app.media->surface == surface) return app.media.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
         if (win->surface == surface) return win;
         for (const auto& part : win->parts) {
@@ -2381,6 +2543,10 @@ void pointerMoved(App& app, Surface& target) {
     } else if (target.kind == SurfaceKind::Overlay) {
         if (target.pointerInside) app.overlay->pointerMotion(target.pointerX, target.pointerY);
         else app.overlay->pointerLeave();
+    } else if (target.kind == SurfaceKind::Media) {
+        MediaControls& controls = *static_cast<MediaWindow&>(target).controls;
+        if (target.pointerInside) controls.pointerMotion(target.pointerX, target.pointerY);
+        else controls.pointerLeave();
     } else {
         target.needsDraw = true;  // bar hover states
     }
@@ -2443,6 +2609,10 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         if (pressed) win.window->press(target.pointerX, target.pointerY, button);
         else win.window->release(target.pointerX, target.pointerY, button);
         win.needsDraw = true;
+    } else if (target.kind == SurfaceKind::Media) {
+        MediaControls& controls = *static_cast<MediaWindow&>(target).controls;
+        if (pressed) controls.press(target.pointerX, target.pointerY, button);
+        else controls.release(target.pointerX, target.pointerY, button);
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -2473,6 +2643,7 @@ void pointerFrame(void* data, wl_pointer*) {
         markRedraw(*seat.app);
         return;
     }
+    if (focus->kind == SurfaceKind::Media) return;  // nothing scrolls there
     // A wheel scrolls in detents (15 axis units each when no discrete event
     // came); touchpads and the like scroll in pixels.
     const bool wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
@@ -3039,6 +3210,7 @@ void pollResources(App& app) {
     if (app.overlay) app.overlay->resourcesSampled();
     app.battery = readBatteryInfo();
     app.bluetooth = readBluetoothInfo();
+    if (app.media) app.media->controls->update();  // PlayerControl.qml's Timer has the same interval
     markRedraw(app);
 }
 
@@ -3220,7 +3392,7 @@ std::string sidebarLeftSummary(const App& app) {
                                                     + std::to_string(static_cast<int>(win->pointerY))
                                                 : std::string("none"))
              + " hoveredTab=" + std::to_string(win->hoveredTab) + "\n"
-             + "focusGrab=" + std::to_string(win->grab ? win->grabSurfaces.size() : 0) + "\n";
+             + "focusGrab=" + std::to_string(app.grab ? app.grabSurfaces.size() : 0) + "\n";
     } else {
         out += "window=none\n";
     }
@@ -3252,6 +3424,10 @@ void configChanged(App& app) {
         app.settings->window->configChanged();
         app.settings->needsDraw = true;
     }
+    if (app.media) {
+        app.media->controls->themeChanged();
+        app.media->controls->update();
+    }
     markRedraw(app);
 }
 
@@ -3261,6 +3437,7 @@ void reloadTheme(App& app) {
     app.theme.loadGenerated(app.paths.generatedColorsFile());
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
     if (app.settings) app.settings->needsDraw = true;
+    if (app.media) app.media->controls->themeChanged();
     markRedraw(app);
 }
 
@@ -3679,6 +3856,16 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // MediaControls.qml IpcHandler { target: "mediaControls" }
+    if (command == "mediaControls state") {
+        return "open=" + boolText(app.mediaControlsOpen) + "\n" + (app.media ? app.media->controls->summary() : "");
+    }
+    if (command == "mediaControls toggle" || command == "mediaControls open" || command == "mediaControls close") {
+        app.mediaControlsOpen = command == "mediaControls toggle" ? !app.mediaControlsOpen
+                                                                  : command == "mediaControls open";
+        return "ok\n";
+    }
+
     // The Anime tab (sidebar tab 0) while the sidebar is open.
     if (command == "anime state") {
         if (!app.anime) return "anime=closed\n";
@@ -3843,6 +4030,7 @@ void printUsage() {
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
         "  sysinfo | wallpaper state\n"
         "  mpris state | mpris playPause | mpris previous | mpris next | mpris pauseAll\n"
+        "  mediaControls state | mediaControls toggle | mediaControls open | mediaControls close\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "\n"
         "environment:\n"
@@ -3915,6 +4103,7 @@ int msUntil(Clock::time_point now, Clock::time_point when) {
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], kDecodeWallpaperArg) == 0) return decodeWallpaperMain(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], kDecodeCoverArg) == 0) return decodeCoverMain(argc, argv);
     if (argc > 1) return clientMain(argc, argv);
     if (alreadyRunning()) {
         std::puts("codenamemeep is already running");
@@ -3931,6 +4120,7 @@ int main(int argc, char** argv) {
         // Directories.qml cleanup on init: rm -rf tempImages.
         std::error_code ec;
         std::filesystem::remove_all(app.paths.tempImagesDir(), ec);
+        std::filesystem::remove_all(app.paths.coverArtDir(), ec);  // and coverArt
     }
     createOverlay(app);
     {
@@ -4096,6 +4286,8 @@ int main(int argc, char** argv) {
             if (bar->needsDraw) drawBar(app, *bar);
         }
         if (app.sidebarLeft && app.sidebarLeft->needsDraw) drawSidebarLeft(app, *app.sidebarLeft);
+        syncMediaWindow(app);
+        drawMediaWindow(app);
         drawOverlay(app);
         syncSettings(app);
         if (app.settings) {
@@ -4132,6 +4324,9 @@ int main(int argc, char** argv) {
         }
         if (const SidebarLeftWindow* win = app.sidebarLeft.get()) {
             if (win->needsDraw && !win->frame && win->configured) consider(0);
+        }
+        if (const MediaWindow* win = app.media.get()) {
+            if ((win->needsDraw || win->controls->needsDraw()) && !win->frame && win->configured) consider(0);
         }
         if (const SettingsSurface* win = app.settings.get()) {
             if (win->closeRequested || (win->needsDraw && !win->frame && win->configured)) consider(0);
@@ -4189,6 +4384,9 @@ int main(int argc, char** argv) {
             decoders.push_back(win->decoder.get());
             win->decoder->appendPollFds(fds);
         }
+        const size_t mediaFds = fds.size();
+        const MediaWindow* polledMedia = app.media.get();
+        if (app.media) app.media->controls->appendPollFds(fds);
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -4218,6 +4416,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (polledMedia && app.media.get() == polledMedia) app.media->controls->dispatch(fds, mediaFds);
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
         if (app.previews) app.previews->dispatch(fds, previewFds);
@@ -4280,6 +4479,7 @@ int main(int argc, char** argv) {
     if (app.cursorRestorePending) {
         hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
     }
+    destroyMediaWindow(app);
     app.mpris.reset();
     app.bus.close();
     destroySidebarLeft(app);

@@ -162,6 +162,18 @@ overlay_dep = declare_dependency(
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
 )
 
+media_lib = static_library('media',
+  files('src/media/mediacontrols.cpp', 'src/media/coverart.cpp'),
+  dependencies: [ui_dep, services_dep],
+  include_directories: include_directories('src'),
+)
+
+media_dep = declare_dependency(
+  link_with: media_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, services_dep],
+)
+
 settings_lib = static_library('settings',
   files('src/settings/settings.cpp', 'src/settings/about.cpp'),
   dependencies: [ui_dep, overlay_dep, xkbcommon],
@@ -179,7 +191,7 @@ executable('codenamemeep',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -207,6 +219,10 @@ install_data(
 )
 install_data('data/translations/en_US.json',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'translations'),
+)
+
+install_data('data/cava/raw_output_config.txt',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'cava'),
 )
 
 install_subdir('assets/icons',
@@ -292,3 +308,9 @@ mpris_test = executable('mpris-test',
   dependencies: [services_dep],
 )
 test('mpris', mpris_test)
+
+mediacontrols_test = executable('mediacontrols-test',
+  'tests/mediacontrols_test.cpp',
+  dependencies: [media_dep],
+)
+test('mediacontrols', mediacontrols_test)

@@ -113,7 +113,7 @@ hl.on("hyprland.start", function()
 end)
 
 --[[ Status of every quickshell: global shortcut in the ii rice
-     (as of Module 12). "ported" = codenamemeep registers it; the binds above
+     (as of Module 15b). "ported" = codenamemeep registers it; the binds above
      and in hyprland/keybinds.lua work unchanged.
 --   barToggle                     ported   Super+J
 --   barOpen                       ported
@@ -130,9 +130,9 @@ end)
 --   brightnessIncrease            ported   (not bound; the keys use IPC above)
 --   brightnessDecrease            ported   (not bound; the keys use IPC above)
 --   settingsToggle                ported   Super+Escape (custom/keybinds.lua; the rice never handled it)
---   mediaControlsToggle           planned  Module 15b (Super+M)
---   mediaControlsOpen             planned  Module 15b
---   mediaControlsClose            planned  Module 15b
+--   mediaControlsToggle           ported   Super+M
+--   mediaControlsOpen             ported
+--   mediaControlsClose            ported
 --   osdVolumeTrigger              planned  Module 16
 --   osdVolumeHide                 planned  Module 16
 --   osdTrigger                    planned  Module 16

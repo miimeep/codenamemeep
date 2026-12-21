@@ -73,6 +73,10 @@ fs::path Paths::picturesDir() const {
     return home / "Pictures";
 }
 
+fs::path Paths::coverArtDir() const {
+    return cacheHome / "codenamemeep" / "media" / "coverart";
+}
+
 fs::path Paths::booruPreviewsDir() const {
     return cacheHome / "codenamemeep" / "media" / "boorus";
 }

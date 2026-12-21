@@ -33,6 +33,8 @@ public:
     std::filesystem::path booruPreviewsDir() const;
     std::filesystem::path booruDownloadsDir() const;
     std::filesystem::path booruDownloadsNsfwDir() const;
+    // Directories.coverArt, namespaced for the same reason.
+    std::filesystem::path coverArtDir() const;
     // Directories.tempImages, namespaced like the other caches.
     std::filesystem::path tempImagesDir() const;
 

@@ -127,6 +127,9 @@ MprisPlayer readMetadata(sd_bus_message* m) {
                                                      : nullptr;
         if (text) {
             *text = readVariant(m).text;
+        } else if (key == "mpris:artUrl") {
+            track.artUrl = readVariant(m).text;
+            if (track.artUrl.size() + 4 > MprisPlayer::kMaxText) track.artUrl.clear();  // cut: useless
         } else if (key == "mpris:length") {
             const Value value = readVariant(m);
             if (value.integer) track.length = *value.integer;
@@ -187,6 +190,31 @@ std::string cleanMusicTitle(std::string title) {
     stripLeading(title, "「", "」", false);
     stripLeading(title, "『", "』", false);
     return trimmed(title);
+}
+
+std::vector<const MprisPlayer*> mergeSamePlayers(const std::vector<const MprisPlayer*>& players,
+                                                 MprisPlayer::Clock::time_point now) {
+    std::vector<const MprisPlayer*> out;
+    std::vector<bool> used(players.size());
+    for (size_t i = 0; i < players.size(); ++i) {
+        if (used[i]) continue;
+        const MprisPlayer& first = *players[i];
+        const MprisPlayer* chosen = first.artUrl.empty() ? nullptr : &first;
+        for (size_t j = i + 1; j < players.size(); ++j) {
+            const MprisPlayer& other = *players[j];
+            const bool title = !first.title.empty() && !other.title.empty()
+                            && (first.title.find(other.title) != std::string::npos
+                                || other.title.find(first.title) != std::string::npos);
+            if (!title && !(first.positionSeconds(now) - other.positionSeconds(now) <= 2
+                            && first.lengthSeconds(now) - other.lengthSeconds(now) <= 2)) {
+                continue;
+            }
+            used[j] = true;
+            if (!chosen && !other.artUrl.empty()) chosen = &other;
+        }
+        out.push_back(chosen ? chosen : &first);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- player
@@ -449,6 +477,8 @@ bool Mpris::apply(Player& player, sd_bus_message* m, bool initial) {
             player.nextable = value.flag;
         } else if (key == "CanGoPrevious") {
             player.previousable = value.flag;
+        } else if (key == "CanSeek") {
+            player.seekable = value.flag;
         }
     });
     if (!ok) return false;
@@ -465,6 +495,7 @@ void Mpris::metadataChanged(Player& player, MprisPlayer&& track, bool initial) {
     player.artist = std::move(track.artist);
     player.trackId = std::move(track.trackId);
     player.url = std::move(track.url);
+    player.artUrl = std::move(track.artUrl);
     player.length = track.length;
     if (!changed || initial) return;  // GetAll brought the position along
     player.trackChangedBeforeState = true;
@@ -514,8 +545,51 @@ void Mpris::call(const Player& player, const char* method) {
 }
 
 void Mpris::togglePlaying() {
-    const Player* player = activePlayer();
-    if (player && player->canTogglePlaying()) call(*player, player->isPlaying() ? "Pause" : "Play");
+    if (const Player* player = activePlayer()) toggle(*player);
+}
+
+void Mpris::toggle(const Player& player) {
+    if (player.canTogglePlaying()) call(player, player.isPlaying() ? "Pause" : "Play");
+}
+
+Mpris::Player* Mpris::findReady(const std::string& name) const {
+    const auto it = std::find_if(ready_.begin(), ready_.end(), [&](const Player* p) { return p->name == name; });
+    return it == ready_.end() ? nullptr : *it;
+}
+
+void Mpris::togglePlaying(const std::string& name) {
+    if (const Player* player = findReady(name)) toggle(*player);
+}
+
+void Mpris::previous(const std::string& name) {
+    if (const Player* player = findReady(name); player && player->canGoPrevious()) call(*player, "Previous");
+}
+
+void Mpris::next(const std::string& name) {
+    if (const Player* player = findReady(name); player && player->canGoNext()) call(*player, "Next");
+}
+
+void Mpris::setPosition(const std::string& name, double seconds) {
+    Player* player = findReady(name);
+    if (!player || !player->canSeek() || !player->position || !std::isfinite(seconds)) return;
+    const auto now = Clock::now();
+    const int64_t target = static_cast<int64_t>(std::clamp(seconds, 0.0, 1e9) * 1000) * 1000;
+    sd_bus_message* m = nullptr;
+    const bool absolute = sd_bus_object_path_is_valid(player->trackId.c_str()) > 0;
+    if (sd_bus_message_new_method_call(bus_.get(), &m, player->name.c_str(), kPath, kPlayerInterface,
+                                       absolute ? "SetPosition" : "Seek") < 0) {
+        return;
+    }
+    sd_bus_message_set_auto_start(m, 0);
+    sd_bus_message_set_expect_reply(m, 0);
+    const int64_t offset = target - static_cast<int64_t>(player->positionSeconds(now) * 1e6);
+    const int r = absolute ? sd_bus_message_append(m, "ox", player->trackId.c_str(), target)
+                           : sd_bus_message_append(m, "x", offset);
+    if (r >= 0) sd_bus_send(bus_.get(), m, nullptr);
+    sd_bus_message_unref(m);
+    player->position = target;
+    player->positionAt = now;
+    changed_();
 }
 
 void Mpris::previous() {

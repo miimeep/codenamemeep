@@ -53,6 +53,9 @@ struct Mock {
     int64_t position = 50'000'000;
     double rate = 1;
     bool canControl = true;
+    std::string artUrl = std::string(100000, 'a');
+    bool seekable = true;
+    int64_t seekTarget = -1;
     std::vector<std::string> calls;
     std::map<std::string, int> reads;
 
@@ -64,7 +67,10 @@ struct Mock {
             SD_BUS_METHOD("Pause", "", "", method, 0),
             SD_BUS_METHOD("Next", "", "", method, 0),
             SD_BUS_METHOD("Previous", "", "", method, 0),
+            SD_BUS_METHOD("SetPosition", "ox", "", method, 0),
+            SD_BUS_METHOD("Seek", "x", "", method, 0),
             SD_BUS_SIGNAL("Seeked", "x", 0),
+            SD_BUS_PROPERTY("CanSeek", "b", get, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
             SD_BUS_PROPERTY("PlaybackStatus", "s", get, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
             SD_BUS_PROPERTY("Metadata", "a{sv}", get, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
             SD_BUS_PROPERTY("Position", "x", get, 0, 0),
@@ -82,7 +88,11 @@ struct Mock {
     ~Mock() { sd_bus_slot_unref(slot); }
 
     static int method(sd_bus_message* m, void* data, sd_bus_error*) {
-        static_cast<Mock*>(data)->calls.push_back(sd_bus_message_get_member(m));
+        Mock& self = *static_cast<Mock*>(data);
+        self.calls.push_back(sd_bus_message_get_member(m));
+        const char* track = nullptr;
+        if (self.calls.back() == "SetPosition") sd_bus_message_read(m, "ox", &track, &self.seekTarget);
+        if (self.calls.back() == "Seek") sd_bus_message_read(m, "x", &self.seekTarget);
         return sd_bus_reply_method_return(m, "");
     }
     static int get(sd_bus*, const char*, const char*, const char* property, sd_bus_message* reply, void* data,
@@ -100,7 +110,7 @@ struct Mock {
             if (self.length >= 0) sd_bus_message_append(reply, "{sv}", "mpris:length", "t", self.length);
             // Things to skip: nested containers and odd types.
             sd_bus_message_append(reply, "{sv}", "x:nested", "a{sv}", 1, "k", "(ii)", 1, 2);
-            sd_bus_message_append(reply, "{sv}", "mpris:artUrl", "s", std::string(100000, 'a').c_str());
+            sd_bus_message_append(reply, "{sv}", "mpris:artUrl", "s", self.artUrl.c_str());
             sd_bus_message_open_container(reply, 'e', "sv");
             sd_bus_message_append(reply, "s", "xesam:artist");
             sd_bus_message_open_container(reply, 'v', "as");
@@ -109,7 +119,7 @@ struct Mock {
             for (int i = 0; i < 3; ++i) sd_bus_message_close_container(reply);
             return sd_bus_message_close_container(reply);
         }
-        return sd_bus_message_append(reply, "b", name == "CanControl" ? self.canControl : true);
+        return sd_bus_message_append(reply, "b", name == "CanControl" ? self.canControl : name == "CanSeek" ? self.seekable : true);
     }
     void emit(std::vector<const char*> names) {
         names.push_back(nullptr);
@@ -262,6 +272,30 @@ void testPlayers(const std::string& address) {
     w.mpris->previous();
     w.run(40);
     CHECK((b.calls == std::vector<std::string>{"Play", "Next", "Previous"}) && a.calls.empty());
+
+    // The popup's: one named player, and seeking (whole milliseconds).
+    CHECK(p->artUrl.empty());  // far too long: an embedded picture
+    b.artUrl = "https://example.org/cover.png";
+    b.emit({"Metadata"});
+    w.run(60);
+    CHECK(w.mpris->active()->artUrl == b.artUrl);
+    w.mpris->next(kBase + "a");
+    w.mpris->previous(kBase + "a");
+    w.mpris->togglePlaying(kBase + "a");
+    w.mpris->next(kBase + "nobody");
+    w.mpris->setPosition(kBase + "b", 12.3456);
+    CHECK(near(w.mpris->active()->positionSeconds(Clock::now()), 12.345, 1e-9));
+    w.run(40);
+    CHECK((a.calls == std::vector<std::string>{"Next", "Previous", "Play"}));
+    CHECK(b.calls.back() == "SetPosition" && b.seekTarget == 12'345'000);
+    b.seekable = false;
+    b.emit({"CanSeek"});
+    w.run(40);
+    w.mpris->setPosition(kBase + "b", 1);
+    w.run(40);
+    CHECK(b.seekTarget == 12'345'000);
+    a.calls.clear();
+
     b.set("Playing");
     w.run(40);
     w.mpris->togglePlaying();

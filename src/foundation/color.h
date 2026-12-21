@@ -19,6 +19,8 @@ struct Color {
     static Color transparentize(const Color& c, double percentage);
     static Color solveOverlayColor(const Color& base, const Color& target, double overlayOpacity);
     static Color hsla(double h, double s, double l, double a);
+    // Hue and saturation of `accent`, lightness and alpha of `c`.
+    static Color adaptToAccent(const Color& c, const Color& accent);
     double hslLightness() const;
 };
 

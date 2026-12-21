@@ -167,12 +167,20 @@ void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, cons
     g_object_unref(layout);
 }
 
+// QtQuick's RectangularShadow (offset 0,1; spread 1) as measured: its alpha
+// falls off as a Gaussian edge, half way at the rectangle itself. Drawn as
+// 1 px rings, each adding what the profile lacks there.
 void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, double blur) {
-    const int steps = std::max(1, static_cast<int>(std::ceil(blur)));
-    for (int i = steps; i >= 1; --i) {
-        const double grow = 1 + i;
+    const double sigma = std::max(blur, 1.0) * 4 / 9;
+    const int outer = static_cast<int>(std::ceil(blur)) + 1;
+    double below = 0;
+    for (int grow = outer; grow >= -2; --grow) {
+        const double wanted =
+            grow == -2 ? shadow.a : shadow.a * 0.5 * std::erfc((grow - 0.5) / (sigma * std::sqrt(2.0)));
+        const double alpha = below < 1 ? (wanted - below) / (1 - below) : 0;
+        below = wanted;
         const Rect layer{r.x - grow, r.y + 1 - grow, r.w + grow * 2, r.h + grow * 2};
-        fillRounded(cr, layer, radius + grow, withAlpha(shadow, 1.0 / (steps + 1)));
+        fillRounded(cr, layer, std::max(0.0, radius + grow), Color{shadow.r, shadow.g, shadow.b, alpha});
     }
 }
 

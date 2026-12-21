@@ -111,6 +111,21 @@ Color Color::hsla(double h, double s, double l, double a) {
     return {hue2rgb(p, q, h + 1.0 / 3), hue2rgb(p, q, h), hue2rgb(p, q, h - 1.0 / 3), a};
 }
 
+Color Color::adaptToAccent(const Color& c, const Color& accent) {
+    const double high = std::max({accent.r, accent.g, accent.b});
+    const double low = std::min({accent.r, accent.g, accent.b});
+    const double d = high - low;
+    double hue = 0;
+    double saturation = 0;
+    if (d > 0) {
+        saturation = high + low < 1 ? d / (high + low) : d / (2 - high - low);
+        if (high == accent.r) hue = (accent.g - accent.b) / d;
+        else if (high == accent.g) hue = 2 + (accent.b - accent.r) / d;
+        else hue = 4 + (accent.r - accent.g) / d;
+    }
+    return hsla(hue / 6, saturation, c.hslLightness(), c.a);
+}
+
 double Color::hslLightness() const {
     const double high = std::max({r, g, b});
     const double low = std::min({r, g, b});

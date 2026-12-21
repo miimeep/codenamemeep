@@ -24,11 +24,12 @@ struct MprisPlayer {
     std::string owner;  // unique name, the sender of its signals
     PlaybackState state = PlaybackState::Stopped;
 
-    // Metadata, each cut to kMaxText. Art URLs are not kept (Module 15b).
+    // Metadata, each cut to kMaxText.
     std::string title;
     std::string artist;  // xesam:artist joined with ", "
     std::string trackId;
     std::string url;
+    std::string artUrl;  // empty if longer than kMaxText (an embedded picture)
     int64_t length = -1;  // microseconds; -1: not given
 
     std::optional<int64_t> position;  // microseconds, as of positionAt
@@ -40,12 +41,14 @@ struct MprisPlayer {
     bool pausable = false;
     bool nextable = false;
     bool previousable = false;
+    bool seekable = false;
 
     bool isPlaying() const { return state == PlaybackState::Playing; }
     bool canPlay() const { return canControl && playable; }
     bool canPause() const { return canControl && pausable; }
     bool canGoNext() const { return canControl && nextable; }
     bool canGoPrevious() const { return canControl && previousable; }
+    bool canSeek() const { return canControl && seekable; }
     bool canTogglePlaying() const { return isPlaying() ? canPause() : canPlay(); }
 
     double positionSeconds(Clock::time_point now) const;
@@ -58,6 +61,13 @@ struct MprisPlayer {
 
 // StringUtils.cleanMusicTitle
 std::string cleanMusicTitle(std::string title);
+
+// MediaControls.qml's filterDuplicatePlayers: one player per group of the
+// same title or, as written there, of positions and lengths within 2 s
+// (signed, so an earlier player that is behind counts too). Prefers one with
+// a cover.
+std::vector<const MprisPlayer*> mergeSamePlayers(const std::vector<const MprisPlayer*>& players,
+                                                 MprisPlayer::Clock::time_point now);
 
 class Mpris {
 public:
@@ -84,6 +94,12 @@ public:
     void next();
     void pauseAll();
 
+    // The same for one player (nothing if it is gone or does not allow it).
+    void togglePlaying(const std::string& name);
+    void previous(const std::string& name);
+    void next(const std::string& name);
+    void setPosition(const std::string& name, double seconds);
+
     void tick(Clock::time_point now);
     int timeoutMs(Clock::time_point now) const;
 
@@ -108,6 +124,8 @@ private:
     void stateUpdated(Player& player, PlaybackState state, bool initial);
     void call(const Player& player, const char* method);
     Player* activePlayer() const;
+    Player* findReady(const std::string& name) const;
+    void toggle(const Player& player);
 
     SessionBus& bus_;
     std::function<void()> changed_;

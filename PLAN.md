@@ -1512,8 +1512,7 @@ Audit findings that several modules rely on:
         it. The bar's resource refresh (same interval) moves the circle.
     - Bar Media widget: cleaned title • artist, circular progress with
       `pause`/`music_note`. Middle click plays or pauses, Back goes to the previous
-      track, Forward or Right to the next, Left toggles `mediaControlsOpen` (shows
-      nothing until 15b).
+      track, Forward or Right to the next, Left toggles the popup (15b).
     - Swap is forced visible only without a player; CPU also when the title is empty.
     - Centred text that is cut off is now really centred, as in Qt (`drawText`, so
       this applies everywhere).
@@ -1541,10 +1540,61 @@ Audit findings that several modules rely on:
         about 0.2 MB.
       - 0 D-Bus reads in 6 s of playback; 1–3 CPU ticks per 6 s, as before.
       - Strings are cut at 1,024 bytes, at most 32 players, no art URLs kept.
-15b. **Media controls popup** (`modules/ii/mediaControls`, `Super+M`
-    `mediaControlsToggle`): a lazy layer surface with the player card, art
-    (downloaded to a bounded cache, decoded at display size and freed on close),
-    progress and controls.
+15b. **Media controls popup** (`modules/ii/mediaControls/{MediaControls,PlayerControl}.qml`). **Done.**
+    - `src/media/mediacontrols`: a `quickshell:mediaControls` top layer on the focused
+      output, placed as in the QML (also for bottom and vertical bars). One 440×160
+      card per player, duplicates merged as in the QML, or the "No active player" box.
+      The object and its surface exist only while the popup is open.
+      - Opened by left click on the bar's media widget, IPC `mediaControls
+        toggle|open|close|state`, and the `mediaControlsToggle|Open|Close` shortcuts.
+      - Previous, play/pause and next act on press; seeking by press or drag, only if
+        the player allows it. A card talks to its own player, not the active one.
+      - The position comes from Module 15's local state, refreshed at
+        `resources.updateInterval` like the QML's Timer. Nothing is polled.
+      - `cava` (own copy of the QML's config in `data/cava/`) runs only while open; its
+        pipe is in the main `poll()`.
+    - `src/media/coverart`: a helper process decodes the cover and returns the 114 px
+      thumbnail, the blurred backdrop at a quarter of its size, and the average colour
+      (about 70 KB in all). The blur is Qt's MultiEffect filter chain. The full-size
+      picture is never in the daemon.
+      - `http(s)` covers are downloaded with curl (60 s and 32 MB limits) to
+        `$XDG_CACHE_HOME/codenamemeep/media/coverart`: the 32 newest, cleared at start.
+    - One focus grab is now shared by the sidebar and the popup (GlobalFocusGrab): a
+      click outside closes both, a click on the bar neither.
+    - `drawShadow` now follows Qt's measured shadow. The old one was up to twice as
+      dark. This changes every shadow (bar, sidebar, overlay popups).
+    - **Deviations:**
+      - No pointing-hand cursor (still deferred).
+      - The seek bar's wave is always 4 px thick. The QML draws it about 1 px thick if
+        the popup was opened at position 0, a Qt Canvas quirk.
+      - After a track without a cover, the next cover colours the card again; in the
+        QML the binding is lost and the colour stays.
+      - Embedded `data:` covers are not shown (nor in the QML).
+      - The visualizer's 7 px blur is left out; its fill is 15% opaque.
+      - Letter spacing differs by up to 1–2 px per line (all modules).
+    - **Tests:** new `mediacontrols` suite and more in `mpris` (17 suites pass). Live in a
+      nested Hyprland with mock players, compared with the QML popup in 16 states:
+      same geometry, sampled colours within about 2 of 255. Also checked: buttons,
+      drag, dismissal, http/missing/broken covers, closing during a download, a player
+      quitting.
+    - **Memory** (debug build, bar shown, one player with a cover, median of 4, kB):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Module 15 | 45,528 | 7,066 |
+      | Before opening | 45,652 | 7,060 |
+      | Open with cover | 46,524 | 7,210 |
+      | Closed | 46,324 | 7,392 |
+      | Closed after 10 more opens (1 run) | 45,848 | 6,604 |
+
+      - Module 15's own build, measured again here, also shows about 10 MB more RSS than
+        in its table above. The cause was not looked into; compare within this table.
+      - Up to about 0.3 MB of private memory can stay after closing (allocator and font
+        caches). It does not grow with more opens.
+      - `cava` is a separate process and not in the table.
+      - 0 position reads while open. A frame takes 0.27 ms to draw; the daemon used
+        about 12–14% of a core at the CPU's idle clock while playing, and 1 tick per 4 s
+        once closed. The QML's wave also never rests, so the popup repaints while open.
 16. **On-screen display** (`modules/ii/onScreenDisplay`): OsdValueIndicator with the
     Volume, Brightness and Gamma indicators.
     - Triggers are edge-driven:
