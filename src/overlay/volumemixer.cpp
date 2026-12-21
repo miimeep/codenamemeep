@@ -5,21 +5,16 @@
 #include <cmath>
 #include <filesystem>
 
-#include <nlohmann/json.hpp>
-
 #include "bar/process.h"
 #include "foundation/i18n.h"
 #include "sidebar/converter.h"
 #include "sidebar/convwidgets.h"
-#include "ui/shapes.h"
 
 namespace codenamemeep {
 
 namespace {
 
 enum MixerFx : unsigned { kFxCombo, kFxPopupItem };  // a: item
-
-using nlohmann::json;
 
 constexpr double kPadding = 6;        // OverlayBackground padding
 constexpr double kSpacing = 8;        // ColumnLayout spacing
@@ -31,110 +26,17 @@ constexpr double kListTopMargin = 14;     // ListView topMargin
 constexpr double kListBottomMargin = 12;
 constexpr double kListSideMargin = 20;
 constexpr double kEntrySpacing = 4;
-constexpr double kIconSize = 36;
+constexpr double kIconSize = kMixerIconSize;
 constexpr double kRowSpacing = 6;
 constexpr double kSliderHeight = 45;   // StyledSlider (Basic style)
 constexpr double kSliderTrack = 18;    // Configuration.S
 constexpr double kPopupItemHeight = 40;
 constexpr double kWheelStep = 875.0 * 875.0 / (2 * 1500.0);  // Flickable wheel flick (maximumFlickVelocity 3500)
 
-std::string jsonString(const json& j, const char* key) {
-    auto it = j.find(key);
-    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
-}
-
-double meanVolume(const json& entry) {
-    auto it = entry.find("volume");
-    if (it == entry.end() || !it->is_object() || it->empty()) return 0;
-    double sum = 0;
-    int n = 0;
-    for (const auto& [channel, v] : it->items()) {
-        if (!v.is_object() || !v.contains("value") || !v["value"].is_number()) continue;
-        sum += v["value"].get<double>() / 65536.0;
-        ++n;
-    }
-    return n ? sum / n : 0;
-}
-
-MixerStream parseStream(const json& entry) {
-    MixerStream s;
-    s.index = entry.value("index", 0u);
-    s.muted = entry.value("mute", false);
-    s.volume = meanVolume(entry);
-    const json props = entry.contains("properties") && entry["properties"].is_object() ? entry["properties"] : json::object();
-    s.iconName = jsonString(props, "application.icon-name");
-    s.nodeName = jsonString(props, "node.name");
-    // application.name || description || name
-    s.displayName = jsonString(props, "application.name");
-    if (s.displayName.empty()) s.displayName = jsonString(props, "node.description");
-    if (s.displayName.empty()) s.displayName = s.nodeName;
-    if (props.contains("media.name") && props["media.name"].is_string()) s.mediaName = props["media.name"].get<std::string>();
-    return s;
-}
-
-MixerDevice parseDevice(const json& entry) {
-    MixerDevice d;
-    d.name = jsonString(entry, "name");
-    const json props = entry.contains("properties") && entry["properties"].is_object() ? entry["properties"] : json::object();
-    // nickname || description || "Unknown"
-    d.friendly = jsonString(props, "node.nick");
-    if (d.friendly.empty()) d.friendly = jsonString(entry, "description");
-    if (d.friendly.empty()) d.friendly = "Unknown";
-    return d;
-}
-
 }  // namespace
 
-int MixerData::currentDevice(int page) const {
-    const auto& list = devices[page];
-    for (size_t i = 0; i < list.size(); ++i) {
-        if (list[i].name == defaults[page]) return static_cast<int>(i);
-    }
-    return -1;
-}
-
-MixerData parseMixerData(const std::string& list, const std::string& info) {
-    MixerData data;
-    const json l = json::parse(list, nullptr, false);
-    if (l.is_object()) {
-        const auto each = [&l](const char* key, auto&& fn) {
-            auto it = l.find(key);
-            if (it == l.end() || !it->is_array()) return;
-            for (const json& e : *it) {
-                if (e.is_object()) fn(e);
-            }
-        };
-        each("sink_inputs", [&](const json& e) { data.streams[0].push_back(parseStream(e)); });
-        each("source_outputs", [&](const json& e) { data.streams[1].push_back(parseStream(e)); });
-        each("sinks", [&](const json& e) { data.devices[0].push_back(parseDevice(e)); });
-        each("sources", [&](const json& e) {
-            const json props = e.contains("properties") && e["properties"].is_object() ? e["properties"] : json::object();
-            if (jsonString(props, "device.class") == "monitor") return;
-            data.devices[1].push_back(parseDevice(e));
-        });
-    }
-    const json i = json::parse(info, nullptr, false);
-    if (i.is_object()) {
-        data.defaults[0] = jsonString(i, "default_sink_name");
-        data.defaults[1] = jsonString(i, "default_source_name");
-    }
-    return data;
-}
-
-std::string mixerEntryText(const MixerStream& stream) {
-    return stream.mediaName ? stream.displayName + " \u2022 " + *stream.mediaName : stream.displayName;
-}
-
-// ------------------------------------------------------------------ widget
-
-VolumeMixerWidget::VolumeMixerWidget(OverlayEnv& env, OverlayHost& host) : OverlayWidget(env, host, "volumeMixer") {
+VolumeMixerWidget::VolumeMixerWidget(OverlayEnv& env, OverlayHost& host) : OverlayWidget(env, host, "volumeMixer"), icons_(env.home) {
     refresh();
-}
-
-VolumeMixerWidget::~VolumeMixerWidget() {
-    for (auto& [key, surface] : iconSurfaces_) {
-        if (surface) cairo_surface_destroy(surface);
-    }
 }
 
 std::string VolumeMixerWidget::tr(const char* text) const {
@@ -161,25 +63,12 @@ void VolumeMixerWidget::setTabIndex(int index) {
 void VolumeMixerWidget::refresh() {
     if (env_.testSpawn) return;  // tests feed setData()
     if (!commandExists("pactl")) return;
-    setData(parseMixerData(runCapture({"pactl", "-f", "json", "list"}), runCapture({"pactl", "-f", "json", "info"})));
+    setData(readMixerData());
 }
 
 void VolumeMixerWidget::setData(MixerData data) {
     data_ = std::move(data);
-    // Drop the icons of streams that went away.
-    for (auto it = iconSurfaces_.begin(); it != iconSurfaces_.end();) {
-        bool used = false;
-        for (const auto& page : data_.streams) {
-            for (const MixerStream& s : page) used |= (s.iconName + "|" + s.nodeName) == it->first;
-        }
-        if (used) {
-            ++it;
-        } else {
-            if (it->second) cairo_surface_destroy(it->second);
-            it = iconSurfaces_.erase(it);
-        }
-    }
-    if (data_.streams[0].empty() && data_.streams[1].empty()) icons_.reset();
+    icons_.prune(data_);
     setScroll(scroll_);
     requestRedraw();
 }
@@ -286,131 +175,6 @@ VolumeMixerWidget::HitResult VolumeMixerWidget::hitTest(double x, double y) cons
 
 // ------------------------------------------------------------------ drawing
 
-cairo_surface_t* VolumeMixerWidget::iconFor(const MixerStream& stream) {
-    const std::string key = stream.iconName + "|" + stream.nodeName;
-    auto it = iconSurfaces_.find(key);
-    if (it != iconSurfaces_.end()) return it->second;
-    if (!icons_) {
-        const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
-        const std::filesystem::path configHome =
-            xdgConfig && *xdgConfig ? std::filesystem::path(xdgConfig) : env_.home / ".config";
-        icons_ = std::make_unique<AppIconResolver>(AppIconResolver::fromEnvironment(env_.home, configHome));
-    }
-    cairo_surface_t* surface = nullptr;
-    if (const auto path = icons_->streamIcon(stream.iconName, stream.nodeName, static_cast<int>(kIconSize))) {
-        surface = loadIconSurface(*path, static_cast<int>(kIconSize), std::filesystem::temp_directory_path() / "codenamemeep-icons",
-                                  icons_->svgStyle());
-    }
-    iconSurfaces_[key] = surface;
-    return surface;
-}
-
-void VolumeMixerWidget::drawEntry(cairo_t* cr, const Entry& e, const MixerStream& stream, int index) {
-    const Theme& theme = env_.theme;
-    // StyledImage (PreserveAspectFit, smooth) through Desaturate.
-    if (cairo_surface_t* icon = iconFor(stream)) {
-        const double iw = cairo_image_surface_get_width(icon);
-        const double ih = cairo_image_surface_get_height(icon);
-        const double scale = std::min(e.icon.w / iw, e.icon.h / ih);
-        cairo_save(cr);
-        cairo_push_group(cr);
-        cairo_translate(cr, e.icon.x + (e.icon.w - iw * scale) / 2, e.icon.y + (e.icon.h - ih * scale) / 2);
-        cairo_scale(cr, scale, scale);
-        cairo_set_source_surface(cr, icon, 0, 0);
-        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
-        cairo_paint(cr);
-        if (stream.muted) {
-            // desaturation 1: keep the luminosity, drop the saturation.
-            cairo_set_operator(cr, CAIRO_OPERATOR_HSL_SATURATION);
-            cairo_set_source_rgb(cr, 0.5, 0.5, 0.5);
-            cairo_mask_surface(cr, icon, 0, 0);
-        }
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, stream.muted ? 0.4 : 1.0);
-        cairo_restore(cr);
-    }
-    if (stream.muted) {
-        const char* symbol = tabIndex() == 0 ? "volume_off" : "mic_off";
-        const TextStyle style = materialSymbol(theme, 22, 0);
-        const double w = qtSymbolWidth(env_.measurer, symbol, style);
-        const double h = env_.measurer.lineHeight(style);
-        drawText(cr, symbol, style,
-                 {e.icon.x + qtCenterOffset(e.icon.w, w), e.icon.y + qtCenterOffset(e.icon.h, h), w, h},
-                 theme.color("colOnLayer1"), HAlign::Left, false);
-    }
-    const std::string text = mixerEntryText(stream);
-    drawText(cr, text, styledText(theme, text, theme.pixelSize.small), e.text, theme.color("colSubtext"), HAlign::Left,
-             true);
-    const bool dragging = pressed_.kind == Hit::Slider && pressed_.index == index;
-    const double value = dragging ? sliderValue_ : std::clamp(stream.volume, 0.0, 1.0);
-    drawXsSlider(cr, theme, e.slider, value, dragging, {1.0}, kSliderTrack);
-}
-
-void VolumeMixerWidget::drawPlaceholder(cairo_t* cr, const Rect& list) {
-    const Theme& theme = env_.theme;
-    const TextMeasurer& m = env_.measurer;
-    // MaterialShapeWrappedMaterialSymbol: padding 12, iconSize 56, Cookie7Sided.
-    const TextStyle symbolStyle = materialSymbol(theme, 56, 0);
-    const double symbolW = qtSymbolWidth(m, "widgets", symbolStyle);
-    const double symbolH = m.lineHeight(symbolStyle);
-    const double shapeSize = std::max(symbolW, symbolH) + 24;
-    const std::string title = tr("No applications");
-    const TextStyle titleStyle{theme.fontFamily.title, static_cast<double>(theme.pixelSize.larger), theme.variableAxes.title};
-    const double titleW = m.naturalWidth(title, titleStyle);
-    const double titleH = textHeight(m, titleStyle);
-    const double colW = std::max(shapeSize, std::ceil(titleW));
-    const double colH = shapeSize + 5 + titleH;
-    const double cx = list.x + qtCenterOffset(list.w, colW);
-    const double cy = list.y + qtCenterOffset(list.h, colH);
-    const Rect shape{cx + qtCenterOffset(colW, shapeSize), cy, shapeSize, shapeSize};
-    cairo_save(cr);
-    appendMaterialShape(cr, MaterialShapeKind::Cookie7Sided, shape);
-    setColor(cr, theme.color("colSecondaryContainer"));
-    cairo_fill(cr);
-    cairo_restore(cr);
-    drawText(cr, "widgets", symbolStyle,
-             {shape.x + qtCenterOffset(shape.w, symbolW), shape.y + qtCenterOffset(shape.h, symbolH), symbolW, symbolH},
-             theme.color("colOnSecondaryContainer"), HAlign::Left, false);
-    drawText(cr, title, titleStyle, {cx + qtCenterOffset(colW, std::ceil(titleW)), cy + shapeSize + 5, std::ceil(titleW), titleH},
-             theme.m3("m3outline"), HAlign::Center, false);
-}
-
-void VolumeMixerWidget::drawCombo(cairo_t* cr, const Rect& r) {
-    const Theme& theme = env_.theme;
-    const HitResult hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : HitResult{};
-    const bool hovered = hover.kind == Hit::Combo;
-    const bool down = pressed_.kind == Hit::Combo && hovered;
-    const Color bg = theme.color((down && !popupOpen_) ? "colSecondaryContainerActive"
-                                 : hovered            ? "colSecondaryContainerHover"
-                                                      : "colSecondaryContainer");
-    fillRounded(cr, r, r.h / 2,
-                contentFx.color(fxKey(kFxCombo), theme.color("colSecondaryContainer"), bg,
-                                theme.animation.elementMoveFast));
-    const Color fg = theme.color("colOnSecondaryContainer");
-    const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
-    const double iconW = qtSymbolWidth(env_.measurer, "keyboard_arrow_down", iconStyle);
-    const double iconH = env_.measurer.lineHeight(iconStyle);
-    const int page = tabIndex();
-    const int current = data_.currentDevice(page);
-    if (current >= 0) {
-        const std::string& text = data_.devices[page][static_cast<size_t>(current)].friendly;
-        const TextStyle style = styledText(theme, text, theme.pixelSize.small);
-        const double textH = textHeight(env_.measurer, style);
-        // contentItem (width - indicator), RowLayout margins 16.
-        drawText(cr, text, style, {r.x + 16, r.y + qtCenterOffset(r.h, textH), std::max(0.0, r.w - iconW - 32), textH},
-                 fg, HAlign::Left, true);
-    }
-    const Rect ind{r.x + r.w - iconW - 16, r.y + r.h / 2 - iconH / 2, iconW, iconH};
-    cairo_save(cr);
-    if (popupOpen_) {
-        cairo_translate(cr, ind.cx(), ind.cy());
-        cairo_rotate(cr, M_PI);
-        cairo_translate(cr, -ind.cx(), -ind.cy());
-    }
-    drawText(cr, "keyboard_arrow_down", iconStyle, ind, fg, HAlign::Left, false);
-    cairo_restore(cr);
-}
-
 void VolumeMixerWidget::drawContent(cairo_t* cr, const OverlayFrame& f, bool) {
     const Theme& theme = env_.theme;
     const Layout l = layout(f);
@@ -427,9 +191,11 @@ void VolumeMixerWidget::drawContent(cairo_t* cr, const OverlayFrame& f, bool) {
     for (size_t i = 0; i < l.entries.size(); ++i) {
         const Entry& e = l.entries[i];
         if (e.row.bottom() < l.list.y || e.row.y > l.list.bottom()) continue;
-        drawEntry(cr, e, streams[i], static_cast<int>(i));
+        const bool dragging = pressed_.kind == Hit::Slider && pressed_.index == static_cast<int>(i);
+        drawMixerEntry(cr, theme, env_.measurer, e, streams[i], icons_.get(streams[i]), tabIndex(),
+                       dragging ? sliderValue_ : std::clamp(streams[i].volume, 0.0, 1.0), dragging);
     }
-    if (streams.empty()) drawPlaceholder(cr, l.list);
+    if (streams.empty()) drawMixerPlaceholder(cr, theme, env_.measurer, l.list, tr("No applications"));
     // StyledScrollBar: shown (0.5) while hovered or pressed.
     const double range = maxScroll(l);
     if (range > 0 && (hover.kind == Hit::ScrollBar || pressed_.kind == Hit::ScrollBar)) {
@@ -442,7 +208,18 @@ void VolumeMixerWidget::drawContent(cairo_t* cr, const OverlayFrame& f, bool) {
     }
     cairo_restore(cr);
 
-    drawCombo(cr, l.combo);
+    const bool comboHovered = hover.kind == Hit::Combo;
+    const bool comboDown = pressed_.kind == Hit::Combo && comboHovered;
+    const Color rest = theme.color("colSecondaryContainer");
+    const int current = data_.currentDevice(tabIndex());
+    drawComboBox(cr, theme, env_.measurer, l.combo,
+                 current >= 0 ? &data_.devices[tabIndex()][static_cast<size_t>(current)].friendly : nullptr,
+                 contentFx.color(fxKey(kFxCombo), rest,
+                                 comboDown && !popupOpen_ ? theme.color("colSecondaryContainerActive")
+                                 : comboHovered           ? theme.color("colSecondaryContainerHover")
+                                                          : rest,
+                                 theme.animation.elementMoveFast),
+                 popupOpen_);
 
     // The slider's StyledToolTip while pressed (a popup: not clipped).
     if (pressed_.kind == Hit::Slider && pressed_.index >= 0 && static_cast<size_t>(pressed_.index) < l.entries.size()) {

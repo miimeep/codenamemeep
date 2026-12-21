@@ -1789,6 +1789,30 @@ Audit findings that several modules rely on:
     D-Bus), Night light (Module 10 schedule, temperature, gamma), Volume (mixer and
     device selector, reusing the Module 9b mixer code). Each is loaded on show and
     freed on hide (the QML `ToggleDialog` loader).
+    - **Done.** `src/rightbar/dialogs` (the four dialogs, 350 px, slide and height
+      animation as `WindowDialog`) and `lineedit` (the password field's editing, with
+      paste). The mixer's stream rows, placeholder, combo box and icons moved to
+      `src/overlay/mixerview`, shared with the overlay's mixer. A dialog's state
+      (mixer data, icons, the password text, which devices are expanded) is made when it
+      opens and freed when its closing animation ends. The password is wiped before
+      it is freed and goes to nmcli through the environment.
+    - Opening Wi-Fi turns the radio on and rescans; opening Bluetooth powers the adapter
+      and starts discovery, closing stops it. Outside the dialog, Esc or Done closes it
+      and leaves the sidebar open.
+    - Compared with the QML in the nested rig: the same positions to the pixel except
+      text hinting (the ConfigSwitch labels use the button's own font, no variable axes,
+      drawn here at weight 470). The open and close animations follow the same curve
+      frame by frame. The tooltip's rich text is drawn with unrounded positions, and
+      bold is the same glyphs drawn twice, as Qt does with the pinned weight axis.
+    - The indeterminate progress bar (scanning, discovering) repaints only its 4 px
+      strip over the last frame: 3 CPU ticks in 2 s instead of 81.
+    - Differences: no text selection in the password field; clicking on empty dialog
+      space takes the focus from the field (the QML keeps it there unless the list
+      takes the click); the list does not flick when dragged with the mouse.
+    - Memory (kB RSS / anon, bar closed, one app stream playing): before 42,904 / 6,124;
+      dialog open 49,312 / 9,112; closed after 1 cycle 45,348 / 7,044, after 4
+      46,272 / 7,556, after 8 46,340 / 7,624, after 12 46,360 / 7,644 (font and icon
+      caches made once); fds 14 closed, 16 open; idle 5 s: 1 CPU tick.
 19c. **Right sidebar notification list** (`CenterWidgetGroup.qml`,
     `notifications/NotificationList.qml`, status buttons), on Module 17 data. Opening
     it clears `unread`.

@@ -72,6 +72,8 @@ struct RightEnv {
     std::function<void(const std::vector<std::string>&)> spawnAfterClose;  // the 300 ms delayedActionTimer
     std::function<void(bool sink)> toggleMute;
     std::function<void(bool sink, double volume)> setVolume;
+    std::function<void()> requestPaste;  // answered by RightSidebar::paste()
+    std::filesystem::path home;
 };
 
 }  // namespace codenamemeep

@@ -29,8 +29,15 @@ struct Zone {
     std::function<void()> hold;    // onPressAndHold; there is no click after it
     std::function<void(double x, double y)> drag;  // left button down and moving
     std::function<void(double steps, bool detents)> wheel;
-    std::string tooltip;  // StyledToolTip while hovered
+    std::string tooltip;  // StyledToolTip while hovered; <b> and <i> are allowed
     FxKey parent = 0;     // the button this zone lies on: it stays hovered
+};
+
+// A list that scrolls by itself (Flickable): where it is going, and where the
+// scroll bar was grabbed.
+struct ScrollState {
+    double target = 0;
+    double grab = 0;
 };
 
 struct ButtonLook {
@@ -75,6 +82,12 @@ public:
                 const std::vector<double>& dividers = {});
     void text(const std::string& text, double size, const Rect& box, const Color& color, HAlign align = HAlign::Left,
               bool elide = true);
+    // StyledSwitch (39 x 24); `held`: the row it belongs to is pressed.
+    void toggle(FxKey id, const Rect& rect, bool checked, bool held);
+    // StyledListView's wheel handling: call it before drawing the items, which
+    // go up by the returned amount, and scrollBar() after them.
+    double scroll(FxKey id, ScrollState& state, const Rect& view, double contentHeight);
+    void scrollBar(FxKey id, ScrollState& state, const Rect& view, double contentHeight, double offset);
     double textWidth(const std::string& text, double size) const;
     double textHeight(double size) const;
     std::string tr(std::string_view key) const { return translation.tr(key); }
@@ -102,10 +115,12 @@ public:
     Rect window;
     Clock::time_point now{};
     bool dirty = true;
+    bool active = true;  // the window has the keyboard
 
 private:
     const Zone* top(double x, double y) const;
     void syncHover();
+    void drawToolTip();
 
     std::vector<Zone> zones_;
     std::vector<Zone> building_;
@@ -123,6 +138,8 @@ private:
     FxKey hover_ = 0;
     FxKey hoverParent_ = 0;
     FxKey pressed_ = 0;
+    FxKey tapped_ = 0;  // pressed since the last frame
+    bool retouch_ = false;
     std::optional<Clock::time_point> holdAt_;
 };
 

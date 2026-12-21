@@ -6,12 +6,14 @@
 #include <cairo/cairo.h>
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <poll.h>
 
 #include "bar/svgicon.h"
+#include "rightbar/dialogs.h"
 #include "rightbar/env.h"
 #include "rightbar/panelui.h"
 #include "rightbar/quickpanel.h"
@@ -29,6 +31,9 @@ public:
 
     void draw(cairo_t* cr, double width, double height, Clock::time_point now);
     bool needsDraw() const { return ui_.dirty || ui_.animating(); }
+    // When all that changes is a dialog's progress bar: where it is.
+    std::optional<Rect> partialRect() const;
+    void drawPartial(cairo_t* cr, Clock::time_point now);
     void requestRedraw() { ui_.dirty = true; }
 
     void pointerMotion(double x, double y) { ui_.motion(x, y); }
@@ -42,7 +47,10 @@ public:
     void tick(Clock::time_point now);
     int timeoutMs(Clock::time_point now) const;
 
-    void openDialog(RightDialog dialog);
+    void setKeyboardFocus(bool focused);
+    void paste(const std::string& text);
+    void audioChanged() { dialogs_.audioChanged(); }
+    RightDialogs& dialogs() { return dialogs_; }
     PanelUi& ui() { return ui_; }  // tests
     QuickPanel& quickPanel() { return quick_; }
 
@@ -53,6 +61,7 @@ private:
     RightEnv env_;
     PanelUi ui_;
     QuickPanel quick_;
+    RightDialogs dialogs_;
     SvgIcon distro_;
     int headerClick_ = -1;
     std::string uptime_;

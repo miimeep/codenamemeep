@@ -31,7 +31,7 @@ std::string uptimeText(double seconds) {
 }
 
 RightSidebar::RightSidebar(RightEnv env)
-    : env_(std::move(env)), ui_(env_.theme, env_.translation), quick_(ui_, env_, [this](RightDialog d) { openDialog(d); }) {
+    : env_(std::move(env)), ui_(env_.theme, env_.translation), quick_(ui_, env_, [this](RightDialog d) { dialogs_.open(d); }), dialogs_(ui_, env_) {
     std::ifstream in(env_.iconsDir / (env_.distroIcon + ".svg"));
     distro_.parse({std::istreambuf_iterator<char>(in), {}});
     env_.toggles.refresh(quick_.shownTypes());
@@ -45,7 +45,27 @@ void RightSidebar::readUptime(Clock::time_point now) {
     uptimeDue_ = now + std::chrono::milliseconds(static_cast<int>((60 - std::fmod(seconds, 60)) * 1000) + 20);
 }
 
-void RightSidebar::openDialog(RightDialog) {}
+void RightSidebar::setKeyboardFocus(bool focused) {
+    ui_.active = focused;
+    ui_.dirty = true;
+}
+
+std::optional<Rect> RightSidebar::partialRect() const {
+    if (ui_.dirty || ui_.animating()) return std::nullopt;
+    return dialogs_.progressRect();
+}
+
+void RightSidebar::drawPartial(cairo_t* cr, Clock::time_point now) {
+    ui_.cr = cr;
+    ui_.now = now;
+    dialogs_.drawProgressOnly();
+    ui_.cr = nullptr;
+}
+
+void RightSidebar::paste(const std::string& text) {
+    dialogs_.paste(text);
+    ui_.dirty = true;
+}
 
 void RightSidebar::draw(cairo_t* cr, double width, double height, Clock::time_point now) {
     const Theme& theme = env_.theme;
@@ -77,6 +97,7 @@ void RightSidebar::draw(cairo_t* cr, double width, double height, Clock::time_po
     drawHeader(header);
     if (sliders.h > 0) quick_.drawSliders(sliders);
     quick_.draw(x, quickY, w, quickHeight);
+    dialogs_.draw(card, radius);
     ui_.end();
 }
 
@@ -142,19 +163,23 @@ void RightSidebar::drawHeader(const Rect& row) {
     }
 }
 
-void RightSidebar::key(uint32_t keysym, const std::string&, KeyModifiers) {
+void RightSidebar::key(uint32_t keysym, const std::string& text, KeyModifiers mods) {
+    if (dialogs_.key(keysym, text, mods)) return;
     if (keysym == XKB_KEY_Escape) env_.close();
 }
 
 void RightSidebar::tick(Clock::time_point now) {
     ui_.tick(now);
+    dialogs_.tick(now);
     if (now >= uptimeDue_) ui_.dirty = true;
 }
 
 int RightSidebar::timeoutMs(Clock::time_point now) const {
     int out = static_cast<int>(std::max<long long>(
         0, std::chrono::duration_cast<std::chrono::milliseconds>(uptimeDue_ - now).count() + 1));
-    if (const int ui = ui_.timeoutMs(now); ui >= 0) out = std::min(out, ui);
+    for (const int part : {ui_.timeoutMs(now), dialogs_.timeoutMs(now)}) {
+        if (part >= 0) out = std::min(out, part);
+    }
     return out;
 }
 

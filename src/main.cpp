@@ -271,6 +271,7 @@ struct SidebarRightWindow : Surface {
     bool closed = false;
     bool keyboardFocus = false;
     std::unique_ptr<RightSidebar> view;
+    ShmBuffer* last = nullptr;  // the buffer of the last frame
 };
 
 // ScreenCorners.qml's sidebarCornerOpenInteractionLoader: one transparent
@@ -435,7 +436,7 @@ struct Seat {
     std::string dropBuffer;
 };
 
-enum class PasteTarget { Anime, Overlay };
+enum class PasteTarget { Anime, Overlay, SidebarRight };
 
 struct App {
     wl_display* display = nullptr;
@@ -3056,7 +3057,7 @@ void createSidebarRight(App& app) {
     RightEnv env{app.theme, app.translation, app.config, app.persistent, app.network, app.bluetooth, app.audio, app.oskOpen,
                  app.idle, *app.nightLight, *app.brightness, *app.notifications, *app.wifi, *app.bluez, *app.toggles,
                  output->name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
-                 {}, {}, {}, {}, {}, {}, {}, {}, {}};
+                 {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home};
     env.close = [&app] { app.sidebarRightOpen = false; };
     env.openSettings = [&app] {
         if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
@@ -3079,6 +3080,10 @@ void createSidebarRight(App& app) {
         spawnDetached({"wpctl", "set-mute", sink ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", "toggle"});
     };
     env.setVolume = [&app](bool sink, double volume) { setVolume(app, sink, volume); };
+    env.requestPaste = [&app] {
+        app.pasteTarget = PasteTarget::SidebarRight;
+        requestPaste(app);
+    };
 
     auto win = std::make_unique<SidebarRightWindow>();
     win->app = &app;
@@ -3115,16 +3120,29 @@ void syncSidebarRight(App& app, Clock::time_point now) {
 void drawSidebarRight(App& app) {
     if (!app.sidebarRight) return;
     SidebarRightWindow& win = *app.sidebarRight;
+    // Only a running progress bar: that strip is drawn over the last frame.
+    const std::optional<Rect> part = win.needsDraw ? std::nullopt : win.view->partialRect();
     if (win.view->needsDraw()) win.needsDraw = true;
-    if (!win.needsDraw || !win.configured || win.frame) return;
+    if ((!win.needsDraw && !part) || !win.configured || win.frame) return;
     const int32_t scale = std::max(1, win.output->scale);
     const int width = static_cast<int>(win.width) * scale;
     const int height = static_cast<int>(win.height) * scale;
     ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
     if (!buffer) return;
+    const bool partial = part && win.last && scale == win.bufferScale && win.last->width == width &&
+                         win.last->height == height && std::find_if(win.buffers.begin(), win.buffers.end(), [&](const auto& b) {
+                             return b.get() == win.last;
+                         }) != win.buffers.end();
+    if (partial && buffer != win.last) {
+        cairo_surface_flush(win.last->surface);
+        cairo_surface_flush(buffer->surface);
+        std::memcpy(buffer->memory, win.last->memory, std::min(buffer->size, win.last->size));
+        cairo_surface_mark_dirty(buffer->surface);
+    }
     cairo_t* cr = cairo_create(buffer->surface);
     cairo_scale(cr, scale, scale);
-    win.view->draw(cr, win.width, win.height, Clock::now());
+    if (partial) win.view->drawPartial(cr, Clock::now());
+    else win.view->draw(cr, win.width, win.height, Clock::now());
     cairo_destroy(cr);
     cairo_surface_flush(buffer->surface);
     if (scale != win.bufferScale) {
@@ -3134,9 +3152,17 @@ void drawSidebarRight(App& app) {
     win.frame = wl_surface_frame(win.surface);
     wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
     wl_surface_attach(win.surface, buffer->buffer, 0, 0);
-    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    if (partial) {
+        wl_surface_damage_buffer(win.surface, static_cast<int32_t>(std::floor(part->x * scale)),
+                                 static_cast<int32_t>(std::floor(part->y * scale)),
+                                 static_cast<int32_t>(std::ceil(part->w * scale)) + 1,
+                                 static_cast<int32_t>(std::ceil(part->h * scale)) + 1);
+    } else {
+        wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    }
     wl_surface_commit(win.surface);
     buffer->busy = true;
+    win.last = buffer;
     win.mapped = true;
     win.needsDraw = false;
 }
@@ -3513,7 +3539,7 @@ void setSidebarKeyboardFocus(Surface* target, bool focused) {
     if (target && target->kind == SurfaceKind::SidebarRight) {
         auto* win = static_cast<SidebarRightWindow*>(target);
         win->keyboardFocus = focused;
-        win->view->requestRedraw();
+        win->view->setKeyboardFocus(focused);
         return;
     }
     if (target && target->kind == SurfaceKind::SidebarLeft) {
@@ -3785,6 +3811,8 @@ void readPaste(App& app) {
     if (app.pasteBuffer.size() > kMaxPaste) app.pasteBuffer.resize(kMaxPaste);
     if (app.pasteTarget == PasteTarget::Overlay) {
         if (app.overlay) app.overlay->paste(app.pasteBuffer);
+    } else if (app.pasteTarget == PasteTarget::SidebarRight) {
+        if (app.sidebarRight) app.sidebarRight->view->paste(app.pasteBuffer);
     } else if (app.anime) {
         app.anime->paste(app.pasteBuffer);
     }
@@ -5174,6 +5202,7 @@ int main(int argc, char** argv) {
             redrawSidebarRight(app);
             markRedraw(app);
             if (app.overlay) app.overlay->audioChanged();
+            if (app.sidebarRight) app.sidebarRight->view->audioChanged();
         }
 
         if (app.mpris) app.mpris->tick(now);
@@ -5233,7 +5262,7 @@ int main(int argc, char** argv) {
             if ((win->needsDraw || win->controls->needsDraw()) && !win->frame && win->configured) consider(0);
         }
         if (const SidebarRightWindow* win = app.sidebarRight.get()) {
-            if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
+            if ((win->needsDraw || win->view->needsDraw() || win->view->partialRect()) && !win->frame && win->configured) consider(0);
             consider(win->view->timeoutMs(now));
         }
         if (!app.sidebarRightOpen != !app.sidebarRight) consider(0);

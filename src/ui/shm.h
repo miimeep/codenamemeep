@@ -35,6 +35,8 @@ public:
     ShmBuffer* acquire(wl_shm* shm, int width, int height);
     void clear();
     size_t count() const { return buffers_.size(); }
+    auto begin() const { return buffers_.begin(); }
+    auto end() const { return buffers_.end(); }
 
 private:
     std::vector<std::unique_ptr<ShmBuffer>> buffers_;

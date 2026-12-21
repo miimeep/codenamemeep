@@ -155,7 +155,7 @@ overlay_lib = static_library('overlay',
   files('src/overlay/overlay.cpp', 'src/overlay/overlay_render.cpp', 'src/overlay/floatingimage.cpp',
         'src/overlay/widgets.cpp', 'src/overlay/util.cpp', 'src/overlay/crosshair.cpp',
         'src/overlay/recorder.cpp', 'src/overlay/resources.cpp', 'src/overlay/notes.cpp',
-        'src/overlay/volumemixer.cpp', 'src/overlay/appicons.cpp', 'src/overlay/fuzzysort.cpp'),
+        'src/overlay/volumemixer.cpp', 'src/overlay/mixerview.cpp', 'src/overlay/appicons.cpp', 'src/overlay/fuzzysort.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -216,7 +216,7 @@ settings_dep = declare_dependency(
 
 rightbar_lib = static_library('rightbar',
   files('src/rightbar/panelui.cpp', 'src/rightbar/toggleservice.cpp', 'src/rightbar/quickpanel.cpp',
-        'src/rightbar/right.cpp'),
+        'src/rightbar/right.cpp', 'src/rightbar/dialogs.cpp', 'src/rightbar/lineedit.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, overlay_dep, notifications_dep, xkbcommon],
   include_directories: include_directories('src'),
 )

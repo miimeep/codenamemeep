@@ -13,51 +13,19 @@
 #include <cairo.h>
 
 #include <cstdint>
-#include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
-#include "overlay/appicons.h"
+#include "overlay/mixerview.h"
 #include "overlay/overlay.h"
 #include "overlay/util.h"
 
 namespace codenamemeep {
 
-struct MixerStream {
-    uint32_t index = 0;
-    std::string iconName;     // application.icon-name
-    std::string nodeName;     // node.name
-    std::string displayName;  // Audio.appNodeDisplayName
-    std::optional<std::string> mediaName;
-    double volume = 0;        // the channels' mean, 1 = 100 %
-    bool muted = false;
-};
-
-struct MixerDevice {
-    std::string name;      // node.name
-    std::string friendly;  // Audio.friendlyDeviceName
-};
-
-struct MixerData {
-    // [0] Output (sinks, sink inputs), [1] Input (sources, source outputs).
-    std::vector<MixerStream> streams[2];
-    std::vector<MixerDevice> devices[2];
-    std::string defaults[2];
-    int currentDevice(int page) const;
-};
-
-// `list`: pactl -f json list; `info`: pactl -f json info. Monitor sources
-// are not Pipewire nodes and are left out.
-MixerData parseMixerData(const std::string& list, const std::string& info);
-// The entry's StyledText: "app • media" or "app".
-std::string mixerEntryText(const MixerStream& stream);
-
 class VolumeMixerWidget : public OverlayWidget {
 public:
     VolumeMixerWidget(OverlayEnv& env, OverlayHost& host);
-    ~VolumeMixerWidget() override;
 
     double minimumWidth() const override { return 300; }
     double minimumHeight() const override { return 380; }
@@ -74,12 +42,7 @@ public:
     void drawPopup(cairo_t* cr) override;
     std::optional<OverlayToolTip> contentToolTip() const override;
 
-    struct Entry {
-        Rect row;
-        Rect icon;
-        Rect text;
-        Rect slider;
-    };
+    using Entry = MixerEntryRects;
     struct Layout {
         Rect background;
         SecondaryTabLayout tabs;
@@ -114,10 +77,6 @@ private:
     double maxScroll(const Layout& l) const;
     void dragSlider(double x);
     void dragScrollBar(double y);
-    cairo_surface_t* iconFor(const MixerStream& stream);
-    void drawEntry(cairo_t* cr, const Entry& e, const MixerStream& stream, int index);
-    void drawPlaceholder(cairo_t* cr, const Rect& list);
-    void drawCombo(cairo_t* cr, const Rect& combo);
 
     MixerData data_;
     double scroll_ = 0;  // contentY + topMargin
@@ -131,8 +90,7 @@ private:
     int sentPercent_ = -1;
     double scrollGrab_ = 0;   // the handle offset under the pointer
 
-    std::unique_ptr<AppIconResolver> icons_;  // built on the first entry
-    std::map<std::string, cairo_surface_t*> iconSurfaces_;  // "<icon>|<node>": freed on refresh / close
+    MixerIcons icons_;
 };
 
 }  // namespace codenamemeep

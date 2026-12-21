@@ -84,7 +84,7 @@ struct RightFixture {
     RightEnv env() {
         RightEnv e{theme, translation, config, persistent, network, bluetooth, audio, osk, idle, nightLight, brightness,
                    notifications, wifi, bluez, toggles, "DP-1", std::filesystem::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
-                   "gentoo-symbolic", "/nonexistent/ii", {}, {}, {}, {}, {}, {}, {}, {}, {}};
+                   "gentoo-symbolic", "/nonexistent/ii", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, dir};
         e.close = [this] { ++closed; };
         e.openSettings = [this] { ++settings; };
         e.openSession = [] {};

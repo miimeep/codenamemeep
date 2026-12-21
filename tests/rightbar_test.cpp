@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <fstream>
 
+#include <xkbcommon/xkbcommon-keysyms.h>
+
 #include "rightbar/right.h"
 #include "rightbar/toggleservice.h"
 #include "rightbar_fixture.h"
@@ -235,6 +237,125 @@ void testJobs() {
     assert(jobs.empty() && code == 3 && out == "hi" && cancelled);
 }
 
+// Polls the service's children until `done`.
+template <typename Service, typename Done>
+void pump(Service& service, Done done) {
+    for (int i = 0; i < 200 && !done(); ++i) {
+        std::vector<pollfd> fds;
+        service.appendPollFds(fds);
+        poll(fds.data(), fds.size(), 20);
+        service.dispatch(fds, 0);
+    }
+    assert(done());
+}
+
+// The dialog's top left corner on the 1080 px high surface.
+constexpr double kDialogX = 58;
+constexpr double kDialogY = 240;
+
+void testWifiDialog() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.settle(view);
+    RightDialogs& d = view.dialogs();
+    d.open(RightDialog::Wifi);
+    assert(d.shown());
+    f.wifi.parse("Home\n\x1e" "enabled\n\x1e" "yes:77:5180 MHz:Home:CC\\:DD:WPA2\nno:60:2412 MHz:Other:AA\\:BB:WPA2\n");
+    pump(f.wifi, [&] { return !f.wifi.scanning(); });
+    f.wifi.parse("Home\n\x1e" "enabled\n\x1e" "yes:77:5180 MHz:Home:CC\\:DD:WPA2\nno:60:2412 MHz:Other:AA\\:BB:WPA2\n");
+    f.settle(view);
+    // The second row; nmcli "fails", so the password is asked for.
+    f.click(view, kDialogX + 150, kDialogY + 68 + 47 + 20);
+    assert(f.wifi.connectTarget() == "Other");
+    pump(f.wifi, [&] { return f.wifi.connectTarget().empty(); });
+    f.wifi.parse("Home\n\x1e" "enabled\n\x1e" "yes:77:5180 MHz:Home:CC\\:DD:WPA2\nno:60:2412 MHz:Other:AA\\:BB:WPA2\n");
+    assert(f.wifi.networks()[1].askingPassword);
+    f.settle(view);
+    const double field = kDialogY + 68 + 47 + 12 + 23 + 8 + 9 + 28;
+    assert(d.timeoutMs(f.now) == -1);  // no cursor to blink
+    f.click(view, kDialogX + 200, field);
+    assert(d.timeoutMs(PanelUi::Clock::now()) <= 501 && d.timeoutMs(PanelUi::Clock::now()) >= 0);
+    f.click(view, kDialogX + 200, kDialogY + 480);  // empty: the field loses the keys
+    view.key('x', "x", {});
+    f.click(view, kDialogX + 200, field);
+    for (const char* c : {"p", "\xc3\xa4", "s"}) view.key(static_cast<uint32_t>(c[0]), c, {});
+    view.paste("s1\n");
+    f.settle(view);
+    view.key(XKB_KEY_Return, "\r", {});
+    assert(!f.wifi.networks()[1].askingPassword && f.wifi.connectTarget() == "Other");
+    // Outside of it: the dialog goes, the sidebar stays.
+    f.settle(view);
+    f.click(view, kDialogX - 30, kDialogY);
+    assert(!d.shown() && d.visible() && f.closed == 0);
+    f.settle(view);
+    assert(!d.visible());
+}
+
+void testNightDialog() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.settle(view);
+    view.dialogs().open(RightDialog::NightLight);
+    f.settle(view);
+    const double top = 190;
+    const bool automatic = f.config.getBool("light.night.automatic");
+    f.click(view, kDialogX + 200, top + 165);
+    assert(f.config.getBool("light.night.automatic") == !automatic);
+    f.settle(view);
+    f.click(view, kDialogX + 200, top + 125);
+    assert(f.nightLight.temperatureActive());
+    f.click(view, kDialogX + 200, top + 361);
+    assert(f.config.getBool("light.antiFlashbang.enable"));
+    f.click(view, kDialogX + 318, top + 224);
+    assert(f.config.getInt("light.night.colorTemperature") == 1200);
+    f.click(view, kDialogX + 33, top + 556);
+    assert(f.nightLight.gamma() == NightLight::kGammaLowerLimit);
+    // Its tooltip has bold and italic text.
+    f.move(view, kDialogX + 100, top + 320);
+    f.settle(view);
+    view.key(XKB_KEY_Escape, "", {});
+    assert(!view.dialogs().shown() && f.closed == 0);
+    f.settle(view);
+    view.key(XKB_KEY_Escape, "", {});
+    assert(f.closed == 1);
+}
+
+void testVolumeDialog() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.settle(view);
+    RightDialogs& d = view.dialogs();
+    d.open(RightDialog::AudioOutput);
+    MixerData data;
+    for (uint32_t i = 0; i < 12; ++i) data.streams[0].push_back({i + 7, "none", "none", "App", std::nullopt, 0.5, false});
+    data.devices[0] = {{"a", "Sink A"}, {"b", "Sink B"}};
+    data.defaults[0] = "a";
+    d.setMixer(data);
+    f.settle(view);
+    f.spawned.clear();
+    f.click(view, kDialogX + 38, kDialogY + 61 + 14 + 30);
+    assert((f.spawned.back() == std::vector<std::string>{"pactl", "set-sink-input-mute", "7", "1"}));
+    f.click(view, kDialogX + 325, kDialogY + 61 + 14 + 38);
+    assert(f.spawned.back()[1] == "set-sink-input-volume" && f.spawned.back()[2] == "7");
+    // Twelve streams do not fit: the wheel scrolls.
+    f.move(view, kDialogX + 100, kDialogY + 200);
+    view.wheel(-100, true);
+    f.settle(view);
+    f.click(view, kDialogX + 38, kDialogY + 487 - 12 - 30);
+    assert((f.spawned.back() == std::vector<std::string>{"pactl", "set-sink-input-mute", "18", "1"}));
+    // The device popup, reaching out of the dialog.
+    f.click(view, kDialogX + 100, kDialogY + 507);
+    f.settle(view);
+    f.click(view, kDialogX + 100, kDialogY + 531 + 8 + 42 + 20);
+    assert((f.spawned.back() == std::vector<std::string>{"pactl", "set-default-sink", "b"}));
+    f.click(view, kDialogX + 100, kDialogY + 507);
+    f.settle(view);
+    f.click(view, kDialogX - 30, kDialogY);  // closes only the popup
+    assert(d.shown());
+    f.click(view, kDialogX + 300, kDialogY + 567);  // Done
+    assert(!d.shown());
+}
+
 }  // namespace
 
 int main() {
@@ -251,5 +372,8 @@ int main() {
     testToggleService();
     testEscape();
     testJobs();
+    testWifiDialog();
+    testNightDialog();
+    testVolumeDialog();
     std::puts("rightbar: ok");
 }

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numeric>
 
+#include <pango/pangocairo.h>
+
 #include "overlay/util.h"
 #include "sidebar/convwidgets.h"
 
@@ -22,6 +24,92 @@ Rect intersect(const Rect& a, const Rect& b) {
 
 }  // namespace
 
+void PanelUi::drawToolTip() {
+    const TextStyle style = toolTipTextStyle(theme);
+    const bool markup = tip_->text.find("<b>") != std::string::npos || tip_->text.find("<i>") != std::string::npos;
+    std::vector<std::string> lines(1);
+    for (size_t i = 0; i < tip_->text.size(); ++i) {
+        if (tip_->text[i] == '\n') {
+            lines.emplace_back();
+        } else if (markup && tip_->text.compare(i, 4, "<br>") == 0) {
+            lines.emplace_back();
+            i += 3;
+        } else {
+            lines.back() += tip_->text[i];
+        }
+    }
+    // Rich text: positions are not rounded, and bold is the same glyphs drawn
+    // twice (the font's weight axis is pinned).
+    struct Rich {
+        PangoLayout* layout = nullptr;
+        int boldFrom = -1;
+        int boldTo = -1;
+    };
+    const auto rich = [&](std::string line) {
+        Rich out;
+        if (const size_t at = line.find("<b>"); at != std::string::npos) {
+            line.erase(at, 3);
+            const size_t end = line.find("</b>", at);
+            if (end != std::string::npos) line.erase(end, 4);
+            out.boldFrom = static_cast<int>(at);
+            out.boldTo = static_cast<int>(std::min(end, line.size()));
+        }
+        out.layout = makeWrappedLayout(cr, line, style, 10000, true);
+        pango_context_set_round_glyph_positions(pango_layout_get_context(out.layout), FALSE);
+        pango_layout_context_changed(out.layout);
+        return out;
+    };
+    double w = 0;
+    for (const std::string& line : lines) {
+        double width = 0;
+        if (markup) {
+            const Rich r = rich(line);
+            int units = 0;
+            pango_layout_get_size(r.layout, &units, nullptr);
+            width = static_cast<double>(units) / PANGO_SCALE;
+            g_object_unref(r.layout);
+        } else {
+            width = measurer.naturalWidth(line, style);
+        }
+        w = std::max(w, std::ceil(width));
+    }
+    const double h = codenamemeep::textHeight(measurer, style);
+    const double textH = h * static_cast<double>(lines.size());
+    ToolTipGeometry g = layoutToolTip(w, textH, tip_->anchor, window);
+    // No room above: below the item instead.
+    if (tip_->anchor.y - textH - 20 - 3 < window.y + 6) g.background.y = tip_->anchor.bottom() + 3 + 5;
+    const Rect box{std::round(g.background.x), std::round(g.background.y), g.background.w, g.background.h};
+    const Color color = theme.color("colOnTooltip");
+    fillRounded(cr, box, theme.rounding.verysmall, theme.color("colTooltip"));
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const Rect at{box.x + 10, box.y + 5 + h * static_cast<double>(i), w, h};
+        if (!markup) {
+            drawText(cr, lines[i], style, at, color, HAlign::Left, false);
+            continue;
+        }
+        const Rich r = rich(lines[i]);
+        int height = 0;
+        pango_layout_get_pixel_size(r.layout, nullptr, &height);
+        const double top = std::round(at.y + (at.h - height) / 2);
+        setColor(cr, color);
+        cairo_move_to(cr, at.x, top);
+        pango_cairo_show_layout(cr, r.layout);
+        if (r.boldTo > r.boldFrom) {
+            PangoRectangle from;
+            PangoRectangle to;
+            pango_layout_index_to_pos(r.layout, r.boldFrom, &from);
+            pango_layout_index_to_pos(r.layout, r.boldTo, &to);
+            cairo_save(cr);
+            cairo_rectangle(cr, at.x + pango_units_to_double(from.x), at.y, pango_units_to_double(to.x - from.x), at.h);
+            cairo_clip(cr);
+            cairo_move_to(cr, at.x + 0.5, top);
+            pango_cairo_show_layout(cr, r.layout);
+            cairo_restore(cr);
+        }
+        g_object_unref(r.layout);
+    }
+}
+
 void PanelUi::begin(cairo_t* target, const Rect& bounds, Clock::time_point at) {
     cr = target;
     window = bounds;
@@ -37,32 +125,14 @@ void PanelUi::end() {
     fx.end();
     zones_.swap(building_);
     building_.clear();
-    if (tip_) {
-        const TextStyle style = toolTipTextStyle(theme);
-        std::vector<std::string> lines(1);
-        double w = 0;
-        for (char c : tip_->text) {
-            if (c == '\n') lines.emplace_back();
-            else lines.back() += c;
-        }
-        for (const std::string& line : lines) w = std::max(w, std::ceil(measurer.naturalWidth(line, style)));
-        const double h = codenamemeep::textHeight(measurer, style);
-        const double textH = h * static_cast<double>(lines.size());
-        ToolTipGeometry g = layoutToolTip(w, textH, tip_->anchor, window);
-        // No room above: below the item instead.
-        if (tip_->anchor.y - textH - 20 - 3 < window.y + 6) g.background.y = tip_->anchor.bottom() + 3 + 5;
-        const Rect box{std::round(g.background.x), std::round(g.background.y), g.background.w, g.background.h};
-        fillRounded(cr, box, theme.rounding.verysmall, theme.color("colTooltip"));
-        for (size_t i = 0; i < lines.size(); ++i) {
-            drawText(cr, lines[i], style, {box.x + 10, box.y + 5 + h * static_cast<double>(i), w, h},
-                     theme.color("colOnTooltip"), HAlign::Left, false);
-        }
-    }
+    if (tip_) drawToolTip();
     cr = nullptr;
     // What moved under a resting pointer.
     const FxKey before = hover_;
     syncHover();
-    if (hover_ != before) dirty = true;
+    if (hover_ != before || retouch_) dirty = true;
+    retouch_ = false;
+    tapped_ = 0;
 }
 
 void PanelUi::add(Zone zone) {
@@ -147,6 +217,7 @@ void PanelUi::press(double x, double y, uint32_t button) {
     }
     if (button != kLeft) return;
     pressed_ = z->id;
+    tapped_ = z->id;
     pressX_ = x;
     pressY_ = y;
     holdAt_.reset();
@@ -203,7 +274,14 @@ void PanelUi::button(Zone zone, const ButtonLook& look) {
     const Rect rect = zone.rect;
     const FxKey id = zone.id;
     const Color target = !on ? withAlpha(look.rest, 0) : hovered(id) ? look.hover : look.rest;
-    fx.rippleButton(cr, id, rect, look.radius, on ? look.rest : withAlpha(look.rest, 0), target, look.ripple, on && down(id),
+    // A click shorter than a frame still makes a ripple.
+    const bool tapped = tapped_ == id;
+    if (tapped) {
+        tapped_ = 0;
+        retouch_ = true;
+    }
+    fx.rippleButton(cr, id, rect, look.radius, on ? look.rest : withAlpha(look.rest, 0), target, look.ripple,
+                    on && (down(id) || tapped),
                     pressX_, pressY_, theme);
     if (on) add(std::move(zone));
 }
@@ -243,6 +321,61 @@ void PanelUi::slider(FxKey id, const Rect& rect, double position, double track, 
     zone.id = id;
     zone.rect = rect;
     zone.drag = [rect, moved = std::move(moved)](double x, double) { moved(xsSliderPositionAt(rect, x)); };
+    add(std::move(zone));
+}
+
+void PanelUi::toggle(FxKey id, const Rect& r, bool checked, bool held) {
+    const double scale = r.h / 32;
+    const AnimationSpec& fast = theme.animation.elementMoveFast;
+    const FxKey part = (id & ~FxKey{0xffffff}) | 0xfffff0;  // below the row's own keys
+    const Color track = fx.color(part, theme.color(checked ? "colPrimary" : "colSurfaceContainerHighest"), fast);
+    const Color border = fx.color(part + 1, checked ? theme.color("colPrimary") : theme.m3("m3outline"), fast);
+    fillRounded(cr, r, r.h / 2, track);
+    strokeInside(cr, r, r.h / 2, 2 * scale, border);
+    const double size = fx.value(part + 2, (held ? 28 : checked ? 24 : 16) * scale, theme.animation.elementMoveSmall);
+    const double margin = fx.value(part + 3, (checked ? (held ? 22 : 24) : (held ? 2 : 8)) * scale, theme.animation.elementMoveSmall);
+    fillRounded(cr, {r.x + margin, r.y + (r.h - size) / 2, size, size}, size / 2,
+                fx.color(part + 4, checked ? theme.m3("m3onPrimary") : theme.m3("m3outline"), fast));
+}
+
+double PanelUi::scroll(FxKey id, ScrollState& state, const Rect& view, double contentHeight) {
+    const double range = std::max(0.0, contentHeight - view.h);
+    state.target = std::clamp(state.target, 0.0, range);
+    if (range > 0) {
+        Zone zone;
+        zone.id = id;
+        zone.rect = view;
+        zone.wheel = [&state, range](double steps, bool detents) {
+            state.target = std::clamp(state.target - (detents ? steps * 50 : steps), 0.0, range);
+        };
+        add(std::move(zone));
+    }
+    static const AnimationSpec kAtOnce{};
+    return std::round(fx.value(id, 0.0, state.target, down(id + 1) ? kAtOnce : theme.animation.scroll));
+}
+
+void PanelUi::scrollBar(FxKey id, ScrollState& state, const Rect& view, double contentHeight, double offset) {
+    if (contentHeight <= view.h) return;
+    const FxKey bar = id + 1;
+    const Rect area{view.right() - 8, view.y, 8, view.h};
+    const double trackY = area.y + theme.rounding.normal;
+    const double trackH = std::max(1.0, area.h - theme.rounding.normal * 2);
+    const double handleH = trackH * view.h / contentHeight;
+    const double handleY = trackY + trackH * offset / contentHeight;
+    const double alpha = fx.value(bar, 0, hovered(bar) || down(bar) ? 0.5 : 0, theme.animation.elementMoveFast);
+    if (alpha > 0) {
+        fillRounded(cr, {area.x + 2, handleY, 4, handleH}, 2, withAlpha(theme.color("colOnSurfaceVariant"), alpha));
+    }
+    Zone zone;
+    zone.id = bar;
+    zone.rect = area;
+    // On the handle: drag it; elsewhere it jumps so that it is centred.
+    zone.press = [this, &state, handleY, handleH] {
+        state.grab = pressY_ >= handleY && pressY_ <= handleY + handleH ? pressY_ - handleY : handleH / 2;
+    };
+    zone.drag = [&state, trackY, trackH, contentHeight, range = contentHeight - view.h](double, double y) {
+        state.target = std::clamp((y - state.grab - trackY) / trackH * contentHeight, 0.0, range);
+    };
     add(std::move(zone));
 }
 
