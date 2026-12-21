@@ -94,20 +94,23 @@ ui_dep = declare_dependency(
 )
 
 glib = dependency('glib-2.0')
+# sd-bus: elogind or systemd, whichever the system runs.
+sdbus = dependency('libelogind', 'libsystemd')
 
 services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
-  'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/bar/hyprland.cpp'),
-  dependencies: [ui_dep, glib],
+  'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
+  'src/bar/hyprland.cpp'),
+  dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
 )
 
 services_dep = declare_dependency(
   link_with: services_lib,
   include_directories: include_directories('src'),
-  dependencies: [ui_dep, glib],
+  dependencies: [ui_dep, glib, sdbus],
 )
 
 bar_sources = files(
@@ -283,3 +286,9 @@ wallpaper_test = executable('wallpaper-test',
   dependencies: [services_dep],
 )
 test('wallpaper', wallpaper_test)
+
+mpris_test = executable('mpris-test',
+  'tests/mpris_test.cpp',
+  dependencies: [services_dep],
+)
+test('mpris', mpris_test)

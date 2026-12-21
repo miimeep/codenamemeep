@@ -149,10 +149,15 @@ void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, cons
         pango_layout_set_width(layout, static_cast<int>(box.w * PANGO_SCALE));
         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
     }
+    PangoRectangle ink;
     PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, nullptr, &logical);
+    pango_layout_get_pixel_extents(layout, &ink, &logical);
     double x = box.x;
-    if (!elide && align == HAlign::Center) x = box.x + (box.w - logical.width) / 2.0 - logical.x;
+    if (align == HAlign::Center) {
+        if (!elide) x = box.x + (box.w - logical.width) / 2.0 - logical.x;
+        // A cut line counts as full width in Pango; Qt centres what is left.
+        else if (pango_layout_is_ellipsized(layout)) x = box.x + (box.w - ink.width) / 2.0 - ink.x;
+    }
     const double y = box.y + (box.h - logical.height) / 2.0 - logical.y;
     cairo_save(cr);
     setColor(cr, color);

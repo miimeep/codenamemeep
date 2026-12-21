@@ -386,7 +386,7 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
                                     in.mediaPlaying ? "pause" : "music_note",
                                     materialSymbol(theme, theme.pixelSize.normal, 1));
         if (l.verbose) {
-            std::string text = in.mediaTitle.empty() ? ctx.translation.tr("No media") : in.mediaTitle;
+            std::string text = in.mediaCleanTitle.empty() ? ctx.translation.tr("No media") : in.mediaCleanTitle;
             if (!in.mediaArtist.empty()) text += " • " + in.mediaArtist;
             drawText(cr, text, styledText(theme, text, theme.pixelSize.small), l.mediaText, colOnLayer1,
                      HAlign::Center, true);

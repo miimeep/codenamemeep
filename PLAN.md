@@ -89,7 +89,7 @@ needed because the system does not ship the `wlr-protocols` package here.
    - Memory: idle daemon 38.8 MB RSS (6.8 MB anonymous; the rest mostly shared font/library
      pages) + `pactl subscribe` 5 MB, vs. 583 MB for `qs -c ii`.
 
-   Deferred (need D-Bus or later modules): MPRIS media (Module 15), SysTray,
+   Deferred (need D-Bus or later modules): SysTray,
    notification unread count (Module 17), power-profiles via D-Bus (uses
    `powerprofilesctl` if present), brightness scroll (done in Module 10), bar
    popups/tooltips, workspace app icons (Module 18), weather (`bar.weather.enable`),
@@ -1494,25 +1494,53 @@ Audit findings that several modules rely on:
 
       - 0–1 CPU ticks per 5 s idle, 1 thread, no helper or memfd left over.
       - The compositor holds the texture (about 8 MB per 1920×1080 output).
-15. **D-Bus core and MPRIS** (`services/MprisController.qml`, `modules/ii/bar/Media.qml`).
-    - `src/services/dbus`: one sd-bus user-bus connection, opened lazily by the first
-      service that needs it, with its fd/events/timeout in `poll()`. Match rules
-      only, never periodic queries. Meson: `libsystemd` or `libelogind`.
-    - MPRIS: track `NameOwnerChanged` for `org.mpris.MediaPlayer2.*` and
-      `PropertiesChanged` on `/org/mpris/MediaPlayer2`.
-      - Port `isRealPlayer` and `media.filterDuplicatePlayers`: skip playerctld, the
-        plasma-integration duplicates, and `.mpd` instances. Track the active
-        player.
-      - Position: read `Position` while playing, at `resources.updateInterval`,
-        exactly like the QML Timer (no timer while paused).
-    - Bar Media widget:
-      - Cleaned title • artist, and the circular progress with
-        `pause`/`music_note`.
-      - Middle click toggles play, Back/Forward/Right buttons go to
-        previous/next, left click toggles `mediaControlsOpen`.
-      - IPC `mpris playPause|previous|next|pauseAll|state` (the QML IpcHandler).
-    - Memory: player metadata strings only. Art URLs are not fetched in this
-      module.
+15. **D-Bus core and MPRIS** (`services/MprisController.qml`, `modules/ii/bar/Media.qml`). **Done.**
+    - `src/services/dbus`: one sd-bus user-bus connection (Meson: `libelogind`, else
+      `libsystemd`), opened with the first bar or `mpris` command. Its fd, events and
+      timeout are in the main `poll()`. No thread, no polling.
+      - Calls never auto-start a service, so `playerctld` is not launched by us.
+      - If the bus goes away, the players are dropped and the daemon runs on. It does
+        not reconnect.
+    - `src/services/mpris`: three match rules (`NameOwnerChanged` for the
+      `org.mpris.MediaPlayer2` names, `PropertiesChanged`, `Seeked`).
+      - Active player as in MprisController: the last one whose state changed, else
+        the first. `isRealPlayer` and `media.filterDuplicatePlayers` only filter the
+        list for the popup (15b), as in the QML; `mpris state` marks the duplicates.
+      - **Position is not polled.** This entry used to say it was read at
+        `resources.updateInterval`; Quickshell only computes it locally. It is asked
+        for on a state change, again 100 ms later, and on a new track; `Seeked` sets
+        it. The bar's resource refresh (same interval) moves the circle.
+    - Bar Media widget: cleaned title • artist, circular progress with
+      `pause`/`music_note`. Middle click plays or pauses, Back goes to the previous
+      track, Forward or Right to the next, Left toggles `mediaControlsOpen` (shows
+      nothing until 15b).
+    - Swap is forced visible only without a player; CPU also when the title is empty.
+    - Centred text that is cut off is now really centred, as in Qt (`drawText`, so
+      this applies everywhere).
+    - IPC: `mpris playPause|previous|next|pauseAll|state`.
+    - **Deviations:**
+      - Long titles can be cut one letter earlier than in Qt (Pango rounds glyph widths).
+      - CJK text uses Pango's fallback font, which can differ from Qt's (all modules).
+      - HTML tags in a title are shown as text; Qt would interpret them.
+      - Resources appear and disappear without the QML's slide.
+    - **Tests:** new `mpris` suite on a private `dbus-daemon` with mock players (16
+      suites pass). Live in a nested Hyprland against the QML widget with the same
+      mock player: same texts and same active player in all 11 steps. All five mouse
+      buttons and the IPC commands checked.
+    - **Memory** (debug build, bar shown, median of 4 runs, kB; runs vary by up to
+      about 1,000):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Before (Module 14) | 33,978 | 6,878 |
+      | No player | 35,058 | 6,936 |
+      | Playing | 35,108 | 6,836 |
+      | Player closed | 35,108 | 6,836 |
+
+      - The extra RSS is mostly shared library pages; private memory grew by
+        about 0.2 MB.
+      - 0 D-Bus reads in 6 s of playback; 1–3 CPU ticks per 6 s, as before.
+      - Strings are cut at 1,024 bytes, at most 32 players, no art URLs kept.
 15b. **Media controls popup** (`modules/ii/mediaControls`, `Super+M`
     `mediaControlsToggle`): a lazy layer surface with the player card, art
     (downloaded to a bounded cache, decoded at display size and freed on close),

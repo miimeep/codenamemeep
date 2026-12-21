@@ -49,12 +49,13 @@ struct BarInputs {
     std::vector<std::string> layoutCodes;
     std::string layoutCode;
 
-    // MprisController.activePlayer (none until D-Bus lands; see PLAN.md).
+    // MprisController.activePlayer. The title as sent by the player.
     bool mediaHasPlayer = false;
     bool mediaPlaying = false;
     double mediaProgress = 0;
     std::string mediaTitle;
     std::string mediaArtist;
+    std::string mediaCleanTitle;  // cleanMusicTitle(mediaTitle): the text shown
 };
 
 enum class UtilKind { ScreenSnip, ScreenRecord, ColorPicker, Keyboard, Mic, DarkMode, PerformanceProfile };

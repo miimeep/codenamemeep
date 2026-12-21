@@ -130,7 +130,7 @@ BarLayout computeBarLayout(const SettingsStore& config,
              "bar.resources.memoryWarningThreshold", 95},
             {"swap_horiz", in.resources.swapUsedPercentage,
              (config.getBool("bar.resources.alwaysShowSwap", true) && in.resources.swapUsedPercentage > 0)
-                 || noTrack || alwaysShowAll,
+                 || !in.mediaHasPlayer || alwaysShowAll,
              "bar.resources.swapWarningThreshold", 85},
             {"planner_review", in.resources.cpuUsage,
              config.getBool("bar.resources.alwaysShowCpu", true) || noTrack || alwaysShowAll,

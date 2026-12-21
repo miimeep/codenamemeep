@@ -53,7 +53,9 @@
 #include "overlay/widgets.h"
 #include "services/booru.h"
 #include "services/brightness.h"
+#include "services/dbus.h"
 #include "services/idle.h"
+#include "services/mpris.h"
 #include "services/nightlight.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
@@ -493,6 +495,10 @@ struct App {
     // Module 11: the Settings app window (and its About page) while open.
     std::unique_ptr<SettingsSurface> settings;
 
+    // Module 15: opened with the first bar (or `mpris` IPC command).
+    SessionBus bus;
+    std::unique_ptr<Mpris> mpris;
+
     AudioInfo audio;
     StreamProcess pactlSubscribe;
     std::string pactlBuffer;
@@ -535,6 +541,16 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
     in.audio = app.audio;
     in.layoutCodes = app.xkb.layoutCodes;
     in.layoutCode = app.xkb.currentLayoutCode;
+    if (const MprisPlayer* player = app.mpris ? app.mpris->active() : nullptr) {
+        // Media.qml's position Timer runs at resources.updateInterval, which
+        // is when the resource readings redraw the bar anyway.
+        in.mediaHasPlayer = true;
+        in.mediaPlaying = player->isPlaying();
+        in.mediaProgress = player->progress(Clock::now());
+        in.mediaTitle = player->title;
+        in.mediaCleanTitle = cleanMusicTitle(player->title);
+        in.mediaArtist = player->artist;
+    }
     return in;
 }
 
@@ -664,7 +680,16 @@ bool screenAllowed(const SettingsStore& config, const std::string& name) {
     return false;
 }
 
+void startMpris(App& app) {
+    if (app.mpris) return;
+    app.mpris = std::make_unique<Mpris>(app.bus, [&app] {
+        for (auto& bar : app.bars) bar->needsDraw = true;
+    });
+    if (app.bus.open()) app.mpris->start();
+}
+
 void createBarWindow(App& app, Output& output) {
+    startMpris(app);
     auto bar = std::make_unique<BarWindow>();
     bar->app = &app;
     bar->output = &output;
@@ -1588,6 +1613,10 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
             break;
         case BarRegion::Media:
             if (button == BTN_LEFT) app.mediaControlsOpen = !app.mediaControlsOpen;
+            if (!app.mpris) break;
+            if (button == BTN_MIDDLE) app.mpris->togglePlaying();
+            else if (button == BTN_SIDE) app.mpris->previous();  // Qt.BackButton
+            else if (button == BTN_EXTRA || button == BTN_RIGHT) app.mpris->next();
             break;
         default:
             break;
@@ -3034,6 +3063,32 @@ bool pactlRelevant(const std::string& line) {
 
 // ---------------------------------------------------------------- IPC
 
+// MprisController's IpcHandler, plus `state`.
+std::string mprisCommand(App& app, const std::string& command) {
+    startMpris(app);
+    Mpris& mpris = *app.mpris;
+    if (command == "playPause") mpris.togglePlaying();
+    else if (command == "previous") mpris.previous();
+    else if (command == "next") mpris.next();
+    else if (command == "pauseAll") mpris.pauseAll();
+    else if (command == "state") {
+        const MprisPlayer* active = mpris.active();
+        const auto now = Clock::now();
+        std::ostringstream out;
+        out << "bus=" << (app.bus.get() ? "connected" : "none") << "\nactive=" << (active ? active->name : "none") << "\n";
+        const auto real = mpris.players(app.config.getBool("media.filterDuplicatePlayers", true));
+        for (const MprisPlayer* p : mpris.players(false)) {
+            const char* states[] = {"Stopped", "Playing", "Paused"};
+            out << p->name << (std::find(real.begin(), real.end(), p) == real.end() ? " (duplicate)" : "") << " "
+                << states[static_cast<int>(p->state)] << " " << p->positionSeconds(now) << "/" << p->lengthSeconds(now)
+                << " toggle=" << p->canTogglePlaying() << " previous=" << p->canGoPrevious()
+                << " next=" << p->canGoNext() << "\n  title=" << p->title << "\n  artist=" << p->artist << "\n";
+        }
+        return out.str();
+    } else return "unknown mpris command\n";
+    return "ok\n";
+}
+
 std::string trimLine(const std::string& text) {
     const size_t end = text.find_first_of("\r\n");
     return end == std::string::npos ? text : text.substr(0, end);
@@ -3681,6 +3736,7 @@ std::string handleCommand(App& app, const std::string& command) {
         booruService(app).triggerTagSearch(command.substr(11));
         return "ok\n";
     }
+    if (command.compare(0, 6, "mpris ") == 0) return mprisCommand(app, afterPrefix(command, "mpris "));
     if (command == "wallpaper state") return wallpaperSummary(app);
     if (command == "booru suggestions") {
         std::string out = "query=" + app.booruSuggestionQuery + "\n";
@@ -3786,6 +3842,7 @@ void printUsage() {
         "  idle state | idle toggle | idle on | idle off\n"
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
         "  sysinfo | wallpaper state\n"
+        "  mpris state | mpris playPause | mpris previous | mpris next | mpris pauseAll\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "\n"
         "environment:\n"
@@ -4033,6 +4090,7 @@ int main(int argc, char** argv) {
             if (app.overlay) app.overlay->audioChanged();
         }
 
+        if (app.mpris) app.mpris->tick(now);
         syncWallpapers(app, now);
         for (auto& bar : app.bars) {
             if (bar->needsDraw) drawBar(app, *bar);
@@ -4055,6 +4113,8 @@ int main(int argc, char** argv) {
         };
         consider(app.config.waitMs(now));
         consider(app.files.timeoutMs(now));
+        consider(app.bus.timeoutMs(now));
+        if (app.mpris) consider(app.mpris->timeoutMs(now));
         consider(app.persistent.waitMs(now));
         {
             const long long msIntoTick = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -4098,8 +4158,9 @@ int main(int argc, char** argv) {
             {app.netlinkFd, POLLIN, 0},
             {app.pactlSubscribe.fd(), POLLIN, 0},
             {app.files.fd(), POLLIN, 0},
+            {app.bus.fd(), app.bus.events(), 0},
         };
-        constexpr size_t kBooruFds = 7;
+        constexpr size_t kBooruFds = 8;
         if (app.booru) app.booru->appendPollFds(fds);
         const size_t previewFds = fds.size();
         if (app.previews) app.previews->appendPollFds(fds);
@@ -4193,6 +4254,11 @@ int main(int argc, char** argv) {
             if (!app.networkDirty) app.networkDue = Clock::now() + kNetworkDebounce;
             app.networkDirty = true;
         }
+        if (app.bus.get() && !app.bus.process()) {  // also runs its timeouts
+            std::fputs("codenamemeep: session bus connection lost\n", stderr);
+            app.mpris->clear();
+            app.bus.close();
+        }
         if (fds[6].revents & POLLIN) app.files.readEvents(Clock::now());
         if (fds[5].revents & (POLLIN | POLLHUP | POLLERR)) {
             consumeStream(app.pactlSubscribe, app.pactlBuffer, app.audioDirty, app.audioDue, kAudioDebounce,
@@ -4214,6 +4280,8 @@ int main(int argc, char** argv) {
     if (app.cursorRestorePending) {
         hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
     }
+    app.mpris.reset();
+    app.bus.close();
     destroySidebarLeft(app);
     destroyOverlayWindow(app);
     destroyIdleWindow(app);
