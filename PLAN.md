@@ -1444,22 +1444,56 @@ Audit findings that several modules rely on:
       cost 3.9 s of CPU, against 1.3 s in Module 12 (debug build), which drew one
       frame each. A higher refresh rate costs more. Follow-up: repaint only the
       moving section.
-14. **Wallpaper.** `modules/ii/background/Background.qml`: qs draws the wallpaper
-    itself (`quickshell:background`, Bottom layer, `ExclusionMode.Ignore`,
-    PreserveAspectCrop). Videos are played by `mpvpaper`, started by `switchwall.sh`,
-    with `background.thumbnailPath` as the still image.
-    - One layer surface per output. The image `background.wallpaperPath` (or the
-      thumbnail for a video) is decoded once (JPEG/PNG/WebP decoders already
-      linked), scaled and cropped to the output size, and the source is freed at
-      once. Keep a single output-sized buffer; re-render only on output, config or
-      file change.
-    - Watch `config.json` (already watched) for `wallpaperPath` changes, as
-      switchwall.sh writes them.
-    - The user's config: parallax off, clock/weather widgets off, lock blur off,
-      work safety off. Port those paths only as config-gated follow-ups.
-      `hideWhenFullscreen` hides the surface over a fullscreen workspace.
-    - Memory: about 8 MB of shm per 1920×1080 output while shown, the price of a
-      wallpaper. Report it against qs.
+14. **Wallpaper.** DONE. `modules/ii/background/Background.qml` + `StyledImage.qml`.
+    - **Surface:** one per output, `quickshell:background`, Bottom layer, all
+      edges, exclusive zone -1, no input. It exists only while there is a picture.
+    - **Picture** (`src/services/wallpaper`):
+      - `background.wallpaperPath`, scaled to cover and centred, times
+        `parallax.workspaceZoom`. EXIF orientation is ignored, as in the QML.
+      - A video shows nothing: the QML's image has opacity 0 then, and mpvpaper
+        shows below. (This entry used to say the thumbnail is drawn.)
+      - Missing or unreadable file: fades out, and the surface goes.
+    - **Decoding** (`src/ui/cover`): a helper process (`/proc/self/exe
+      --decode-wallpaper`) scales row by row into a memfd of the output's native
+      size. JPEG, PNG and WebP natively; other formats through `magick`.
+      - No full-size bitmap, except for interlaced PNG and libwebp's own buffers;
+        those end with the helper. Peak 19–28 MB, 24–232 ms (release build,
+        1920×1080 target; the slowest is a 21 MB PNG).
+      - The daemon never maps the pixels. It drops the buffer as soon as the
+        compositor releases it, so the only copy is the compositor's texture.
+    - **Fade:** elementMoveEnter (400 ms). The old picture fades while the new one
+      loads, then the new one fades in from there, as measured in Qt.
+      `wp_alpha_modifier_v1` does it, paced by frame callbacks, with no repaint.
+      Hyprland needs damage on each step, or it stops answering the callbacks.
+    - **hideWhenFullscreen:** alpha 0 while the output's active workspace has a
+      fullscreen window. The QML unmaps the window; that would need a new decode here.
+    - **Switching:** `config.json` was not watched before, despite what this entry
+      said. `src/foundation/watch` is one inotify fd in `poll()` for `config.json`
+      (50 ms delay) and `colors.json` (100 ms), so a `switchwall.sh` run updates
+      picture and colours, and any outside config edit applies live. A broken
+      config file leaves the current values alone.
+    - IPC: `wallpaper state`.
+    - **Deviations / follow-ups** (all off in the user's config):
+      - No workspace/sidebar parallax movement, clock or weather widgets, or lock
+        blur.
+      - Work safety's wallpaper hiding is **not** implemented (it needs the
+        network name). `workSafety.enable.wallpaper` has no effect yet.
+      - AVIF needs an ImageMagick with AVIF support (this machine's has none).
+      - Without `wp_alpha_modifier_v1`: no fade and no hiding.
+    - **Tests:** new `wallpaper` suite (15 suites pass). Live in a nested Hyprland:
+      all formats, scale 1.5 and 2, rotation, fullscreen, monitor added and removed
+      (also while loading). The result matches Qt's render without any shift.
+    - **Memory** (debug build, bar disabled, kB):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | No wallpaper | 13,184 | 1,340 |
+      | With wallpaper (1920×1080) | 13,188 | 1,344 |
+      | After 1 switch | 13,188 | 1,344 |
+      | After 19 switches, then 16 rapid ones | 13,192 | 1,348 |
+
+      - 0–1 CPU ticks per 5 s idle, 1 thread, no helper or memfd left over.
+      - The compositor holds the texture (about 8 MB per 1920×1080 output).
 15. **D-Bus core and MPRIS** (`services/MprisController.qml`, `modules/ii/bar/Media.qml`).
     - `src/services/dbus`: one sd-bus user-bus connection, opened lazily by the first
       service that needs it, with its fd/events/timeout in `poll()`. Match rules

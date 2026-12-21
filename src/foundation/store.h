@@ -23,6 +23,10 @@ public:
               const std::filesystem::path& defaultsFile,
               int delayMs = kDefaultDelayMs);
     bool reload();
+    // After another program changed the file (FileView.watchChanges): takes the
+    // new values and returns true if they differ. A missing or unparsable file
+    // leaves the current values alone, so they are never saved over with defaults.
+    bool reloadExternal();
 
     bool loaded() const { return loaded_; }
     const json& root() const { return data_; }

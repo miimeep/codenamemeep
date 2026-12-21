@@ -40,6 +40,7 @@ HyprWindow windowFromJson(const json& value) {
     window.address = stringOr(value, "address");
     window.windowClass = stringOr(value, "class");
     window.title = stringOr(value, "title");
+    window.fullscreen = (intOr(value, "fullscreen", 0) & 2) != 0;
     if (const auto ws = value.find("workspace"); ws != value.end()) window.workspace = intOr(*ws, "id", 0);
     if (const auto size = value.find("size"); size != value.end() && size->is_array() && size->size() >= 2
         && (*size)[0].is_number() && (*size)[1].is_number()) {

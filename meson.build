@@ -23,8 +23,9 @@ global_shortcuts_xml = hyprland_protocols_dir / 'protocols/hyprland-global-short
 
 generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
+alpha_modifier_xml = wayland_protocols_dir / 'staging/alpha-modifier/alpha-modifier-v1.xml'
 idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, viewporter_xml, idle_inhibit_xml]
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -51,6 +52,7 @@ foundation_sources = files(
   'src/foundation/persistent.cpp',
   'src/foundation/i18n.cpp',
   'src/foundation/sysinfo.cpp',
+  'src/foundation/watch.cpp',
 )
 
 foundation = static_library('foundation',
@@ -70,6 +72,8 @@ foundation_dep = declare_dependency(
 # Preview decoding only (scaled decodes); PNG goes through cairo.
 libjpeg = dependency('libjpeg')
 libwebp = dependency('libwebp')
+# Wallpaper decoding row by row (cairo's own PNG reader holds the full image).
+libpng = dependency('libpng')
 # GIF playback (FloatingImage's AnimatedImage); giflib ships no pkg-config file.
 giflib = dependency('giflib', required: false)
 if not giflib.found()
@@ -78,15 +82,15 @@ endif
 ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
   'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
-  'src/ui/anim.cpp', 'src/ui/effects.cpp'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, giflib],
+  'src/ui/anim.cpp', 'src/ui/effects.cpp', 'src/ui/cover.cpp'),
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, libpng, giflib],
   include_directories: include_directories('src'),
 )
 
 ui_dep = declare_dependency(
   link_with: ui_lib,
   include_directories: include_directories('src'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, giflib],
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, libpng, giflib],
 )
 
 glib = dependency('glib-2.0')
@@ -95,7 +99,7 @@ services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
-  'src/services/shortcuts.cpp'),
+  'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib],
   include_directories: include_directories('src'),
 )
@@ -107,7 +111,6 @@ services_dep = declare_dependency(
 )
 
 bar_sources = files(
-  'src/bar/hyprland.cpp',
   'src/bar/layout.cpp',
   'src/bar/render.cpp',
   'src/bar/svgicon.cpp',
@@ -274,3 +277,9 @@ anim_test = executable('anim-test',
   cpp_args: ['-DCODENAMEME_SOURCE_ROOT="@0@"'.format(meson.project_source_root())],
 )
 test('anim', anim_test)
+
+wallpaper_test = executable('wallpaper-test',
+  'tests/wallpaper_test.cpp',
+  dependencies: [services_dep],
+)
+test('wallpaper', wallpaper_test)

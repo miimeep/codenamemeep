@@ -27,6 +27,7 @@ struct HyprWindow {
     int workspace = 0;
     double width = 0;
     double height = 0;
+    bool fullscreen = false;  // Toplevel.fullscreen (not merely maximised)
 };
 
 struct HyprlandSnapshot {

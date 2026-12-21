@@ -149,6 +149,21 @@ bool SettingsStore::reload() {
     return load(file_, defaultsFile_, delayMs_);
 }
 
+bool SettingsStore::reloadExternal() {
+    const auto read = [](const fs::path& path) {
+        std::ifstream in(path);
+        return in ? json::parse(in, nullptr, false) : json(json::value_t::discarded);
+    };
+    json user = read(file_);
+    if (!user.is_object()) return false;
+    const json defaults = read(defaultsFile_);
+    if (defaults.is_object()) mergeDefaults(user, defaults);
+    if (user == data_) return false;  // our own write
+    data_ = std::move(user);
+    dirty_ = false;
+    return true;
+}
+
 const json* SettingsStore::find(std::string_view dotted) const {
     const json* node = &data_;
     for (const auto& part : splitKey(dotted)) {

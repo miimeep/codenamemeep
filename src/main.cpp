@@ -46,6 +46,7 @@
 #include "foundation/paths.h"
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
+#include "foundation/watch.h"
 #include "overlay/appicons.h"
 #include "overlay/floatingimage.h"
 #include "overlay/overlay.h"
@@ -57,11 +58,13 @@
 #include "services/audioconvert.h"
 #include "services/previews.h"
 #include "services/shortcuts.h"
+#include "services/wallpaper.h"
 #include "settings/settings.h"
 #include "sidebar/anime.h"
 #include "sidebar/converter.h"
 #include "sidebar/left.h"
 #include "sidebar/left_render.h"
+#include "ui/anim.h"
 #include "ui/keyboard.h"
 #include "ui/paint.h"
 #include "ui/shm.h"
@@ -77,6 +80,7 @@ using namespace codenamemeep;
 #include "hyprland-focus-grab-v1-client-protocol.h"
 #include "hyprland-global-shortcuts-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
+#include "alpha-modifier-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 
 namespace {
@@ -126,6 +130,9 @@ struct Output {
     wl_output* output = nullptr;
     std::string name;
     int32_t scale = 1;
+    int32_t modeWidth = 0;  // current mode, before the transform
+    int32_t modeHeight = 0;
+    int32_t transform = WL_OUTPUT_TRANSFORM_NORMAL;
     bool done = false;
 };
 
@@ -285,6 +292,40 @@ struct IdleWindow {
     bool closed = false;
 };
 
+// Background.qml: one record per output. The surface exists only while there
+// is a picture; the pixels belong to the compositor once it has read them, so
+// nothing full-screen stays in the daemon. Takes no input.
+struct WallpaperWindow {
+    App* app = nullptr;
+    Output* output = nullptr;
+    wl_surface* surface = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    wp_viewport* viewport = nullptr;
+    wp_alpha_modifier_surface_v1* alpha = nullptr;
+    wl_callback* frame = nullptr;
+    std::vector<wl_buffer*> buffers;  // attached, not yet released
+    bool configured = false;
+    bool resized = false;
+    bool closed = false;
+    bool mapped = false;
+    uint32_t width = 0;
+    uint32_t height = 0;
+
+    // The picture last asked for, and its decoding.
+    bool requested = false;
+    WallpaperSource source;
+    int pixelWidth = 0;
+    int pixelHeight = 0;
+    std::unique_ptr<WallpaperDecoder> decoder;
+    int memory = -1;  // decoded, waiting for the surface
+    bool failed = false;
+
+    // StyledImage's opacity: 0 while loading, then 1 (elementMoveEnter).
+    Tween opacity;
+    bool hidden = false;  // hideWhenFullscreen
+    uint32_t appliedAlpha = UINT32_MAX;
+};
+
 struct Seat {
     App* app = nullptr;
     wl_seat* seat = nullptr;
@@ -334,10 +375,12 @@ struct App {
     wl_data_device_manager* dataDeviceManager = nullptr;
     wl_subcompositor* subcompositor = nullptr;
     wp_viewporter* viewporter = nullptr;
+    wp_alpha_modifier_v1* alphaModifier = nullptr;
     zwp_idle_inhibit_manager_v1* idleInhibitManager = nullptr;
     hyprland_global_shortcuts_manager_v1* shortcutManager = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<BarWindow>> bars;
+    std::vector<std::unique_ptr<WallpaperWindow>> wallpapers;  // Module 14
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
     std::vector<std::unique_ptr<Seat>> seats;
     bool running = true;
@@ -346,6 +389,7 @@ struct App {
     Config config;
     Persistent persistent;
     Theme theme;
+    FileWatcher files;  // config.json and colors.json
     Translation translation;
     std::unique_ptr<BarRenderer> renderer;
     SystemInfo systemInfo;  // SystemInfo.qml, read once at startup
@@ -669,6 +713,209 @@ void syncBars(App& app) {
                                         [&](const auto& bar) { return bar->output == output.get(); });
         if (!exists) createBarWindow(app, *output);
     }
+}
+
+// ---------------------------------------------------------------- wallpaper
+
+void wallpaperBufferRelease(void* data, wl_buffer* buffer) {
+    // The compositor has its copy: free ours (the memfd goes with it).
+    auto& win = *static_cast<WallpaperWindow*>(data);
+    std::erase(win.buffers, buffer);
+    wl_buffer_destroy(buffer);
+}
+const wl_buffer_listener kWallpaperBufferListener = {wallpaperBufferRelease};
+
+void wallpaperFrameDone(void* data, wl_callback* callback, uint32_t) {
+    wl_callback_destroy(callback);
+    static_cast<WallpaperWindow*>(data)->frame = nullptr;  // the loop calls syncWallpapers()
+}
+const wl_callback_listener kWallpaperFrameListener = {wallpaperFrameDone};
+
+void wallpaperConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<WallpaperWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.resized = true;
+}
+void wallpaperClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<WallpaperWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kWallpaperLayerListener = {wallpaperConfigure, wallpaperClosed};
+
+void dropWallpaperDecode(WallpaperWindow& win) {
+    win.decoder.reset();  // ends a running helper
+    if (win.memory >= 0) close(win.memory);
+    win.memory = -1;
+}
+
+void destroyWallpaperSurface(WallpaperWindow& win) {
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.alpha) wp_alpha_modifier_surface_v1_destroy(win.alpha);
+    if (win.viewport) wp_viewport_destroy(win.viewport);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    if (win.surface) wl_surface_destroy(win.surface);
+    for (wl_buffer* buffer : win.buffers) wl_buffer_destroy(buffer);
+    win.buffers.clear();
+    win.frame = nullptr;
+    win.alpha = nullptr;
+    win.viewport = nullptr;
+    win.layer = nullptr;
+    win.surface = nullptr;
+    win.configured = win.resized = win.closed = win.mapped = false;
+    win.appliedAlpha = UINT32_MAX;
+}
+
+void createWallpaperSurface(App& app, WallpaperWindow& win) {
+    win.surface = wl_compositor_create_surface(app.compositor);
+    win.viewport = wp_viewporter_get_viewport(app.viewporter, win.surface);
+    if (app.alphaModifier) win.alpha = wp_alpha_modifier_v1_get_surface(app.alphaModifier, win.surface);
+    win.layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win.surface, win.output->output,
+                                                      ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM, "quickshell:background");
+    zwlr_layer_surface_v1_add_listener(win.layer, &kWallpaperLayerListener, &win);
+    zwlr_layer_surface_v1_set_anchor(win.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                    | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                    | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_exclusive_zone(win.layer, -1);  // ExclusionMode.Ignore
+    wl_region* none = wl_compositor_create_region(app.compositor);
+    wl_surface_set_input_region(win.surface, none);
+    wl_region_destroy(none);
+    wl_surface_commit(win.surface);
+}
+
+// Hands the decoded pixels to the compositor. Needs a configured surface.
+bool attachWallpaper(App& app, WallpaperWindow& win, bool opaque) {
+    const int32_t stride = win.pixelWidth * 4;
+    wl_shm_pool* pool = wl_shm_create_pool(app.shm, win.memory, stride * win.pixelHeight);
+    wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, win.pixelWidth, win.pixelHeight, stride,
+                                                  opaque ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(win.memory);
+    win.memory = -1;
+    if (!buffer) return false;
+    wl_buffer_add_listener(buffer, &kWallpaperBufferListener, &win);
+    win.buffers.push_back(buffer);
+    wl_surface_attach(win.surface, buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, win.pixelWidth, win.pixelHeight);
+    win.mapped = true;
+    return true;
+}
+
+void updateWallpaper(App& app, WallpaperWindow& win, Clock::time_point now) {
+    if (win.closed) {  // recreated below if the output is still there
+        destroyWallpaperSurface(win);
+        dropWallpaperDecode(win);
+        win.requested = false;
+        return;
+    }
+    const Output& output = *win.output;
+    const bool turned = output.transform % 2 != 0;  // 90/270 degrees
+    const int pixelWidth = turned ? output.modeHeight : output.modeWidth;
+    const int pixelHeight = turned ? output.modeWidth : output.modeHeight;
+    const AnimationSpec& fade = app.theme.animation.elementMoveEnter;
+    WallpaperSource source = wallpaperSource(app.config);
+    if (!win.requested || !(source == win.source) || pixelWidth != win.pixelWidth || pixelHeight != win.pixelHeight) {
+        dropWallpaperDecode(win);
+        win.requested = true;
+        win.failed = false;
+        win.source = std::move(source);
+        win.pixelWidth = pixelWidth;
+        win.pixelHeight = pixelHeight;
+        // Image.Loading: the old picture stays and fades until the new one is ready.
+        if (win.mapped) win.opacity.animateTo(0, fade, now);
+        else win.opacity.jump(0);
+        if (!win.source.path.empty()) {
+            if (!win.surface) createWallpaperSurface(app, win);
+            win.decoder = std::make_unique<WallpaperDecoder>();
+            if (!win.decoder->start(win.source.path, pixelWidth, pixelHeight, win.source.zoom)) {
+                win.decoder.reset();
+                win.failed = true;
+            }
+        }
+    }
+    if (!win.surface) return;
+
+    bool commit = false;
+    if (win.memory >= 0 && win.configured) {
+        const bool opaque = win.decoder->opaque();
+        win.decoder.reset();
+        if (attachWallpaper(app, win, opaque)) {
+            win.opacity.animateTo(1, fade, now);  // Image.Ready
+            commit = true;
+        }
+    }
+    if (win.resized && win.mapped && win.width > 0 && win.height > 0) {
+        wp_viewport_set_destination(win.viewport, static_cast<int32_t>(win.width), static_cast<int32_t>(win.height));
+        win.resized = false;
+        commit = true;
+    }
+    const bool leaving = (win.source.path.empty() || win.failed);
+    if (leaving && (!win.mapped || !win.alpha || !win.opacity.running(now))) {
+        destroyWallpaperSurface(win);
+        return;
+    }
+    if (!win.mapped) return;
+
+    if (win.alpha && (commit || !win.frame)) {
+        win.hidden = wallpaperHidden(app.config, app.hypr, output.name);
+        const double value = win.hidden ? 0 : win.opacity.value(now);
+        const auto alpha = static_cast<uint32_t>(std::llround(std::clamp(value, 0.0, 1.0) * UINT32_MAX));
+        if (alpha != win.appliedAlpha) {
+            wp_alpha_modifier_surface_v1_set_multiplier(win.alpha, alpha);
+            // Hyprland repaints (and answers the frame callback) only for damage.
+            wl_surface_damage_buffer(win.surface, 0, 0, win.pixelWidth, win.pixelHeight);
+            win.appliedAlpha = alpha;
+            commit = true;
+        }
+        if (!win.hidden && !win.frame && win.opacity.running(now)) {
+            win.frame = wl_surface_frame(win.surface);
+            wl_callback_add_listener(win.frame, &kWallpaperFrameListener, &win);
+            commit = true;
+        }
+    }
+    if (commit) wl_surface_commit(win.surface);
+}
+
+void destroyWallpaper(WallpaperWindow& win) {
+    destroyWallpaperSurface(win);
+    dropWallpaperDecode(win);
+}
+
+// Variants over Quickshell.screens. Cheap when nothing changed, so it runs on
+// every pass of the loop, like syncBars().
+void syncWallpapers(App& app, Clock::time_point now) {
+    if (!app.viewporter) return;
+    std::erase_if(app.wallpapers, [](const auto& win) {
+        if (win->output) return false;
+        destroyWallpaper(*win);
+        return true;
+    });
+    for (auto& output : app.outputs) {
+        if (!output->done || output->modeWidth <= 0 || output->modeHeight <= 0) continue;
+        auto it = std::find_if(app.wallpapers.begin(), app.wallpapers.end(),
+                               [&](const auto& win) { return win->output == output.get(); });
+        if (it == app.wallpapers.end()) {
+            auto win = std::make_unique<WallpaperWindow>();
+            win->app = &app;
+            win->output = output.get();
+            it = app.wallpapers.insert(app.wallpapers.end(), std::move(win));
+        }
+        updateWallpaper(app, **it, now);
+    }
+}
+
+std::string wallpaperSummary(const App& app) {
+    std::ostringstream out;
+    for (const auto& win : app.wallpapers) {
+        out << (win->output ? win->output->name : "gone") << ": "
+            << (win->source.path.empty() ? "none" : win->failed ? "unreadable" : win->decoder ? "loading" : "shown")
+            << " surface=" << (win->mapped ? "mapped" : win->surface ? "waiting" : "none") << " pixels=" << win->pixelWidth
+            << "x" << win->pixelHeight << " logical=" << win->width << "x" << win->height
+            << " alpha=" << static_cast<double>(win->appliedAlpha) / UINT32_MAX << (win->hidden ? " hidden" : "")
+            << " buffers=" << win->buffers.size() << "\n" << "path=" << win->source.path << "\n";
+    }
+    return out.str();
 }
 
 // ---------------------------------------------------------------- left sidebar
@@ -2595,8 +2842,15 @@ const wl_seat_listener kSeatListener = {seatCapabilities, seatName};
 
 // ---------------------------------------------------------------- outputs
 
-void outputGeometry(void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t) {}
-void outputMode(void*, wl_output*, uint32_t, int32_t, int32_t, int32_t) {}
+void outputGeometry(void* data, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*,
+                    int32_t transform) {
+    static_cast<Output*>(data)->transform = transform;
+}
+void outputMode(void* data, wl_output*, uint32_t flags, int32_t width, int32_t height, int32_t) {
+    if (!(flags & WL_OUTPUT_MODE_CURRENT)) return;
+    static_cast<Output*>(data)->modeWidth = width;
+    static_cast<Output*>(data)->modeHeight = height;
+}
 void outputDone(void* data, wl_output*) {
     static_cast<Output*>(data)->done = true;
 }
@@ -2636,6 +2890,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
         app.subcompositor = static_cast<wl_subcompositor*>(wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
     } else if (std::strcmp(iface, wp_viewporter_interface.name) == 0) {
         app.viewporter = static_cast<wp_viewporter*>(wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
+    } else if (std::strcmp(iface, wp_alpha_modifier_v1_interface.name) == 0) {
+        app.alphaModifier = static_cast<wp_alpha_modifier_v1*>(
+            wl_registry_bind(registry, name, &wp_alpha_modifier_v1_interface, 1));
     } else if (std::strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name) == 0) {
         app.shortcutManager = static_cast<hyprland_global_shortcuts_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_global_shortcuts_manager_v1_interface, 1));
@@ -2666,6 +2923,11 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
         for (auto& bar : app.bars) {
             if (bar->output == it->get()) bar->output = nullptr;
         }
+        std::erase_if(app.wallpapers, [&](const auto& win) {
+            if (win->output != it->get()) return false;
+            destroyWallpaper(*win);
+            return true;
+        });
         wl_output_release((*it)->output);
         app.outputs.erase(it);
         syncBars(app);
@@ -2936,6 +3198,29 @@ void configChanged(App& app) {
         app.settings->needsDraw = true;
     }
     markRedraw(app);
+}
+
+// MaterialThemeLoader.reapplyTheme
+void reloadTheme(App& app) {
+    app.theme.applyConfig(app.config);
+    app.theme.loadGenerated(app.paths.generatedColorsFile());
+    app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
+    if (app.settings) app.settings->needsDraw = true;
+    markRedraw(app);
+}
+
+void watchFiles(App& app) {
+    app.files.add(app.paths.configFile(), std::chrono::milliseconds(app.config.delayMs()), [&app] {
+        if (!app.config.reloadExternal()) return;
+        if (app.config.getString("screenRecord.savePath").empty()) {
+            app.config.set("screenRecord.savePath", app.paths.videosDir().string());
+        }
+        configChanged(app);
+        app.files.retry();
+    });
+    app.files.add(app.paths.generatedColorsFile(),
+                  std::chrono::milliseconds(app.config.getInt("hacks.arbitraryRaceConditionDelay", 100)),
+                  [&app] { reloadTheme(app); });
 }
 
 // `imgconv` IPC: state | mode M | format F | drop URL... | dialog | resize |
@@ -3396,6 +3681,7 @@ std::string handleCommand(App& app, const std::string& command) {
         booruService(app).triggerTagSearch(command.substr(11));
         return "ok\n";
     }
+    if (command == "wallpaper state") return wallpaperSummary(app);
     if (command == "booru suggestions") {
         std::string out = "query=" + app.booruSuggestionQuery + "\n";
         for (const BooruTag& tag : app.booruSuggestions) out += tag.name + " " + tag.count + "\n";
@@ -3425,12 +3711,7 @@ std::string handleCommand(App& app, const std::string& command) {
         return out;
     }
     if (command == "theme reload") {
-        app.theme.applyConfig(app.config);
-        app.theme.loadGenerated(app.paths.generatedColorsFile());
-        app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false),
-                                         app.theme.m3colors.darkmode);
-        if (app.settings) app.settings->needsDraw = true;
-        markRedraw(app);
+        reloadTheme(app);
         return "ok\n";
     }
     if (command.compare(0, 6, "theme ") == 0) {
@@ -3504,7 +3785,7 @@ void printUsage() {
         "  nightlight state | nightlight toggle | nightlight on | nightlight off | nightlight gamma N\n"
         "  idle state | idle toggle | idle on | idle off\n"
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
-        "  sysinfo\n"
+        "  sysinfo | wallpaper state\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "\n"
         "environment:\n"
@@ -3576,6 +3857,7 @@ int msUntil(Clock::time_point now, Clock::time_point when) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], kDecodeWallpaperArg) == 0) return decodeWallpaperMain(argc, argv);
     if (argc > 1) return clientMain(argc, argv);
     if (alreadyRunning()) {
         std::puts("codenamemeep is already running");
@@ -3640,6 +3922,8 @@ int main(int argc, char** argv) {
     app.pactlSubscribe.start({"pactl", "subscribe"});
     syncBars(app);
 
+    watchFiles(app);
+
     const int ipcFd = listenSocket();
     if (ipcFd < 0) std::fputs("codenamemeep: could not open the IPC socket\n", stderr);
 
@@ -3653,6 +3937,7 @@ int main(int argc, char** argv) {
 
     while (app.running) {
         const Clock::time_point now = Clock::now();
+        app.files.tick(now);
         app.config.flushDue(now);  // Config.qml readWriteDelay
         app.persistent.flushDue(now);
 
@@ -3748,6 +4033,7 @@ int main(int argc, char** argv) {
             if (app.overlay) app.overlay->audioChanged();
         }
 
+        syncWallpapers(app, now);
         for (auto& bar : app.bars) {
             if (bar->needsDraw) drawBar(app, *bar);
         }
@@ -3768,6 +4054,7 @@ int main(int argc, char** argv) {
             if (ms >= 0 && (timeout < 0 || ms < timeout)) timeout = ms;
         };
         consider(app.config.waitMs(now));
+        consider(app.files.timeoutMs(now));
         consider(app.persistent.waitMs(now));
         {
             const long long msIntoTick = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3810,8 +4097,9 @@ int main(int argc, char** argv) {
             {app.hyprEventsFd, POLLIN, 0},
             {app.netlinkFd, POLLIN, 0},
             {app.pactlSubscribe.fd(), POLLIN, 0},
+            {app.files.fd(), POLLIN, 0},
         };
-        constexpr size_t kBooruFds = 6;
+        constexpr size_t kBooruFds = 7;
         if (app.booru) app.booru->appendPollFds(fds);
         const size_t previewFds = fds.size();
         if (app.previews) app.previews->appendPollFds(fds);
@@ -3833,6 +4121,13 @@ int main(int argc, char** argv) {
         app.nightLightFetch.appendPollFds(fds);
         const size_t shellFds = fds.size();
         for (int fd : app.shellPidfds) fds.push_back({fd, POLLIN, 0});
+        const size_t wallpaperFds = fds.size();
+        std::vector<WallpaperDecoder*> decoders;  // empty unless a picture is loading
+        for (const auto& win : app.wallpapers) {
+            if (!win->decoder || !win->decoder->running()) continue;
+            decoders.push_back(win->decoder.get());
+            win->decoder->appendPollFds(fds);
+        }
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -3848,6 +4143,20 @@ int main(int argc, char** argv) {
         if (wl_display_dispatch_pending(app.display) < 0) break;
         if (fds[0].revents & (POLLERR | POLLHUP)) break;
 
+        if (!decoders.empty()) {
+            // An event above may have dropped a window: match by pointer.
+            for (const auto& win : app.wallpapers) {
+                const auto it = std::find(decoders.begin(), decoders.end(), win->decoder.get());
+                if (!win->decoder || it == decoders.end()) continue;
+                size_t index = wallpaperFds + 2 * static_cast<size_t>(it - decoders.begin());
+                if (!win->decoder->dispatch(fds, index)) continue;
+                win->memory = win->decoder->takeMemory();
+                if (win->memory < 0) {  // Image.Error
+                    win->decoder.reset();
+                    win->failed = true;
+                }
+            }
+        }
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
         if (app.previews) app.previews->dispatch(fds, previewFds);
@@ -3884,6 +4193,7 @@ int main(int argc, char** argv) {
             if (!app.networkDirty) app.networkDue = Clock::now() + kNetworkDebounce;
             app.networkDirty = true;
         }
+        if (fds[6].revents & POLLIN) app.files.readEvents(Clock::now());
         if (fds[5].revents & (POLLIN | POLLHUP | POLLERR)) {
             consumeStream(app.pactlSubscribe, app.pactlBuffer, app.audioDirty, app.audioDue, kAudioDebounce,
                           pactlRelevant);
@@ -3915,6 +4225,8 @@ int main(int argc, char** argv) {
     app.overlay.reset();  // ends a running image download
     for (auto& bar : app.bars) destroyBarWindow(app, *bar);
     app.bars.clear();
+    for (auto& win : app.wallpapers) destroyWallpaper(*win);
+    app.wallpapers.clear();
     for (auto& seat : app.seats) {
         releaseKeyboard(*seat);
         if (seat->pointer) wl_pointer_release(seat->pointer);
@@ -3927,6 +4239,7 @@ int main(int argc, char** argv) {
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
     if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
     if (app.viewporter) wp_viewporter_destroy(app.viewporter);
+    if (app.alphaModifier) wp_alpha_modifier_v1_destroy(app.alphaModifier);
     if (app.idleInhibitManager) zwp_idle_inhibit_manager_v1_destroy(app.idleInhibitManager);
     if (app.subcompositor) wl_subcompositor_destroy(app.subcompositor);
     if (app.wmBase) xdg_wm_base_destroy(app.wmBase);
