@@ -33,6 +33,8 @@ public:
     std::filesystem::path booruPreviewsDir() const;
     std::filesystem::path booruDownloadsDir() const;
     std::filesystem::path booruDownloadsNsfwDir() const;
+    // Directories.tempImages, namespaced like the other caches.
+    std::filesystem::path tempImagesDir() const;
 
     // Bundled data (config/state defaults and translations).
     std::filesystem::path dataDir() const;

@@ -20,6 +20,7 @@ struct ShmBuffer {
     int width = 0;
     int height = 0;
     bool busy = false;  // attached and not yet released by the compositor
+    unsigned generation = 0;  // owner's tag for what the pixels hold (partial redraws)
 };
 
 class ShmBufferSet {

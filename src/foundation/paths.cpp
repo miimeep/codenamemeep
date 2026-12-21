@@ -105,4 +105,9 @@ fs::path Paths::iconsDir() const {
     return fs::path(CODENAMEME_SOURCE_ROOT) / "assets" / "icons";
 }
 
+// Directories.tempImages ("/tmp/quickshell/media/images" in the rice).
+fs::path Paths::tempImagesDir() const {
+    return fs::path("/tmp") / "codenamemeep" / "media" / "images";
+}
+
 }  // namespace codenamemeep

@@ -44,6 +44,9 @@
 #include "foundation/paths.h"
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
+#include "overlay/floatingimage.h"
+#include "overlay/overlay.h"
+#include "overlay/widgets.h"
 #include "services/booru.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
@@ -64,6 +67,7 @@ using namespace codenamemeep;
 #undef namespace
 #include "xdg-shell-client-protocol.h"
 #include "hyprland-focus-grab-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 
 namespace {
 
@@ -115,7 +119,7 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -143,6 +147,10 @@ struct Surface {
     double axisAccumulatorX = 0;  // horizontal
     double axisDiscrete = 0;      // wheel detents (axis_discrete), vertical
     double axisDiscreteX = 0;
+    // Added to pointer coordinates: the position of the (sub)surface the
+    // pointer entered, for surfaces made of several wl_surfaces.
+    double inputOffsetX = 0;
+    double inputOffsetY = 0;
 };
 
 struct BarWindow : Surface {
@@ -176,6 +184,48 @@ struct SidebarLeftWindow : Surface {
     int hoveredTab = -1;
     hyprland_focus_grab_v1* grab = nullptr;
     std::vector<wl_surface*> grabSurfaces;
+};
+
+// One overlay part (the taskbar or a widget) on its own subsurface, so the
+// overlay never holds a full-screen buffer.
+struct OverlayPartSurface {
+    std::string key;
+    wl_surface* surface = nullptr;
+    wl_subsurface* subsurface = nullptr;
+    wl_callback* frame = nullptr;
+    ShmBufferSet buffers;
+    Rect rect{0, 0, 0, 0};  // drawn bounds, overlay coordinates
+    bool positioned = false;
+    bool drawn = false;
+    int32_t bufferScale = 1;
+    bool inputApplied = false;
+    std::optional<Rect> input;  // applied input region (overlay coordinates)
+    unsigned fullGeneration = 1;  // bumped by every full repaint
+};
+
+// Overlay.qml's PanelWindow (overlay layer, every edge, ExclusionMode.Ignore):
+// exists while the overlay is open or a widget is pinned. The root surface
+// carries only the scrim, as a 1x1 buffer stretched by wp_viewport.
+struct OverlayWindow : Surface {
+    OverlayWindow() : Surface(SurfaceKind::Overlay) {}
+    zwlr_layer_surface_v1* layer = nullptr;
+    wp_viewport* viewport = nullptr;
+    int32_t outputScale = 1;
+    std::vector<std::unique_ptr<OverlayPartSurface>> parts;
+    bool rootDrawn = false;
+    Color appliedScrim;
+    uint32_t rootWidth = 0;
+    uint32_t rootHeight = 0;
+    int32_t rootScale = 0;
+    int appliedKeyboard = -1;
+    int appliedInput = -1;  // 1: the whole surface (open), 0: none
+    bool keyboardFocus = false;
+    bool mapped = false;
+    hyprland_focus_grab_v1* grab = nullptr;
+    // HyprlandFocusGrab.active follows overlayOpen after elementMoveFast.
+    bool grabWanted = false;
+    bool grabPending = false;
+    Clock::time_point grabDue{};
 };
 
 struct Seat {
@@ -223,6 +273,8 @@ struct App {
     xdg_wm_base* wmBase = nullptr;
     hyprland_focus_grab_manager_v1* focusGrabManager = nullptr;
     wl_data_device_manager* dataDeviceManager = nullptr;
+    wl_subcompositor* subcompositor = nullptr;
+    wp_viewporter* viewporter = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<BarWindow>> bars;
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
@@ -300,6 +352,11 @@ struct App {
     std::unique_ptr<VideoCompressorService> videoCompressor;  // Module 8, same lifetime rule
     std::unique_ptr<ConverterTab> converter;
 
+    // Overlay (Module 9): the controller is tiny while idle; its widgets
+    // exist only while visible, the window only while open or pinned.
+    std::unique_ptr<Overlay> overlay;
+    std::unique_ptr<OverlayWindow> overlayWindow;
+
     AudioInfo audio;
     StreamProcess pactlSubscribe;
     std::string pactlBuffer;
@@ -313,6 +370,7 @@ struct App {
 void markRedraw(App& app) {
     for (auto& bar : app.bars) bar->needsDraw = true;
     if (app.sidebarLeft) app.sidebarLeft->needsDraw = true;
+    if (app.overlay) app.overlay->markAllDirty();
 }
 
 // ---------------------------------------------------------------- layout
@@ -1140,6 +1198,400 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
     }
 }
 
+
+// ---------------------------------------------------------------- overlay
+
+void overlaySurfaceEnter(void* data, wl_surface*, wl_output* output) {
+    auto& win = *static_cast<OverlayWindow*>(data);
+    if (Output* entered = outputFor(*win.app, output)) {
+        const int32_t scale = std::max(1, entered->scale);
+        if (scale != win.outputScale) {
+            win.outputScale = scale;
+            win.app->overlay->markAllDirty();
+        }
+    }
+}
+const wl_surface_listener kOverlaySurfaceListener = {
+    overlaySurfaceEnter, sidebarSurfaceLeave, sidebarPreferredScale, sidebarPreferredTransform,
+};
+
+void overlayLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
+                           uint32_t height) {
+    auto& win = *static_cast<OverlayWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+    win.app->overlay->setScreenSize(width, height);
+}
+
+void overlayLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    // The compositor dropped the surface: close, and let a pinned widget
+    // bring a new one back.
+    auto& win = *static_cast<OverlayWindow*>(data);
+    win.app->overlay->setOpen(false);
+    win.configured = false;
+}
+const zwlr_layer_surface_v1_listener kOverlayLayerListener = {overlayLayerConfigure, overlayLayerClosed};
+
+void overlayPartFrameDone(void* data, wl_callback* callback, uint32_t) {
+    wl_callback_destroy(callback);
+    static_cast<OverlayPartSurface*>(data)->frame = nullptr;
+}
+const wl_callback_listener kOverlayPartFrameListener = {overlayPartFrameDone};
+
+void destroyOverlayPart(OverlayPartSurface& part) {
+    if (part.frame) wl_callback_destroy(part.frame);
+    part.frame = nullptr;
+    if (part.subsurface) wl_subsurface_destroy(part.subsurface);
+    part.subsurface = nullptr;
+    part.buffers.clear();
+    if (part.surface) wl_surface_destroy(part.surface);
+    part.surface = nullptr;
+}
+
+void destroyOverlayGrab(OverlayWindow& win) {
+    if (win.grab) hyprland_focus_grab_v1_destroy(win.grab);
+    win.grab = nullptr;
+}
+
+void overlayGrabCleared(void* data, hyprland_focus_grab_v1*) {
+    // HyprlandFocusGrab.onCleared: overlayOpen = false.
+    auto& win = *static_cast<OverlayWindow*>(data);
+    destroyOverlayGrab(win);
+    win.grabWanted = false;
+    win.app->overlay->setOpen(false);
+}
+const hyprland_focus_grab_v1_listener kOverlayGrabListener = {overlayGrabCleared};
+
+uint32_t overlayKeyboardMode(Overlay::KeyboardMode mode) {
+    switch (mode) {
+    case Overlay::KeyboardMode::Exclusive: return ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
+    case Overlay::KeyboardMode::OnDemand: return ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND;
+    case Overlay::KeyboardMode::None: break;
+    }
+    return ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+}
+
+void createOverlayWindow(App& app) {
+    auto win = std::make_unique<OverlayWindow>();
+    win->app = &app;
+    win->surface = wl_compositor_create_surface(app.compositor);
+    wl_surface_add_listener(win->surface, &kOverlaySurfaceListener, win.get());
+    // No screen set: the compositor puts it on the focused output.
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, nullptr,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:overlay");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kOverlayLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+    win->appliedKeyboard = static_cast<int>(overlayKeyboardMode(app.overlay->keyboardMode()));
+    zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, static_cast<uint32_t>(win->appliedKeyboard));
+    zwlr_layer_surface_v1_set_size(win->layer, 0, 0);
+    if (app.viewporter) win->viewport = wp_viewporter_get_viewport(app.viewporter, win->surface);
+    wl_surface_commit(win->surface);
+    app.overlayWindow = std::move(win);
+    app.overlay->markAllDirty();
+}
+
+void destroyOverlayWindow(App& app) {
+    if (!app.overlayWindow) return;
+    OverlayWindow& win = *app.overlayWindow;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    app.overlay->setKeyboardFocus(false);
+    app.overlay->pointerLeave();
+    destroyOverlayGrab(win);
+    for (auto& part : win.parts) destroyOverlayPart(*part);
+    win.parts.clear();
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.viewport) wp_viewport_destroy(win.viewport);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.overlayWindow.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// Overlay.qml's Loader plus the widget Repeater: widgets follow the open
+// list, the window follows overlayOpen || hasPinnedWidgets.
+void syncOverlay(App& app) {
+    Overlay& overlay = *app.overlay;
+    if (app.overlayWindow && !app.overlayWindow->configured && app.overlayWindow->mapped) {
+        destroyOverlayWindow(app);  // closed by the compositor
+    }
+    overlay.sync();
+    const bool wanted = overlay.wantsWindow() && app.subcompositor;
+    const size_t widgetsBefore = overlay.widgets().size();
+    if (app.overlayWindow && !wanted) destroyOverlayWindow(app);
+    if (wanted && !app.overlayWindow) createOverlayWindow(app);
+    if (!app.overlayWindow && overlay.isOpen() && !app.subcompositor) overlay.setOpen(false);
+    if (overlay.widgets().size() < widgetsBefore) {
+#ifdef __GLIBC__
+        malloc_trim(0);  // a closed widget's decoder and buffers
+#endif
+    }
+    OverlayWindow* win = app.overlayWindow.get();
+    if (!win) return;
+    const bool open = overlay.isOpen();
+    if (open != win->grabWanted) {
+        win->grabWanted = open;
+        win->grabPending = true;
+        win->grabDue = Clock::now() + std::chrono::milliseconds(app.theme.animation.elementMoveFast.duration);
+    }
+    if (win->grabPending && Clock::now() >= win->grabDue && win->mapped) {
+        win->grabPending = false;
+        if (!win->grabWanted) {
+            destroyOverlayGrab(*win);
+        } else if (app.focusGrabManager && !win->grab) {
+            win->grab = hyprland_focus_grab_manager_v1_create_grab(app.focusGrabManager);
+            hyprland_focus_grab_v1_add_listener(win->grab, &kOverlayGrabListener, win);
+            hyprland_focus_grab_v1_add_surface(win->grab, win->surface);
+            hyprland_focus_grab_v1_commit(win->grab);
+        }
+    }
+}
+
+void setRegion(App& app, wl_surface* surface, const std::optional<Rect>& rect, double offsetX, double offsetY) {
+    wl_region* region = wl_compositor_create_region(app.compositor);
+    if (rect) {
+        wl_region_add(region, static_cast<int32_t>(rect->x - offsetX), static_cast<int32_t>(rect->y - offsetY),
+                      static_cast<int32_t>(rect->w), static_cast<int32_t>(rect->h));
+    }
+    wl_surface_set_input_region(surface, region);
+    wl_region_destroy(region);
+}
+
+void drawOverlay(App& app) {
+    OverlayWindow* winPtr = app.overlayWindow.get();
+    if (!winPtr || !winPtr->configured || winPtr->width == 0 || winPtr->height == 0) return;
+    OverlayWindow& win = *winPtr;
+    Overlay& overlay = *app.overlay;
+    const int32_t scale = std::max(1, win.outputScale);
+    bool commitRoot = false;
+
+    // Root: the scrim (colScrim while open and darkenScreen).
+    const Color scrim = overlay.scrimColor();
+    const bool scrimChanged = !win.rootDrawn || scrim.r != win.appliedScrim.r || scrim.g != win.appliedScrim.g
+                           || scrim.b != win.appliedScrim.b || scrim.a != win.appliedScrim.a;
+    const bool sizeChanged = win.rootWidth != win.width || win.rootHeight != win.height;
+    if ((scrimChanged || sizeChanged || (!win.viewport && win.rootScale != scale)) && !win.frame) {
+        const int bw = win.viewport ? 1 : static_cast<int>(win.width) * scale;
+        const int bh = win.viewport ? 1 : static_cast<int>(win.height) * scale;
+        if (ShmBuffer* buffer = win.buffers.acquire(app.shm, bw, bh)) {
+            cairo_t* cr = cairo_create(buffer->surface);
+            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+            setColor(cr, scrim);
+            cairo_paint(cr);
+            cairo_destroy(cr);
+            cairo_surface_flush(buffer->surface);
+            if (win.viewport) {
+                wp_viewport_set_destination(win.viewport, static_cast<int32_t>(win.width),
+                                            static_cast<int32_t>(win.height));
+            } else if (scale != win.bufferScale) {
+                wl_surface_set_buffer_scale(win.surface, scale);
+                win.bufferScale = scale;
+            }
+            win.frame = wl_surface_frame(win.surface);
+            wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+            wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+            wl_surface_damage_buffer(win.surface, 0, 0, bw, bh);
+            buffer->busy = true;
+            win.rootDrawn = true;
+            win.appliedScrim = scrim;
+            win.rootWidth = win.width;
+            win.rootHeight = win.height;
+            win.rootScale = scale;
+            win.mapped = true;
+            commitRoot = true;
+        }
+    }
+    // mask: the whole content while open; the clickable widgets otherwise.
+    const int input = overlay.isOpen() ? 1 : 0;
+    if (input != win.appliedInput) {
+        if (input) wl_surface_set_input_region(win.surface, nullptr);
+        else setRegion(app, win.surface, std::nullopt, 0, 0);
+        win.appliedInput = input;
+        commitRoot = true;
+    }
+    const int keyboard = static_cast<int>(overlayKeyboardMode(overlay.keyboardMode()));
+    if (keyboard != win.appliedKeyboard) {
+        zwlr_layer_surface_v1_set_keyboard_interactivity(win.layer, static_cast<uint32_t>(keyboard));
+        win.appliedKeyboard = keyboard;
+        commitRoot = true;
+    }
+
+    // Parts, bottom to top.
+    const std::vector<Overlay::Part> parts = overlay.parts();
+    std::vector<std::string> oldKeys;
+    for (const auto& p : win.parts) oldKeys.push_back(p->key);
+    std::vector<std::unique_ptr<OverlayPartSurface>> next;
+    next.reserve(parts.size());
+    bool restack = false;
+    for (const Overlay::Part& part : parts) {
+        auto it = std::find_if(win.parts.begin(), win.parts.end(),
+                               [&part](const auto& p) { return p && p->key == part.key; });
+        if (it != win.parts.end()) {
+            next.push_back(std::move(*it));
+            continue;
+        }
+        auto created = std::make_unique<OverlayPartSurface>();
+        created->key = part.key;
+        created->surface = wl_compositor_create_surface(app.compositor);
+        created->subsurface = wl_subcompositor_get_subsurface(app.subcompositor, created->surface, win.surface);
+        wl_subsurface_set_desync(created->subsurface);
+        next.push_back(std::move(created));
+        restack = true;
+    }
+    for (auto& old : win.parts) {
+        if (!old) continue;
+        destroyOverlayPart(*old);
+        commitRoot = true;
+    }
+    win.parts = std::move(next);
+    // The order changed: a widget raised while dragged, or one added/closed.
+    std::vector<std::string> newKeys;
+    for (const auto& p : win.parts) newKeys.push_back(p->key);
+    if (restack || newKeys != oldKeys) {
+        for (size_t i = 0; i < win.parts.size(); ++i) {
+            wl_subsurface_place_above(win.parts[i]->subsurface, i == 0 ? win.surface : win.parts[i - 1]->surface);
+        }
+        commitRoot = true;
+    }
+
+    for (size_t i = 0; i < parts.size() && i < win.parts.size(); ++i) {
+        const Overlay::Part& part = parts[i];
+        OverlayPartSurface& ps = *win.parts[i];
+        if (!ps.positioned || part.rect.x != ps.rect.x || part.rect.y != ps.rect.y) {
+            wl_subsurface_set_position(ps.subsurface, static_cast<int32_t>(part.rect.x),
+                                       static_cast<int32_t>(part.rect.y));
+            ps.positioned = true;
+            commitRoot = true;
+        }
+        const std::optional<Rect> input = overlay.inputRegionFor(part.key);
+        const bool inputChanged = !ps.inputApplied || input.has_value() != ps.input.has_value()
+                               || (input && (input->x != ps.input->x || input->y != ps.input->y
+                                             || input->w != ps.input->w || input->h != ps.input->h));
+        const bool resized = part.rect.w != ps.rect.w || part.rect.h != ps.rect.h;
+        const bool needsDraw = part.dirty || resized || !ps.drawn || ps.bufferScale != scale;
+        if (part.rect.w < 1 || part.rect.h < 1) continue;
+        if (needsDraw && !ps.frame) {
+            const int bw = static_cast<int>(part.rect.w) * scale;
+            const int bh = static_cast<int>(part.rect.h) * scale;
+            ShmBuffer* buffer = ps.buffers.acquire(app.shm, bw, bh);
+            if (!buffer) continue;
+            // An animation frame: when this buffer already holds the
+            // current frame around the content, repaint the content only.
+            const bool partial = part.contentOnly && !resized && ps.drawn && ps.bufferScale == scale
+                              && !inputChanged && buffer->generation == ps.fullGeneration;
+            cairo_t* cr = cairo_create(buffer->surface);
+            if (!partial) {
+                cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+                cairo_paint(cr);
+                cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            }
+            cairo_scale(cr, scale, scale);
+            cairo_translate(cr, -part.rect.x, -part.rect.y);
+            if (partial) {
+                overlay.drawPartContent(cr, part.key);
+            } else {
+                if (!part.contentOnly) ++ps.fullGeneration;  // the frame around the content changed
+                overlay.drawPart(cr, part.key);
+            }
+            buffer->generation = ps.fullGeneration;
+            cairo_destroy(cr);
+            cairo_surface_flush(buffer->surface);
+            if (ps.bufferScale != scale) {
+                wl_surface_set_buffer_scale(ps.surface, scale);
+                ps.bufferScale = scale;
+            }
+            if (inputChanged) {
+                setRegion(app, ps.surface, input, part.rect.x, part.rect.y);
+                ps.input = input;
+                ps.inputApplied = true;
+            }
+            ps.frame = wl_surface_frame(ps.surface);
+            wl_callback_add_listener(ps.frame, &kOverlayPartFrameListener, &ps);
+            wl_surface_attach(ps.surface, buffer->buffer, 0, 0);
+            if (partial) {
+                const double cx = std::floor(part.content.x - part.rect.x) * scale;
+                const double cy = std::floor(part.content.y - part.rect.y) * scale;
+                wl_surface_damage_buffer(ps.surface, static_cast<int32_t>(cx), static_cast<int32_t>(cy),
+                                         static_cast<int32_t>(std::ceil(part.content.w + 1) * scale),
+                                         static_cast<int32_t>(std::ceil(part.content.h + 1) * scale));
+            } else {
+                wl_surface_damage_buffer(ps.surface, 0, 0, bw, bh);
+            }
+            wl_surface_commit(ps.surface);
+            buffer->busy = true;
+            ps.rect = part.rect;
+            ps.drawn = true;
+            overlay.markClean(part.key);
+        } else if (inputChanged && ps.drawn && !needsDraw) {
+            setRegion(app, ps.surface, input, ps.rect.x, ps.rect.y);
+            ps.input = input;
+            ps.inputApplied = true;
+            wl_surface_commit(ps.surface);
+        }
+    }
+    if (commitRoot) wl_surface_commit(win.surface);
+    win.needsDraw = false;
+}
+
+Overlay& createOverlay(App& app) {
+    OverlayEnv env{app.theme, app.renderer->textMeasurer(), app.config, app.persistent, &app.translation,
+                   app.paths.home, app.paths.tempImagesDir(), {}};
+    OverlayHost host;
+    host.closeOverlay = [&app] { app.overlay->setOpen(false); };
+    host.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
+    host.copyText = [](const std::string&) {};
+    app.overlay = std::make_unique<Overlay>(env, std::move(host), createOverlayWidget);
+    return *app.overlay;
+}
+
+std::string overlaySummary(App& app) {
+    Overlay& overlay = *app.overlay;
+    std::ostringstream out;
+    out << "open: " << (overlay.isOpen() ? "true" : "false") << "\n";
+    const OverlayWindow* win = app.overlayWindow.get();
+    out << "window: " << (win ? "yes" : "no");
+    if (win) out << " " << win->width << "x" << win->height << " scale " << win->outputScale
+                 << (win->grab ? " grab" : "") << (win->keyboardFocus ? " focused" : "");
+    out << "\n";
+    const char* modes[] = {"none", "ondemand", "exclusive"};
+    out << "keyboard: " << modes[static_cast<int>(overlay.keyboardMode())] << "\n";
+    out << "list:";
+    for (const auto& id : overlay.openList()) out << " " << id;
+    out << "\n";
+    for (const Overlay::Part& part : overlay.parts()) {
+        out << "part " << part.key << " " << part.rect.x << "," << part.rect.y << " " << part.rect.w << "x"
+            << part.rect.h;
+        if (auto input = overlay.inputRegionFor(part.key)) {
+            out << " input " << input->x << "," << input->y << " " << input->w << "x" << input->h;
+        }
+        out << "\n";
+    }
+    for (const auto& w : overlay.widgets()) {
+        const OverlayFrame f = overlay.frameFor(*w);
+        out << "widget " << w->identifier() << " pinned=" << (w->pinned() ? 1 : 0)
+            << " clickthrough=" << (w->clickthrough() ? 1 : 0) << " frame " << f.widget.x << "," << f.widget.y << " "
+            << f.widget.w << "x" << f.widget.h << " content " << f.content.x << "," << f.content.y << " "
+            << f.content.w << "x" << f.content.h << "\n";
+        if (const auto* image = dynamic_cast<const FloatingImageWidget*>(w.get())) {
+            out << "  image " << image->filePath() << " " << image->imageWidth() << "x" << image->imageHeight()
+                << (image->downloading() ? " downloading" : "") << (image->hasImage() ? " loaded" : "")
+                << (image->animated() ? " animated" : "") << "\n";
+        }
+    }
+    return out.str();
+}
+
 // ---------------------------------------------------------------- pointer
 
 Surface* surfaceFor(App& app, wl_surface* surface) {
@@ -1147,21 +1599,45 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
         if (bar->surface == surface) return bar.get();
     }
     if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
+    if (OverlayWindow* win = app.overlayWindow.get()) {
+        if (win->surface == surface) return win;
+        for (const auto& part : win->parts) {
+            if (part->surface == surface) return win;
+        }
+    }
     return nullptr;
 }
 
+// The position of `surface` in its window (subsurfaces of the overlay).
+void enterOffset(App& app, Surface& target, wl_surface* surface) {
+    target.inputOffsetX = target.inputOffsetY = 0;
+    if (target.kind != SurfaceKind::Overlay || !app.overlayWindow) return;
+    for (const auto& part : app.overlayWindow->parts) {
+        if (part->surface != surface) continue;
+        target.inputOffsetX = part->rect.x;
+        target.inputOffsetY = part->rect.y;
+    }
+}
+
 void pointerMoved(App& app, Surface& target) {
-    if (target.kind == SurfaceKind::SidebarLeft) sidebarPointerMoved(app, static_cast<SidebarLeftWindow&>(target));
-    else target.needsDraw = true;  // bar hover states
+    if (target.kind == SurfaceKind::SidebarLeft) {
+        sidebarPointerMoved(app, static_cast<SidebarLeftWindow&>(target));
+    } else if (target.kind == SurfaceKind::Overlay) {
+        if (target.pointerInside) app.overlay->pointerMotion(target.pointerX, target.pointerY);
+        else app.overlay->pointerLeave();
+    } else {
+        target.needsDraw = true;  // bar hover states
+    }
 }
 
 void pointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
     auto& seat = *static_cast<Seat*>(data);
     seat.focus = surfaceFor(*seat.app, surface);
     if (!seat.focus) return;
+    enterOffset(*seat.app, *seat.focus, surface);
     seat.focus->pointerInside = true;
-    seat.focus->pointerX = wl_fixed_to_double(x);
-    seat.focus->pointerY = wl_fixed_to_double(y);
+    seat.focus->pointerX = wl_fixed_to_double(x) + seat.focus->inputOffsetX;
+    seat.focus->pointerY = wl_fixed_to_double(y) + seat.focus->inputOffsetY;
     pointerMoved(*seat.app, *seat.focus);
 }
 
@@ -1179,8 +1655,8 @@ void pointerLeave(void* data, wl_pointer*, uint32_t, wl_surface*) {
 void pointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
     auto& seat = *static_cast<Seat*>(data);
     if (!seat.focus) return;
-    seat.focus->pointerX = wl_fixed_to_double(x);
-    seat.focus->pointerY = wl_fixed_to_double(y);
+    seat.focus->pointerX = wl_fixed_to_double(x) + seat.focus->inputOffsetX;
+    seat.focus->pointerY = wl_fixed_to_double(y) + seat.focus->inputOffsetY;
     pointerMoved(*seat.app, *seat.focus);
 }
 
@@ -1195,6 +1671,9 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         if (pressed) handlePress(*seat.app, bar, button);
         else handleRelease(*seat.app, bar, button);
         markRedraw(*seat.app);
+    } else if (target.kind == SurfaceKind::Overlay) {
+        if (pressed) seat.app->overlay->press(target.pointerX, target.pointerY, button);
+        else seat.app->overlay->release(target.pointerX, target.pointerY, button);
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -1228,6 +1707,11 @@ void pointerFrame(void* data, wl_pointer*) {
     // A wheel scrolls in detents (15 axis units each when no discrete event
     // came); touchpads and the like scroll in pixels.
     const bool wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
+    if (focus->kind == SurfaceKind::Overlay) {
+        const double dy = wheel ? (steps != 0 ? steps : delta / 15) : delta;
+        if (dy != 0) seat.app->overlay->wheel(focus->pointerX, focus->pointerY, dy, wheel);
+        return;
+    }
     if (wheel) {
         handleSidebarScroll(*seat.app, static_cast<SidebarLeftWindow&>(*focus), stepsX != 0 ? stepsX : deltaX / 15,
                             steps != 0 ? steps : delta / 15, true);
@@ -1268,6 +1752,11 @@ void keyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint3
 }
 
 void setSidebarKeyboardFocus(Surface* target, bool focused) {
+    if (target && target->kind == SurfaceKind::Overlay) {
+        static_cast<OverlayWindow*>(target)->keyboardFocus = focused;
+        target->app->overlay->setKeyboardFocus(focused);
+        return;
+    }
     if (target && target->kind == SurfaceKind::SidebarLeft) {
         auto* win = static_cast<SidebarLeftWindow*>(target);
         win->keyboardFocus = focused;
@@ -1290,6 +1779,10 @@ void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
 
 // Focused item first (the Anime TextArea and page), then the sidebar's keys.
 void sidebarKey(Seat& seat, uint32_t key) {
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Overlay) {
+        seat.app->overlay->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
+        return;
+    }
     if (!seat.xkb || !seat.keyboardFocus || seat.keyboardFocus->kind != SurfaceKind::SidebarLeft) return;
     App& app = *seat.app;
     const bool detached = static_cast<const SidebarLeftWindow&>(*seat.keyboardFocus).detached;
@@ -1537,7 +2030,10 @@ void releaseDataDevice(Seat& seat) {
     seat.dataDevice = nullptr;
 }
 
+void setSidebarKeyboardFocus(Surface* target, bool focused);
+
 void releaseKeyboard(Seat& seat) {
+    setSidebarKeyboardFocus(seat.keyboardFocus, false);
     releaseDataDevice(seat);
     seat.repeating = false;
     if (seat.keyboard) wl_keyboard_release(seat.keyboard);
@@ -1549,7 +2045,8 @@ void releaseKeyboard(Seat& seat) {
 // wl_keyboard and the xkb keymap only exist while a surface can take
 // keyboard focus; the bar never does.
 void syncKeyboards(App& app) {
-    const bool wanted = app.sidebarLeft != nullptr;
+    const bool wanted = app.sidebarLeft != nullptr
+                     || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
     for (auto& seat : app.seats) {
         const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
         if (wanted && can && !seat->keyboard) {
@@ -1620,6 +2117,10 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
     } else if (std::strcmp(iface, wl_data_device_manager_interface.name) == 0 && version >= 2) {
         app.dataDeviceManager = static_cast<wl_data_device_manager*>(
             wl_registry_bind(registry, name, &wl_data_device_manager_interface, std::min<uint32_t>(version, 3)));
+    } else if (std::strcmp(iface, wl_subcompositor_interface.name) == 0) {
+        app.subcompositor = static_cast<wl_subcompositor*>(wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
+    } else if (std::strcmp(iface, wp_viewporter_interface.name) == 0) {
+        app.viewporter = static_cast<wp_viewporter*>(wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
     } else if (std::strcmp(iface, hyprland_focus_grab_manager_v1_interface.name) == 0) {
         app.focusGrabManager = static_cast<hyprland_focus_grab_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_focus_grab_manager_v1_interface, 1));
@@ -1895,6 +2396,7 @@ void configChanged(App& app) {
     app.theme.applyConfig(app.config);
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     syncBars(app);
+    if (app.overlay) app.overlay->configChanged();
     markRedraw(app);
 }
 
@@ -1989,6 +2491,29 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
     if (command == "foundation") return foundationSummary(app);
+
+    // Overlay.qml IpcHandler { target: "overlay" } (+ state and the
+    // taskbar's WidgetButton actions for scripting/tests).
+    if (command == "overlay toggle" || command == "overlay open" || command == "overlay close") {
+        Overlay& overlay = *app.overlay;
+        overlay.setOpen(command == "overlay toggle" ? !overlay.isOpen() : command == "overlay open");
+        syncOverlay(app);
+        syncKeyboards(app);
+        return "ok\n";
+    }
+    if (command == "overlay state") return overlaySummary(app);
+    if (command.rfind("overlay widget ", 0) == 0) {
+        const std::string id = trimLine(command.substr(15));
+        if (!overlayWidgetInfo(id)) return "error: unknown widget\n";
+        app.overlay->toggleWidget(id);
+        syncOverlay(app);
+        syncKeyboards(app);
+        return "ok\n";
+    }
+    if (command.rfind("overlay center ", 0) == 0) {
+        app.overlay->centerWidget(trimLine(command.substr(15)));
+        return "ok\n";
+    }
 
     // Bar.qml IpcHandler { target: "bar" } and GlobalStates.superDown.
     if (command == "bar state") return barSummary(app);
@@ -2182,7 +2707,8 @@ void printUsage() {
         "  converter state | converter format F | converter drop URL... | converter dialog\n"
         "  imgconv state | imgconv mode M | imgconv drop URL... | imgconv ... (see source)\n"
         "  vidconv state | vidconv drop URL... | vidconv dialog | vidconv preset P | vidconv slider POS\n"
-        "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n");
+        "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n"
+        "  overlay toggle | overlay open | overlay close | overlay state | overlay widget ID | overlay center ID\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -2261,6 +2787,12 @@ int main(int argc, char** argv) {
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     app.distroIcon = distroIconName(readTextFile("/etc/os-release"));
     app.xkbBaseLst = readTextFile(kXkbBaseLst);
+    {
+        // Directories.qml cleanup on init: rm -rf tempImages.
+        std::error_code ec;
+        std::filesystem::remove_all(app.paths.tempImagesDir(), ec);
+    }
+    createOverlay(app);
 
     app.display = wl_display_connect(nullptr);
     if (!app.display) {
@@ -2313,6 +2845,16 @@ int main(int argc, char** argv) {
         }
         syncBars(app);  // picks up layer surfaces the compositor closed
         syncSidebarLeft(app);
+        {
+            Overlay& overlay = *app.overlay;
+            overlay.setTime(formatDateTime(app.now, app.config.getString("time.format", "hh:mm")));
+            const double low = app.config.getDouble("battery.low", 20) / 100;
+            overlay.setBattery(app.battery.available, app.battery.percentage, app.battery.charging,
+                               app.battery.available && app.battery.percentage <= low);
+            overlay.tick(now);
+            syncOverlay(app);
+            syncKeyboards(app);
+        }
         for (auto& seat : app.seats) {
             if (!seat->repeating || now < seat->repeatDue) continue;
             const auto interval = std::chrono::milliseconds(1000 / std::max(1, seat->repeatRate));
@@ -2378,6 +2920,7 @@ int main(int argc, char** argv) {
             if (bar->needsDraw) drawBar(app, *bar);
         }
         if (app.sidebarLeft && app.sidebarLeft->needsDraw) drawSidebarLeft(app, *app.sidebarLeft);
+        drawOverlay(app);
         syncFocusGrab(app);
 
         while (wl_display_prepare_read(app.display) != 0) wl_display_dispatch_pending(app.display);
@@ -2414,6 +2957,8 @@ int main(int argc, char** argv) {
         if (app.imageConverter) consider(app.imageConverter->timeoutMs(now));
         if (app.videoCompressor) consider(app.videoCompressor->timeoutMs(now));
         if (app.converter) consider(app.converter->timeoutMs(now));
+        consider(app.overlay->timeoutMs(now));
+        if (app.overlayWindow && app.overlayWindow->grabPending) consider(msUntil(now, app.overlayWindow->grabDue));
 
         std::vector<pollfd> fds = {
             {wl_display_get_fd(app.display), POLLIN, 0},
@@ -2437,6 +2982,8 @@ int main(int argc, char** argv) {
         if (app.videoCompressor) app.videoCompressor->appendPollFds(fds);
         const size_t pageFds = fds.size();
         if (app.converter) app.converter->appendPollFds(fds);
+        const size_t overlayFds = fds.size();
+        app.overlay->appendPollFds(fds);
         const size_t dropFds = fds.size();
         for (const auto& seat : app.seats) fds.push_back({seat->dropFd, POLLIN, 0});
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -2463,6 +3010,7 @@ int main(int argc, char** argv) {
         if (app.imageConverter) app.imageConverter->dispatch(fds, imageFds);
         if (app.videoCompressor) app.videoCompressor->dispatch(fds, videoFds);
         if (app.converter) app.converter->dispatch(fds, pageFds);
+        app.overlay->dispatch(fds, overlayFds);
         for (size_t i = 0; i < app.seats.size() && dropFds + i < fds.size(); ++i) {
             Seat& seat = *app.seats[i];
             const pollfd& p = fds[dropFds + i];
@@ -2496,6 +3044,8 @@ int main(int argc, char** argv) {
         hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
     }
     destroySidebarLeft(app);
+    destroyOverlayWindow(app);
+    app.overlay.reset();  // ends a running image download
     for (auto& bar : app.bars) destroyBarWindow(app, *bar);
     app.bars.clear();
     for (auto& seat : app.seats) {
@@ -2509,6 +3059,8 @@ int main(int argc, char** argv) {
     if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
     if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
+    if (app.viewporter) wp_viewporter_destroy(app.viewporter);
+    if (app.subcompositor) wl_subcompositor_destroy(app.subcompositor);
     if (app.wmBase) xdg_wm_base_destroy(app.wmBase);
     if (app.layerShell) zwlr_layer_shell_v1_destroy(app.layerShell);
     if (app.shm) wl_shm_destroy(app.shm);

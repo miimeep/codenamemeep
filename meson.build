@@ -21,7 +21,8 @@ layer_xml = meson.project_source_root() / 'protocols/wlr-layer-shell-unstable-v1
 focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
 
 generated = []
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml]
+viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml, viewporter_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -66,17 +67,22 @@ foundation_dep = declare_dependency(
 # Preview decoding only (scaled decodes); PNG goes through cairo.
 libjpeg = dependency('libjpeg')
 libwebp = dependency('libwebp')
+# GIF playback (FloatingImage's AnimatedImage); giflib ships no pkg-config file.
+giflib = dependency('giflib', required: false)
+if not giflib.found()
+  giflib = meson.get_compiler('cpp').find_library('gif')
+endif
 ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
-  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp],
+  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp'),
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, giflib],
   include_directories: include_directories('src'),
 )
 
 ui_dep = declare_dependency(
   link_with: ui_lib,
   include_directories: include_directories('src'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp],
+  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, giflib],
 )
 
 glib = dependency('glib-2.0')
@@ -129,12 +135,25 @@ sidebar_dep = declare_dependency(
   dependencies: [ui_dep, services_dep, xkbcommon],
 )
 
+overlay_lib = static_library('overlay',
+  files('src/overlay/overlay.cpp', 'src/overlay/overlay_render.cpp', 'src/overlay/floatingimage.cpp',
+        'src/overlay/widgets.cpp'),
+  dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+overlay_dep = declare_dependency(
+  link_with: overlay_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -196,3 +215,9 @@ videocomp_test = executable('videocomp-test',
   dependencies: [sidebar_dep, services_dep],
 )
 test('videocomp', videocomp_test)
+
+overlay_test = executable('overlay-test',
+  'tests/overlay_test.cpp',
+  dependencies: [overlay_dep],
+)
+test('overlay', overlay_test)

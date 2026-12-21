@@ -645,9 +645,151 @@ needed because the system does not ship the `wlr-protocols` package here.
    Verification: `ninja -C build` with zero warnings; `meson test -C build
    --print-errorlogs` passes (foundation, bar, sidebar, booru, anime, converter,
    imageconv, videocomp).
-9. **Overlay base + FloatingImage.** `StyledOverlayWidget.qml` (resizable, transparency
-   slider) and `floatingImage/FloatingImage.qml` (local file vs URL, wheel zoom,
-   persisted size/opacity, image downloader).
+9. **Overlay base + FloatingImage. DONE.** Port of `Overlay.qml`, `OverlayContent.qml`,
+   `OverlayContext.qml`, `OverlayTaskbar.qml`, `OverlayBackground.qml`,
+   `StyledOverlayWidget.qml` (+ `widgetCanvas/{AbstractWidget,AbstractOverlayWidget,
+   WidgetCanvas}.qml`), `floatingImage/FloatingImage.qml` and
+   `utils/ImageDownloaderProcess.qml`. The `dot-changes/` copies of `FloatingImage.qml`
+   and `StyledOverlayWidget.qml` are identical to `ii/`.
+   - **Scope (user decision):** the MangoHud FPS limiter (`fpsLimiter`) is left out.
+     - Its taskbar button is not shown.
+     - Its identifier and its `Persistent.states.overlay.fpsLimiter` entry are kept
+       untouched: toggling another widget only filters or pushes that identifier.
+     - The other five widgets are Module 9b.
+   - **`src/overlay/overlay`** (Wayland-free; all coordinates are overlay coordinates):
+     - Widgets follow `Persistent.states.overlay.open`, in list order. A pushed widget
+       is drawn on top, and a widget being dragged is raised (`z: 2`).
+     - A widget object exists only while visible (overlay open, or pinned) and is freed
+       with its decoder and job otherwise.
+     - **StyledOverlayWidget frame:** resizeMargin 8, padding 6, windowRounding 18,
+       contentRadius 12.
+       - Title RowLayout: symbol 20 (margins 6/4), elided title (15 px), the opacity
+         Row (18 px symbol, 4 px gap, 90 px XS slider; shown only while open), then
+         center, clickability (only when pinned and shown), keep and close.
+       - TitlebarButtons are 30 px; toggled ones are filled, colSecondaryContainer.
+       - Content has margins of padding when fancyBorders, with topMargin -1, and
+         implicit size max(persistent, minimum).
+       - While open: colLayer1Base fill (fancyBorders), the colOutlineVariant border and
+         the rounded clip (the OpacityMask). While closed, the title bar is hidden (its
+         height still counts) and clickthrough widgets fade to `clickthroughOpacity`,
+         except the widgets that set `opacity: 1`.
+     - **Input**, the QML handlers one by one:
+       - The root MouseArea (left only) resizes from the 8 px margin ring. An edge-only
+         press picks the other axis by the half it is in. The minimum size and the
+         negative-direction origin limit apply.
+       - The DragHandler (left/right) drags past Qt's 10 px threshold. It steals the
+         grab from a title button, and it is disabled while closed.
+       - savePosition runs on release, writing rounded x/y/width/height as integers.
+       - RippleButtons click on release inside; the taskbar's altAction (requestCenter)
+         runs on the right-button press.
+       - The slider keeps its own grab. Its percent tooltip is drawn above the handle,
+         and the part grows to make room for it.
+       - A WidgetCanvas click closes the overlay, and so does a click on the taskbar
+         background, which takes no input. Esc closes as well.
+       - `center()` uses the QML formula, with Math.round half up.
+     - **Taskbar:** padding 8, radius 23, 1 px colOutlineVariant border.
+       - Six 44 px buttons (radius `23 - (60 - 44)/2` = 15).
+       - Separator (10/10 margins), then `DateTime.time` (numbers font, 22 px, margins
+         8/6).
+       - Separator and battery (bolt or battery_android_full at 24 px filled, 18 px
+         percentage, colError when low and not charging), shown only when a battery
+         exists.
+     - Keyboard: Exclusive while open; OnDemand while a pinned, non-clickthrough widget
+       exists; otherwise None.
+     - `mask`: the whole surface while open; the clickable widgets' contentItems
+       otherwise.
+     - Text metrics for layout are cached (64 entries), so layout on every pointer
+       motion makes no Pango calls.
+   - **FloatingImage** (`src/overlay/floatingimage`):
+     - The ImageDownloaderProcess argv is used verbatim:
+       `bash -c "mkdir -p …; [ -f F ] || curl -sSL URL [-H 'User-Agent: …'] -o F && file F"`,
+       with shellSingleQuoteEscape and `networking.userAgent`. It is a short-lived job
+       watched by pidfd; the `(\d+)\s*x\s*(\d+)` match in `file`'s output gives the size.
+     - The URL target is `tempImages/md5(url)`, a download-once cache. A local path is
+       trimmed, `~/` is expanded and `file://` stripped.
+     - Config changes reload the image; a change to `scale` only applies while the size
+       is unset (initSizeIfUnset).
+     - contentOpacity is `Persistent…floatingImage.opacity` (via the slider).
+     - The background is transparent while pinned.
+     - Wheel zoom: `root.width/height × 1.1` (÷ on scroll down), clamped to
+       [minimum, 0.95 × screen]. It uses the whole widget size, as the QML does.
+     - AnimatedImage `sourceSize` = item size × dpr, which stretches frames to fill the
+       item (measured in the QML reference); reproduced as is.
+   - **GIF playback** (`src/ui/gif`, giflib): `GifStream` decodes frames from the file
+     as they are shown, onto one source-size canvas.
+     - Disposal none/background/previous, transparency and interlace are handled.
+     - It loops by reopening the file.
+     - Delays of 0 or 1 hundredths play at 100 ms.
+     - Checked pixel-for-pixel against ImageMagick's coalesced frames on the user's
+       228-frame GIF.
+     - Other formats are decoded once at the displayed size (`decodeImageFile`).
+   - **Host (`main.cpp`):**
+     - The layer surface: namespace `quickshell:overlay`, overlay layer, every edge,
+       exclusive zone -1, no output set. It is created while `open || pinned` and
+       destroyed (with `malloc_trim`) otherwise.
+     - The root surface carries only the scrim, as a 1x1 shm buffer stretched by
+       `wp_viewport` (colScrim while open and `darkenScreen`, transparent otherwise).
+     - The taskbar and each widget are desync subsurfaces with their own buffers, so a
+       pinned widget costs its own area, not 8 MB of full-screen buffer.
+     - While open, the subsurfaces take no input and the root takes everything. While
+       closed, a clickable widget's subsurface gets its content region; pointer
+       coordinates are offset by the subsurface position.
+     - Animation frames repaint only the content area of a buffer whose surrounding
+       frame is current, and damage just that area.
+     - HyprlandFocusGrab: active after `elementMoveFast` (200 ms) once opened. When it
+       is cleared, the overlay closes.
+     - Directories.qml's startup `rm -rf tempImages` is reproduced. The directory is
+       namespaced to `/tmp/codenamemeep/media/images`, like the other caches.
+     - IPC: `overlay toggle|open|close|state|widget ID|center ID`.
+   - **Deviations / deferred:**
+     - No animations: the 1.08→1 opening zoom, scrim and taskbar fades, the x/y
+       Behaviors (center, release) and the ripple expansion (the ripple colour fills a
+       held button).
+     - Cursor shapes (resize diagonals, open/closed hand) are deferred, as in earlier
+       modules.
+     - Title button hover tooltips ("Center", "Pin", …) are deferred to Module 13.
+     - The `overlayToggle` GlobalShortcut is deferred to Module 12; IPC `overlay toggle`
+       works now.
+     - Pinned widgets show from daemon start. The QML only registers a pin once the
+       Loader has run, so after a restart it shows pinned widgets only after the
+       overlay was opened once.
+   - Verified live (scratch daemon with scratch XDG dirs, never the live `qs`; pid 2537
+     unchanged):
+     - Geometry matches the offscreen QML item tree. FloatingImage: frame 340×232,
+       content 1014,364 312×154, title 102 px wide. Crosshair-trait frame: 266×157.
+     - Taskbar: the time reads "9:16 am" for `h:mm ap`.
+     - Drag (left and right button), corner and edge resize, slider and tooltip, pin,
+       clickability, title close, taskbar toggle (`fpsLimiter` kept), right-click
+       center, wheel zoom open and closed, canvas click, Esc.
+     - Pinned + closed: transparent background, no title, 50 % content opacity; input
+       only on the content when clickable (OnDemand keyboard).
+     - Remote download of the tenor GIF (4.7 MB, once) and the user's local 308×308 GIF.
+   - Memory (daemon RSS, debug build; FloatingImage showing the user's 228-frame GIF):
+
+     | State | RSS | Anonymous |
+     |---|---|---|
+     | Overlay closed (fresh daemon; nothing pinned, no surface) | 30.2 MB | 6.1 MB |
+     | Open, FloatingImage playing | 33.7 MB | 7.3 MB |
+     | Closed again | 32.5 MB | 6.9 MB |
+     | Closed with FloatingImage pinned (playing) | 33.1 MB | 7.3 MB |
+     | Unpinned, closed | 32.0 MB | 6.9 MB |
+     | After 6 more open/close cycles | 32.3 MB | 7.1 MB |
+
+     - Closed and unpinned: no surface, no widget objects, no timers, 0 CPU.
+     - Tradeoff: GIF frames are decoded and scaled in software. A visible 25 fps
+       308×308 GIF costs about 13 % of one core (release build), only while it is
+       visible. Partial repaints cut that from 16 %.
+     - Before the fixes, pointer motion over the open overlay re-laid out text; the
+       layout cache and a sync() fix brought idle-open CPU to 0.
+
+   Verification: `ninja -C build` with zero warnings (fresh `build-check` too);
+   `meson test -C build --print-errorlogs` passes (foundation, bar, sidebar, booru,
+   anime, converter, imageconv, videocomp, overlay).
+9b. **Overlay widgets.** `crosshair/{Crosshair,CrosshairContent}.qml` (Valorant-style
+    code from `crosshair.code`), `recorder/Recorder.qml`, `resources/Resources.qml`
+    (SecondaryTabBar + Graph over ResourceUsage history), `notes/{Notes,NotesContent}.qml`
+    (notes.txt editor with copyable bullets) and `volumeMixer/VolumeMixer.qml`
+    (VolumeDialogContent per sink/source). `fpsLimiter` is excluded (user decision).
 10. **Night light + idle inhibitor.** `Hyprsunset.qml` kill/restart + auto-off fix;
     `Idle.qml` with keep-awake **default-on** and the live-config 1×1 mapped surface
     (the 0×0 window silently failed).
