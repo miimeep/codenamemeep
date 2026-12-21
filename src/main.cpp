@@ -55,6 +55,7 @@
 #include "services/booru.h"
 #include "services/brightness.h"
 #include "media/coverart.h"
+#include "bar/traymenu.h"
 #include "bar/trayview.h"
 #include "media/mediacontrols.h"
 #include "notifications/popup.h"
@@ -69,6 +70,7 @@
 #include "services/audioconvert.h"
 #include "services/previews.h"
 #include "services/shortcuts.h"
+#include "services/dbusmenu.h"
 #include "services/tray.h"
 #include "services/wallpaper.h"
 #include "settings/settings.h"
@@ -149,7 +151,7 @@ struct Output {
 };
 
 enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner, TrayPopup,
-                         ToolTip };
+                         ToolTip, TrayMenu };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -234,6 +236,34 @@ struct ToolTipWindow : Surface {
     TrayToolTipLayout layout;
     int32_t scale = 1;
     Effects fx;
+};
+
+// SysTrayMenu.qml's PopupWindow: an xdg_popup on the bar or the overflow
+// popup, below the item, made on right click and destroyed on close (the
+// dbusmenu proxy, the view and the entry icons go with it).
+struct TrayMenuWindow : Surface {
+    TrayMenuWindow() : Surface(SurfaceKind::TrayMenu) {}
+    ~TrayMenuWindow() override {
+        for (auto& entry : icons) {
+            if (entry.second) cairo_surface_destroy(entry.second);
+        }
+    }
+    Surface* parent = nullptr;
+    xdg_surface* xdgSurface = nullptr;
+    xdg_popup* popup = nullptr;
+    bool done = false;
+    bool awaitingConfigure = false;  // after a reposition
+    uint32_t repositionToken = 0;
+    std::string itemKey;
+    std::string itemId;
+    Rect anchor;  // the item, in the parent's coordinates
+    int32_t scale = 1;
+    std::unique_ptr<DbusMenu> menu;
+    std::unique_ptr<TrayMenuView> view;
+    std::vector<std::pair<int32_t, cairo_surface_t*>> icons;  // per entry id; nullptr: none
+    Effects fx;
+    bool closeRequested = false;
+    bool togglePinRequested = false;
 };
 
 // SidebarLeft.qml: the PanelWindow (attached) or the FloatingWindow
@@ -632,6 +662,10 @@ struct App {
     Output* trayOverflowOutput = nullptr;    // the bar it was opened from
     std::unique_ptr<TrayPopupWindow> trayPopup;
     std::unique_ptr<ToolTipWindow> toolTip;
+    std::unique_ptr<TrayMenuWindow> trayMenu;
+    // SysTray.releaseFocus(): a menu closed on its own turns the grab off,
+    // even with the overflow popup still open, until something grabs again.
+    bool trayGrabReleased = false;
     hyprland_focus_grab_v1* trayGrab = nullptr;  // SysTray's HyprlandFocusGrab
     std::vector<wl_surface*> trayGrabSurfaces;
 
@@ -1013,9 +1047,13 @@ void createBarWindow(App& app, Output& output) {
 }
 
 void destroyToolTip(App& app);
+void destroyTrayMenu(App& app, bool released = true);
+void toggleTrayMenu(App& app, Surface& parent, const Rect& anchor, const TrayItem& item);
+void configChanged(App& app);
 
 void destroyBarWindow(App& app, BarWindow& bar) {
     if (app.toolTip && app.toolTip->parent == &bar) destroyToolTip(app);  // an xdg_popup of its layer
+    if (app.trayMenu && app.trayMenu->parent == &bar) destroyTrayMenu(app);
     for (auto& seat : app.seats) {
         if (seat->focus == &bar) seat->focus = nullptr;
     }
@@ -2206,12 +2244,17 @@ void trayGrabCleared(void* data, hyprland_focus_grab_v1*) {
         app.trayOverflowOpen = false;
         markRedraw(app);
     }
+    if (app.trayMenu) app.trayMenu->closeRequested = true;  // activeMenu.close(), from the loop
 }
 const hyprland_focus_grab_v1_listener kTrayGrabListener = {trayGrabCleared};
 
 void syncTrayGrab(App& app) {
     std::vector<wl_surface*> desired;
-    if (app.trayPopup && app.trayPopup->mapped) desired.push_back(app.trayPopup->surface);
+    if (!app.trayGrabReleased) {
+        // HyprlandFocusGrab.windows: [the overflow popup, the active menu]
+        if (app.trayPopup && app.trayPopup->mapped) desired.push_back(app.trayPopup->surface);
+        if (app.trayMenu && app.trayMenu->configured) desired.push_back(app.trayMenu->surface);
+    }
     if (!app.focusGrabManager || desired.empty()) {
         destroyTrayGrab(app);
         return;
@@ -2253,6 +2296,7 @@ void destroyTrayPopup(App& app) {
     if (!app.trayPopup) return;
     TrayPopupWindow& win = *app.trayPopup;
     hideToolTip(app, win);
+    if (app.trayMenu && app.trayMenu->parent == &win) destroyTrayMenu(app);  // its delegate goes with the popup
     destroyTrayGrab(app);
     for (auto& seat : app.seats) {
         if (seat->focus == &win) seat->focus = nullptr;
@@ -2394,6 +2438,238 @@ void trayPopupPress(App& app, TrayPopupWindow& win, uint32_t button) {
     if (index < 0 || !app.tray) return;
     const std::string& key = win.keys[static_cast<size_t>(index)];
     if (button == BTN_LEFT) app.tray->activate(key, 0, 0);  // SysTrayItem.onPressed: item.activate()
+    if (button == BTN_RIGHT) {
+        const TrayItem* item = app.tray->find(key);
+        if (item && item->hasMenu()) toggleTrayMenu(app, win, win.layout.cells[static_cast<size_t>(index)], *item);
+    }
+}
+
+// ---- SysTrayMenu
+
+void destroyTrayMenu(App& app, bool released) {
+    if (!app.trayMenu) return;
+    TrayMenuWindow& win = *app.trayMenu;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.popup) xdg_popup_destroy(win.popup);
+    if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.trayMenu.reset();  // the DbusMenu sends Event(.., "closed")
+    // menuClosed -> SysTray.releaseFocus()
+    if (released) app.trayGrabReleased = true;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+void trayMenuConfigure(void* data, xdg_surface* surface, uint32_t serial) {
+    auto& win = *static_cast<TrayMenuWindow*>(data);
+    xdg_surface_ack_configure(surface, serial);
+    win.configured = true;
+    win.awaitingConfigure = false;
+    win.needsDraw = true;
+}
+const xdg_surface_listener kTrayMenuSurfaceListener = {trayMenuConfigure};
+void trayMenuPopupConfigure(void*, xdg_popup*, int32_t, int32_t, int32_t, int32_t) {}
+void trayMenuPopupDone(void* data, xdg_popup*) {
+    static_cast<TrayMenuWindow*>(data)->done = true;
+}
+void trayMenuRepositioned(void*, xdg_popup*, uint32_t) {}
+const xdg_popup_listener kTrayMenuPopupListener = {trayMenuPopupConfigure, trayMenuPopupDone, trayMenuRepositioned};
+
+// PopupAnchor { item: the SysTrayItem; edges and gravity: the bar's side }.
+xdg_positioner* trayMenuPositioner(App& app, const TrayMenuWindow& win) {
+    const bool bottom = app.config.getBool("bar.bottom", false);
+    xdg_positioner* positioner = xdg_wm_base_create_positioner(app.wmBase);
+    xdg_positioner_set_size(positioner, static_cast<int32_t>(win.width), static_cast<int32_t>(win.height));
+    xdg_positioner_set_anchor_rect(positioner, static_cast<int32_t>(std::lround(win.anchor.x)),
+                                   static_cast<int32_t>(std::lround(win.anchor.y)),
+                                   std::max(1, static_cast<int32_t>(std::lround(win.anchor.w))),
+                                   std::max(1, static_cast<int32_t>(std::lround(win.anchor.h))));
+    xdg_positioner_set_anchor(positioner, bottom ? XDG_POSITIONER_ANCHOR_TOP : XDG_POSITIONER_ANCHOR_BOTTOM);
+    xdg_positioner_set_gravity(positioner, bottom ? XDG_POSITIONER_GRAVITY_TOP : XDG_POSITIONER_GRAVITY_BOTTOM);
+    xdg_positioner_set_constraint_adjustment(
+        positioner, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y
+                        | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
+    return positioner;
+}
+
+// IconImage { source: menuEntry.icon }: the icon-data PNG, else the named icon.
+cairo_surface_t* loadMenuIcon(App& app, const DbusMenuEntry& entry, int pixels) {
+    if (!entry.iconData.empty()) {
+        struct Reader {
+            const std::vector<uint8_t>& data;
+            size_t at = 0;
+        } reader{entry.iconData};
+        cairo_surface_t* image = cairo_image_surface_create_from_png_stream(
+            [](void* closure, unsigned char* out, unsigned int length) {
+                auto& r = *static_cast<Reader*>(closure);
+                if (r.at + length > r.data.size()) return CAIRO_STATUS_READ_ERROR;
+                std::memcpy(out, r.data.data() + r.at, length);
+                r.at += length;
+                return CAIRO_STATUS_SUCCESS;
+            },
+            &reader);
+        if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) return image;
+        cairo_surface_destroy(image);
+    }
+    if (entry.iconName.empty()) return nullptr;
+    std::optional<std::filesystem::path> file;
+    std::error_code ec;
+    if (entry.iconName[0] == '/') {
+        if (std::filesystem::is_regular_file(entry.iconName, ec)) file = entry.iconName;
+    } else {
+        AppIconResolver& icons = iconResolver(app);
+        if (icons.iconExists(entry.iconName)) file = icons.iconPath(entry.iconName, pixels);
+    }
+    cairo_surface_t* surface = file ? loadIconSurface(*file, pixels, app.paths.cacheHome / "codenamemeep" / "icons",
+                                                      app.workspaceResolver ? app.workspaceResolver->svgStyle()
+                                                                            : std::string())
+                                    : nullptr;
+    return surface ? surface : missingIconSurface(pixels);
+}
+
+bool trayItemPinned(App& app, const std::string& key) {
+    if (!app.tray) return false;
+    for (const TrayItem* item : traySplit(app).pinned) {
+        if (item->key() == key) return true;
+    }
+    return false;
+}
+
+// TrayService.togglePin: tray.pinnedItems gains or loses the id.
+void trayTogglePin(App& app, const std::string& id) {
+    json list = json::array();
+    if (const json* current = app.config.find("tray.pinnedItems"); current && current->is_array()) list = *current;
+    json next = json::array();
+    bool found = false;
+    for (const json& entry : list) {
+        if (entry.is_string() && entry.get<std::string>() == id) found = true;
+        else next.push_back(entry);
+    }
+    if (!found) next.push_back(id);
+    app.config.set("tray.pinnedItems", next);
+    configChanged(app);
+}
+
+// SysTrayItem.onPressed (right): close this item's menu, else open it (another
+// item's menu closes first).
+void toggleTrayMenu(App& app, Surface& parent, const Rect& anchor, const TrayItem& item) {
+    if (app.trayMenu && app.trayMenu->itemKey == item.key()) {
+        destroyTrayMenu(app);
+        return;
+    }
+    destroyTrayMenu(app);
+    zwlr_layer_surface_v1* layer = layerOf(app, &parent);
+    if (!app.wmBase || !layer || !app.bus.get()) return;
+    auto win = std::make_unique<TrayMenuWindow>();
+    TrayMenuWindow* w = win.get();
+    win->app = &app;
+    win->parent = &parent;
+    win->itemKey = item.key();
+    win->itemId = item.id;
+    win->anchor = anchor;
+    win->scale = scaleOf(app, &parent);
+    TrayMenuView::Env env{app.theme, app.renderer->textMeasurer(),
+                          [&app](const char* text) { return app.translation.tr(text); },
+                          [&app, w](const DbusMenuEntry& entry, int pixels) -> cairo_surface_t* {
+                              const int32_t key = entry.id;
+                              for (const auto& [id, surface] : w->icons) {
+                                  if (id == key) return surface;
+                              }
+                              if (w->icons.size() >= 64) return nullptr;  // bounded
+                              w->icons.emplace_back(key, loadMenuIcon(app, entry, pixels * w->scale));
+                              return w->icons.back().second;
+                          }};
+    TrayMenuView::Host host;
+    host.togglePin = [w] { w->togglePinRequested = true; };
+    host.triggered = [w](int32_t id) { w->menu->triggered(id); };
+    host.submenuOpened = [w](int32_t id) { w->menu->submenuOpened(id); };
+    host.submenuClosed = [w](int32_t id) { w->menu->submenuClosed(id); };
+    host.close = [w] { w->closeRequested = true; };  // dismiss(), from the loop
+    win->view = std::make_unique<TrayMenuView>(std::move(env), std::move(host), item.id, trayItemPinned(app, item.key()));
+    win->menu = std::make_unique<DbusMenu>(app.bus, item.owner.empty() ? item.service : item.owner, item.menuPath, [w] {
+        for (auto& entry : w->icons) {
+            if (entry.second) cairo_surface_destroy(entry.second);
+        }
+        w->icons.clear();
+        w->view->setMenu(&w->menu->root());
+        w->needsDraw = true;
+    });
+    win->width = static_cast<uint32_t>(win->view->windowWidth());
+    win->height = static_cast<uint32_t>(win->view->windowHeight());
+    xdg_positioner* positioner = trayMenuPositioner(app, *win);
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->xdgSurface = xdg_wm_base_get_xdg_surface(app.wmBase, win->surface);
+    xdg_surface_add_listener(win->xdgSurface, &kTrayMenuSurfaceListener, win.get());
+    win->popup = xdg_surface_get_popup(win->xdgSurface, nullptr, positioner);
+    xdg_popup_add_listener(win->popup, &kTrayMenuPopupListener, win.get());
+    zwlr_layer_surface_v1_get_popup(layer, win->popup);
+    xdg_positioner_destroy(positioner);
+    wl_surface_commit(win->surface);
+    app.trayMenu = std::move(win);
+    app.trayGrabReleased = false;  // setExtraWindowAndGrabFocus
+    app.trayMenu->menu->open();
+}
+
+void drawTrayMenu(App& app) {
+    if (!app.trayMenu) return;
+    TrayMenuWindow& win = *app.trayMenu;
+    if (win.togglePinRequested) {
+        // The item moves between the bar and the overflow: its delegate, and the menu, go.
+        const std::string id = win.itemId;
+        destroyTrayMenu(app);
+        trayTogglePin(app, id);
+        return;
+    }
+    if (win.closeRequested || win.done || !app.tray || !app.tray->find(win.itemKey)) {
+        destroyTrayMenu(app);
+        return;
+    }
+    win.view->setPinned(trayItemPinned(app, win.itemKey));
+    const auto width = static_cast<uint32_t>(win.view->windowWidth());
+    const auto height = static_cast<uint32_t>(win.view->windowHeight());
+    if ((width != win.width || height != win.height) && win.configured && !win.awaitingConfigure) {
+        // The PopupWindow's implicit size changed: the compositor places it again.
+        win.width = width;
+        win.height = height;
+        xdg_positioner* positioner = trayMenuPositioner(app, win);
+        xdg_popup_reposition(win.popup, positioner, ++win.repositionToken);
+        xdg_positioner_destroy(positioner);
+        win.awaitingConfigure = true;
+        return;
+    }
+    if (!win.needsDraw || !win.configured || win.awaitingConfigure || win.frame) return;
+    const int32_t scale = win.scale;
+    const int bw = static_cast<int>(win.width) * scale;
+    const int bh = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, bw, bh);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    win.fx.begin(Clock::now());
+    win.view->draw(cr, win.fx);
+    const bool moving = win.fx.running();
+    win.fx.end();
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, bw, bh);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = moving;
 }
 
 // The bar's tray items: hovering one shows its tooltip.
@@ -2776,9 +3052,14 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
                 const bool here = app.trayOverflowOpen && app.trayOverflowOutput == bar.output;
                 app.trayOverflowOpen = !here;
                 app.trayOverflowOutput = bar.output;
+                if (app.trayOverflowOpen) app.trayGrabReleased = false;  // onTrayOverflowOpenChanged: grabFocus()
             }
             break;
         case BarRegion::TrayItem:
+            if (button == BTN_RIGHT && app.tray && static_cast<size_t>(hit.index) < in.trayPinned.size()) {
+                const TrayItem& item = *in.trayPinned[static_cast<size_t>(hit.index)];
+                if (item.hasMenu()) toggleTrayMenu(app, bar, layout.trayItems[static_cast<size_t>(hit.index)], item);
+            }
             if (button == BTN_LEFT && app.tray && static_cast<size_t>(hit.index) < in.trayPinned.size()) {
                 app.tray->activate(in.trayPinned[static_cast<size_t>(hit.index)]->key(), 0, 0);
             }
@@ -3890,6 +4171,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     }
     if (app.osdWindow && app.osdWindow->surface == surface) return app.osdWindow.get();
     if (app.trayPopup && app.trayPopup->surface == surface) return app.trayPopup.get();
+    if (app.trayMenu && app.trayMenu->surface == surface) return app.trayMenu.get();
     if (app.notificationWindow && app.notificationWindow->surface == surface) return app.notificationWindow.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
         if (win->surface == surface) return win;
@@ -3942,6 +4224,14 @@ void pointerMoved(App& app, Surface& target) {
         trayPopupPointerMoved(app, static_cast<TrayPopupWindow&>(target));
     } else if (target.kind == SurfaceKind::ToolTip) {
         return;
+    } else if (target.kind == SurfaceKind::TrayMenu) {
+        TrayMenuView& view = *static_cast<TrayMenuWindow&>(target).view;
+        if (target.pointerInside) {
+            if (view.motion(target.pointerX, target.pointerY)) target.needsDraw = true;
+        } else {
+            view.leave();
+            target.needsDraw = true;
+        }
     } else {
         target.needsDraw = true;  // bar hover states
         trackBarScroll(app, static_cast<BarWindow&>(target));
@@ -4030,6 +4320,11 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         if (pressed) trayPopupPress(*seat.app, static_cast<TrayPopupWindow&>(target), button);
     } else if (target.kind == SurfaceKind::ToolTip) {
         return;
+    } else if (target.kind == SurfaceKind::TrayMenu) {
+        TrayMenuView& view = *static_cast<TrayMenuWindow&>(target).view;
+        const bool redraw = pressed ? view.press(target.pointerX, target.pointerY, button)
+                                    : view.release(target.pointerX, target.pointerY, button);
+        if (redraw) target.needsDraw = true;
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -4061,7 +4356,7 @@ void pointerFrame(void* data, wl_pointer*) {
         return;
     }
     if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd || focus->kind == SurfaceKind::TrayPopup
-        || focus->kind == SurfaceKind::ToolTip) {
+        || focus->kind == SurfaceKind::ToolTip || focus->kind == SurfaceKind::TrayMenu) {
         return;  // nothing scrolls there
     }
     if (focus->kind == SurfaceKind::Corner) {
@@ -5140,7 +5435,9 @@ std::string traySummary(App& app) {
     if (!app.tray) return "status=off\n";
     std::string out = "status=" + app.tray->status() + "\nopen=" + (app.trayOverflowOpen ? "1" : "0") +
                       " popup=" + (app.trayPopup ? "1" : "0") + " tooltip=" + (app.toolTip ? app.toolTip->text : "") +
-                      " icons=" + std::to_string(app.trayIcons ? app.trayIcons->size() : 0) + "\n";
+                      " icons=" + std::to_string(app.trayIcons ? app.trayIcons->size() : 0)
+                      + " menu=" + (app.trayMenu ? app.trayMenu->itemId : "")
+                      + " grab=" + (app.trayGrab ? "1" : "0") + "\n";
     const TraySplit split = traySplit(app);
     for (const TrayItem* item : app.tray->items()) {
         const bool pinned = std::find(split.pinned.begin(), split.pinned.end(), item) != split.pinned.end();
@@ -5165,6 +5462,7 @@ std::string handleCommand(App& app, const std::string& command) {
         if (!app.bars.empty()) {
             app.trayOverflowOutput = app.trayOverflowOpen ? app.trayOverflowOutput : app.bars.front()->output;
             app.trayOverflowOpen = !app.trayOverflowOpen;
+            if (app.trayOverflowOpen) app.trayGrabReleased = false;
             markRedraw(app);
         }
         return "ok\n";
@@ -5869,6 +6167,7 @@ int main(int argc, char** argv) {
         syncTrayPopup(app);
         drawTrayPopupWindow(app);
         drawToolTip(app);
+        drawTrayMenu(app);
         syncTrayGrab(app);
         drawOverlay(app);
         syncSettings(app);
@@ -5925,6 +6224,10 @@ int main(int argc, char** argv) {
         if (app.tray) consider(app.tray->timeoutMs(now));
         if (const TrayPopupWindow* win = app.trayPopup.get()) {
             if (win->needsDraw && !win->frame && win->configured) consider(0);
+        }
+        if (const TrayMenuWindow* win = app.trayMenu.get()) {
+            if (win->closeRequested || win->togglePinRequested || win->done) consider(0);
+            if (win->needsDraw && !win->frame && win->configured && !win->awaitingConfigure) consider(0);
         }
         if (const ToolTipWindow* win = app.toolTip.get()) {
             if ((win->done || win->needsDraw) && !win->frame && win->configured) consider(0);
@@ -6130,6 +6433,7 @@ int main(int argc, char** argv) {
     destroyMediaWindow(app);
     destroyOsdWindow(app);
     destroyToolTip(app);
+    destroyTrayMenu(app);
     destroyTrayPopup(app);
     app.trayIcons.reset();
     app.tray.reset();  // gives up the watcher name

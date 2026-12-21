@@ -104,7 +104,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
-  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp',
+  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -122,7 +122,7 @@ bar_sources = files(
   'src/bar/svgicon.cpp',
   'src/bar/system.cpp',
   'src/bar/workspaceicons.cpp',
-  'src/bar/trayview.cpp',
+  'src/bar/trayview.cpp', 'src/bar/traymenu.cpp',
 )
 
 bar_lib = static_library('bar',
@@ -250,7 +250,7 @@ test('bar', bar_test)
 
 tray_test = executable('tray-test',
   'tests/tray_test.cpp',
-  dependencies: [bar_dep],
+  dependencies: [bar_dep, sidebar_dep],  # traymenu uses qtCenterOffset/qtSymbolWidth
 )
 test('tray', tray_test)
 

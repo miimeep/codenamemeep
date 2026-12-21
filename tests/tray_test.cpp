@@ -9,7 +9,10 @@
 #include <string>
 #include <vector>
 
+#include "bar/traymenu.h"
 #include "bar/trayview.h"
+#include "foundation/theme.h"
+#include "services/dbusmenu.h"
 #include "services/tray.h"
 
 using namespace codenamemeep;
@@ -215,6 +218,111 @@ void testIconCache() {
     CHECK(icons.size() == 0);
 }
 
+DbusMenuEntry entry(int32_t id, const std::string& text) {
+    DbusMenuEntry e;
+    e.id = id;
+    e.text = text;
+    return e;
+}
+
+// The rig's fake menu (faketray.py).
+DbusMenuEntry fakeMenu() {
+    DbusMenuEntry root = entry(0, "");
+    DbusMenuEntry check = entry(2, "Show &notifications");
+    check.toggle = MenuToggle::CheckBox;
+    check.toggleState = 1;
+    DbusMenuEntry sep = entry(3, "");
+    sep.separator = true;
+    DbusMenuEntry mode = entry(4, "Mode");
+    mode.submenu = true;
+    DbusMenuEntry fast = entry(41, "Fast");
+    fast.toggle = MenuToggle::RadioButton;
+    fast.toggleState = 1;
+    mode.children = {fast, entry(42, "Slow")};
+    DbusMenuEntry settings = entry(5, "Settings…");
+    settings.iconName = "preferences-system";
+    DbusMenuEntry hidden = entry(6, "Hidden");
+    hidden.visible = false;
+    root.children = {entry(1, "Open window"), check, sep, mode, settings, hidden, entry(7, "Quit")};
+    return root;
+}
+
+void testMenu() {
+    CHECK(dbusMenuLabel("_Open window") == "Open window");
+    CHECK(dbusMenuLabel("Show &notifications") == "Show &notifications");
+    CHECK(dbusMenuLabel("a__b_c") == "a_bc");
+    const DbusMenuEntry root = fakeMenu();
+    CHECK(findMenuEntry(root, 42) && findMenuEntry(root, 42)->text == "Slow");
+    CHECK(findMenuEntry(root, 99) == nullptr);
+    CHECK(findMenuEntry(root, 4)->hasChildren() && !findMenuEntry(root, 1)->hasChildren());
+
+    Theme theme;
+    TextMeasurer measurer;
+    std::vector<std::string> log;
+    TrayMenuView::Host host;
+    host.togglePin = [&] { log.push_back("pin"); };
+    host.triggered = [&](int32_t id) { log.push_back("clicked " + std::to_string(id)); };
+    host.submenuOpened = [&](int32_t id) { log.push_back("opened " + std::to_string(id)); };
+    host.submenuClosed = [&](int32_t id) { log.push_back("closed " + std::to_string(id)); };
+    host.close = [&] { log.push_back("close"); };
+    TrayMenuView view({theme, measurer, [](const char* t) { return std::string(t); }, {}}, host, "Fcitx", true);
+    // Before the layout: Pin and the rule.
+    CHECK(view.current().rows.size() == 2);
+    view.setMenu(&root);
+    const TrayMenuPage& page = view.current();
+    // Pin, rule, 6 visible entries ("Hidden" left out).
+    CHECK(page.rows.size() == 8);
+    CHECK(page.checkColumn && page.iconColumn);
+    CHECK(page.rows[0].kind == TrayMenuRow::Kind::Pin && near(page.rows[0].rect.h, 36));
+    CHECK(page.rows[1].kind == TrayMenuRow::Kind::Rule && near(page.rows[1].rect.y, 40) && near(page.rows[1].rect.h, 1));
+    CHECK(near(page.rows[2].rect.y, 45));                    // Open window
+    CHECK(page.rows[4].kind == TrayMenuRow::Kind::Separator && near(page.rows[4].rect.y, 121));
+    CHECK(near(page.rows[5].rect.y, 126));                   // Mode
+    CHECK(near(page.implicitHeight, 234));
+    // The rig: the background is 214 x 242 at (10, 10); the window 234 x 262.
+    CHECK(near(view.windowHeight(), 262));
+    CHECK(near(view.background().x, 10) && near(view.background().h, 242));
+    CHECK(near(view.windowWidth(), view.background().w + 20));
+
+    // Mode opens its page (left release), right press goes back.
+    const double ox = view.pageX();
+    const double oy = view.pageY();
+    CHECK(view.rowAt(ox + 50, oy + 126 + 18) == 5);
+    view.press(ox + 50, oy + 144, 0x110);
+    view.release(ox + 50, oy + 144, 0x110);
+    CHECK(view.depth() == 2 && log.back() == "opened 4");
+    CHECK(view.current().rows[0].kind == TrayMenuRow::Kind::Back);
+    CHECK(view.current().rows[1].kind == TrayMenuRow::Kind::Rule);  // no Pin row in a submenu
+    CHECK(view.current().rows.size() == 4);
+    view.press(ox + 50, oy + 60, 0x111);
+    CHECK(view.depth() == 1 && log.back() == "closed 4");
+    // Back is a press (downAction).
+    view.press(ox + 50, oy + 144, 0x110);
+    view.release(ox + 50, oy + 144, 0x110);
+    view.press(ox + 50, oy + 18, 0x110);
+    CHECK(view.depth() == 1 && log.back() == "closed 4");
+    // An entry: clicked, then the menu closes; released anywhere.
+    view.press(ox + 50, oy + 45 + 18, 0x110);
+    view.release(ox + 500, oy + 500, 0x110);
+    CHECK(log.size() >= 2 && log[log.size() - 2] == "clicked 1" && log.back() == "close");
+    // Pin.
+    view.press(ox + 50, oy + 18, 0x110);
+    view.release(ox + 50, oy + 18, 0x110);
+    CHECK(log.back() == "pin");
+    // The separator and the rule do nothing.
+    const size_t before = log.size();
+    view.press(ox + 50, oy + 121, 0x110);
+    view.release(ox + 50, oy + 121, 0x110);
+    CHECK(log.size() == before);
+    // A submenu whose entry goes away is popped.
+    view.press(ox + 50, oy + 144, 0x110);
+    view.release(ox + 50, oy + 144, 0x110);
+    DbusMenuEntry smaller = fakeMenu();
+    smaller.children.erase(smaller.children.begin() + 3);
+    view.setMenu(&smaller);
+    CHECK(view.depth() == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -225,6 +333,7 @@ int main() {
     testPopupLayout();
     testTint();
     testIconCache();
+    testMenu();
     if (failures == 0) std::cout << "tray: all checks passed\n";
     return failures == 0 ? 0 : 1;
 }

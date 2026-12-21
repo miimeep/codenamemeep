@@ -1951,13 +1951,46 @@ Audit findings that several modules rely on:
       after 1 open/close cycle (popup, two popup tooltips, the bar tooltip) 41,028 /
       6,896, after 5 41,040 / 6,908, after 10 and 20 the same (fds 14 throughout).
       CPU ticks per 5 s idle with ten items: 0.
-    - Not yet: the right-click menus (20b). The utility buttons left of the tray
+    - The utility buttons left of the tray
       sit 1 px off the QML on both axes; that predates this module (same at the
       previous commit) and is left for the parity pass.
     20b. **Tray menus**: com.canonical.dbusmenu (GetLayout, AboutToShow, Event,
       LayoutUpdated, ItemsPropertiesUpdated) shown as SysTrayMenu: Pin/Unpin entry,
       separator, entries with icon, check and radio columns, submenus on a stack
       with Back, opened on right click, closed by the focus grab.
+    - Done (Module 20b): `services/dbusmenu.{h,cpp}` (one proxy per open menu: at
+      most 512 entries, 8 levels, 256-byte labels, 512 KiB icon PNGs) and
+      `bar/traymenu.{h,cpp}` (pages, drawing, input; no Wayland). The window is an
+      xdg_popup on the bar, or on the overflow popup for its icons, made on right
+      click and destroyed on close with its proxy and entry icons (at most 64).
+      It is re-placed with xdg_popup.reposition when its implicit size changes.
+    - Bus traffic as Quickshell's, checked line by line in the rig: open sends
+      AboutToShow(0), GetLayout(0, -1), Event(0, "opened"); a submenu
+      Event(id, "opened"/"closed") with no refetch; an entry Event(id, "clicked")
+      then Event(0, "closed"); LayoutUpdated refetches; ItemsPropertiesUpdated
+      patches. Labels lose their "_" mnemonics ("&" stays). Invisible entries are
+      left out; disabled ones look and act as enabled ones (the QML ignores
+      `enabled`).
+    - Behaviour as the QML: right press toggles the item's menu (another item's
+      closes first); a click elsewhere clears the focus grab and closes the menu
+      and the overflow; an entry closes the menu on release wherever the pointer
+      is; a right press inside a submenu goes back; Back acts on press; Pin/Unpin
+      edits `tray.pinnedItems` and the menu closes as the item moves. QML quirk
+      kept: a menu that closes on its own turns the focus grab off (releaseFocus),
+      so an overflow popup left open no longer closes on an outside click; its
+      chevron still does.
+    - Geometry matched to the pixel (rows, rule, separators, check, radio, icon and
+      submenu columns, Back page, the background's 214 px width in the rig). Found
+      on the way: RowLayout centres an item rounding a half pixel down the page
+      (unlike anchors), and Qt puts a line's baseline at round(top + ascent).
+      Remaining differences are glyph antialiasing and the icon theme's variant for
+      a named entry icon.
+    - Memory (kB RSS / anon): before 40,804 / 6,484; menu open 42,576 / 7,500;
+      after 1 cycle (a menu with its submenu, an entry or an outside click, a menu
+      from the overflow popup) 42,512 / 7,556, after 5 and 10 42,496 / 7,540, after
+      20 42,516 / 7,560; fds 14 throughout. CPU idle with a menu open or after
+      closing: as the rig's baseline without one (1-3 ticks per 5 s from the rig's
+      clock and fake services).
 21. **Workspace overview and search launcher, and the Super key** (`modules/ii/
     overview/`: Overview, OverviewWidget, OverviewWindow, SearchWidget, SearchBar,
     SearchItem; `services/AppSearch.qml`, `LauncherSearch.qml`, `LauncherApps.qml`).
