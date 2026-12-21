@@ -47,6 +47,10 @@ PangoLayout* makeWrappedLayout(cairo_t* cr, const std::string& text, const TextS
 void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
               const Color& color, HAlign align, bool elide);
 
+// MaterialSymbol.qml centred in `box`, as Qt places it, turned by `degrees`.
+void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double size, const Rect& box,
+                const Color& color, double degrees = 0);
+
 // Pango metrics on a 1x1 scratch surface.
 class TextMeasurer {
 public:

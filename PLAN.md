@@ -1661,18 +1661,49 @@ Audit findings that several modules rely on:
       own path is never deleted (tested with `..` in it).
     - Bar: `NotificationUnreadCount` with the count or the dot.
     - IPC `notifications state|toggleSilent|discardAll|timeoutAll|markAllRead`, standing in
-      for the right sidebar's list until Module 20.
+      for the right sidebar's list until Module 19c.
     - **Known:** a click on the bar's right side already toggles the sidebar state, though
       the sidebar itself comes in Module 19. Until a second click, no popups are shown.
     - **Tests:** new `notifications` suite on a private `dbus-daemon` (skipped if absent).
 17b. **Notification popups** (`modules/ii/notificationPopup/NotificationPopup.qml`
     plus `common/widgets/Notification{ListView,Group,Item,AppIcon,ActionButton,
-    GroupExpandButton}.qml`).
-    - A styled `quickshell:notificationPopup` layer surface, created while
-      `popupList` is non-empty and destroyed when it empties. Groups by app, app icon
-      (Module 9b resolver), image, actions, expand, swipe/close, and hover pausing
-      the timeout as the QML does.
-    - `notifications.monitor` placement (off in the user's config).
+    GroupExpandButton}.qml`). **Done.**
+    - `src/notifications/popup` and `text`. `quickshell:notificationPopup`, overlay layer,
+      410 px wide, created with the first popup and destroyed with its buffers, icons and
+      icon theme index with the last. Only rows with cards are written and damaged, so the
+      rest of the full-height buffer takes up no memory.
+    - Groups by app, expanding, body markup with links and pictures, action row with
+      scrolling and its edge fade, copy, swipe and middle-click dismissal, right-click to
+      expand, hovering stops the timers and leaving ends the group's popups.
+    - Output: `notifications.monitor` if enabled, else the focused one. If that output goes
+      away, the popups continue on another.
+    - **Font caches:** text drawn at a new scale or angle on each frame leaves a font per
+      frame in Pango's and cairo's caches. Before this was fixed, 12 pop-ins left
+      42.6 MB anonymous (6.7 MB now). Cards that scale are now drawn once at full size and
+      the picture is scaled; `drawSymbol` does the same for icons that turn, also in the
+      OSD. To check: the bar's special-workspace label still draws scaled text.
+    - **Deviations:**
+      - Two QML layout glitches are not copied: cards overlapping when notifications come
+        within 500 ms of each other, and spare space left after dismissing an item.
+      - Text is grey-antialiased and can differ by 1-2 px per line; pop-ins run up to
+        about 40 ms ahead of the QML's.
+    - **Tests:** new `notificationpopup` suite (20 suites pass, clean build without
+      warnings). Live against the QML with the same scripts: static cards, expanded cards
+      and 11 filmed animations.
+    - **Memory** (debug build, bar shown, median of 3 runs, kB):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Before the first notification | 47,980 | 6,956 |
+      | One popup | 49,588 | 6,636 |
+      | Dismissed | 47,796 | 6,504 |
+      | Six popups with icons and pictures | 50,872 | 7,292 |
+      | Dismissed | 48,724 | 6,840 |
+      | After 12 more with pictures | 48,704 | 6,816 |
+      | After a burst of 150 | 49,084 | 7,212 |
+      | History cleared | 49,084 | 7,212 |
+
+      - Afterwards: no surface, the same 13 fds, 0 CPU ticks in 4 s.
 18. **Workspace app icons** (`Workspaces.qml` App icons layer,
     `WorkspaceModel.biggestWindow`, `HyprlandData.biggestWindowForWorkspace`).
     - The biggest window per workspace from the existing clients snapshot.

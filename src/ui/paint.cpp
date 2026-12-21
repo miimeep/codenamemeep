@@ -167,6 +167,51 @@ void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, cons
     g_object_unref(layout);
 }
 
+// MaterialSymbol.qml centred in `box`, where Qt puts it: outlines are not
+// hinted (Font.PreferNoHinting) and the line is the font's own 1.2 em with the
+// baseline at 1.1 em, not Pango's rounded metrics. While turning, the
+// baseline is not snapped to whole pixels either.
+void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double size, const Rect& box, const Color& color,
+                double degrees) {
+    if (degrees != 0 && degrees != 180) {
+        // On its way: the upright glyph's picture is turned. Text at a new
+        // angle on every frame would leave a font per frame in the caches.
+        cairo_matrix_t m;
+        cairo_get_matrix(cr, &m);
+        const double scale = std::max(1.0, std::hypot(m.xx, m.yx));
+        const double side = std::ceil(size * 1.5);
+        const int pixels = static_cast<int>(std::ceil(side * scale));
+        cairo_surface_t* upright = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixels, pixels);
+        cairo_surface_set_device_scale(upright, scale, scale);
+        cairo_t* on = cairo_create(upright);
+        drawSymbol(on, name, theme, size, {0, 0, side, side}, color);
+        cairo_destroy(on);
+        cairo_save(cr);
+        cairo_translate(cr, box.cx(), box.cy());
+        cairo_rotate(cr, degrees * std::numbers::pi / 180);
+        cairo_set_source_surface(cr, upright, -side / 2, -side / 2);
+        cairo_paint(cr);
+        cairo_restore(cr);
+        cairo_surface_destroy(upright);
+        return;
+    }
+    cairo_save(cr);
+    cairo_font_options_t* options = cairo_font_options_create();
+    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_NONE);
+    cairo_set_font_options(cr, options);
+    cairo_font_options_destroy(options);
+    cairo_translate(cr, box.cx(), box.cy());
+    cairo_rotate(cr, degrees * std::numbers::pi / 180);
+    double baseline = size * 1.1 - std::ceil(size * 1.2 - 1e-6) / 2;
+    if (degrees == 0) baseline = std::round(box.cy() + baseline) - box.cy();
+    PangoLayout* layout = makeLayout(cr, name, materialSymbol(theme, size, 0));
+    setColor(cr, color);
+    cairo_move_to(cr, -size / 2, baseline - pango_layout_get_baseline(layout) / static_cast<double>(PANGO_SCALE));
+    pango_cairo_show_layout(cr, layout);
+    g_object_unref(layout);
+    cairo_restore(cr);
+}
+
 // QtQuick's RectangularShadow (offset 0,1; spread 1) as measured: its alpha
 // falls off as a Gaussian edge, half way at the rectangle itself. Drawn as
 // 1 px rings, each adding what the profile lacks there.

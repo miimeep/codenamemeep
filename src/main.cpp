@@ -56,6 +56,7 @@
 #include "services/brightness.h"
 #include "media/coverart.h"
 #include "media/mediacontrols.h"
+#include "notifications/popup.h"
 #include "osd/osd.h"
 #include "services/dbus.h"
 #include "services/idle.h"
@@ -143,7 +144,7 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -245,6 +246,17 @@ struct OsdWindow : Surface {
     uint32_t appliedHeight = 0;
     bool closed = false;
     std::unique_ptr<OsdView> view;
+};
+
+// NotificationPopup.qml's PanelWindow: exists only while there are popups.
+struct NotificationWindow : Surface {
+    NotificationWindow() : Surface(SurfaceKind::Notifications) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool closed = false;
+    Rect input;  // applied input region
+    int paintedRows = 0;  // of the frame on screen
+    std::unique_ptr<NotificationPopup> view;
 };
 
 // settings.qml's ApplicationWindow (Module 11): an xdg_toplevel that exists
@@ -536,8 +548,10 @@ struct App {
     std::unique_ptr<OsdWindow> osdWindow;
     VolumeProtection volumeProtection;
 
-    // Module 17: the notification service.
+    // Module 17: the notification service, and its popups while there are any.
     std::unique_ptr<Notifications> notifications;
+    std::unique_ptr<NotificationWindow> notificationWindow;
+    std::unique_ptr<AppIconResolver> notificationIcons;  // with the window
 
     // Module 15: opened with the first bar (or `mpris` IPC command).
     SessionBus bus;
@@ -1767,10 +1781,137 @@ void startNotifications(App& app) {
     env.desktopIcon = [&app](const std::string& id) { return desktopEntryIcon(id, app.paths.home); };
     env.changed = [&app] {
         for (auto& bar : app.bars) bar->needsDraw = true;
+        if (app.notificationWindow) app.notificationWindow->view->update();
     };
     app.notifications = std::make_unique<Notifications>(app.bus, std::move(env));
     app.bus.open();
     app.notifications->start();
+}
+
+void notificationLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
+                                uint32_t height) {
+    auto& win = *static_cast<NotificationWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void notificationLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<NotificationWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kNotificationLayerListener = {notificationLayerConfigure, notificationLayerClosed};
+
+void destroyNotificationWindow(App& app) {
+    if (!app.notificationWindow) return;
+    NotificationWindow& win = *app.notificationWindow;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.notificationWindow.reset();
+    app.notificationIcons.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);  // the icons, pictures and the icon theme's index
+#endif
+}
+
+void createNotificationWindow(App& app) {
+    Output* output = focusedOutput(app);
+    if (app.config.getBool("notifications.monitor.enable", false)) {
+        const std::string name = app.config.getString("notifications.monitor.name", "");
+        for (auto& o : app.outputs) {
+            if (o->done && o->name == name) output = o.get();
+        }
+    }
+    if (!output) return;
+    auto win = std::make_unique<NotificationWindow>();
+    win->app = &app;
+    win->output = output;
+    NotificationPopup::Env env{app.theme, app.translation, *app.notifications, {}, {}, {}, {}, {}};
+    env.iconPath = [&app](const std::string& name, int size) {
+        if (!app.notificationIcons) {
+            app.notificationIcons =
+                std::make_unique<AppIconResolver>(AppIconResolver::fromEnvironment(app.paths.home, app.paths.configHome));
+        }
+        return app.notificationIcons->iconPath(name, size);
+    };
+    env.iconCache = app.paths.cacheHome / "codenamemeep" / "icons";
+    env.imageDir = app.paths.notificationImagesDir();
+    env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
+    env.copyText = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
+    win->view = std::make_unique<NotificationPopup>(std::move(env));
+    win->view->setScale(std::max(1, output->scale));
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:notificationPopup");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kNotificationLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    zwlr_layer_surface_v1_set_size(win->layer, static_cast<uint32_t>(app.theme.sizes.notificationPopupWidth), 0);
+    wl_surface_commit(win->surface);
+    win->view->setSize(app.theme.sizes.notificationPopupWidth, 0);
+    win->view->update();
+    app.notificationWindow = std::move(win);
+}
+
+void syncNotificationWindow(App& app) {
+    // Its output is gone: the popups go on wherever the focus is now.
+    if (app.notificationWindow && app.notificationWindow->closed) destroyNotificationWindow(app);
+    const bool wanted = !app.screenLocked && app.notifications->popupCount() > 0;
+    if (!wanted) destroyNotificationWindow(app);
+    else if (!app.notificationWindow) createNotificationWindow(app);
+}
+
+void drawNotificationWindow(App& app) {
+    if (!app.notificationWindow) return;
+    NotificationWindow& win = *app.notificationWindow;
+    if (win.view->needsDraw()) win.needsDraw = true;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const int32_t scale = std::max(1, win.output->scale);
+    win.view->setScale(scale);
+    win.view->setSize(win.width, win.height);
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    // Only the rows with cards are ever written: the rest of the tall buffer
+    // never takes up memory. `generation`: the rows this buffer's last frame used.
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_rectangle(cr, 0, 0, width, buffer->generation);
+    cairo_fill(cr);
+    cairo_restore(cr);
+    cairo_scale(cr, scale, scale);
+    win.view->draw(cr, Clock::now());
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    const int rows = std::clamp(static_cast<int>(std::ceil(win.view->paintedBottom() * scale)), 0, height);
+    buffer->generation = static_cast<unsigned>(rows);
+    if (const Rect in = win.view->inputRect(); in.x != win.input.x || in.y != win.input.y || in.w != win.input.w || in.h != win.input.h) {
+        wl_region* region = wl_compositor_create_region(app.compositor);
+        const auto px = [](double v) { return static_cast<int32_t>(std::lround(v)); };
+        wl_region_add(region, px(in.x), px(in.y), px(in.w), px(in.h));
+        wl_surface_set_input_region(win.surface, region);
+        wl_region_destroy(region);
+        win.input = in;
+    }
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, std::max(rows, win.paintedRows));
+    wl_surface_commit(win.surface);
+    win.paintedRows = rows;
+    buffer->busy = true;
+    win.needsDraw = false;  // the view says when something moves
 }
 
 void toggleSidebarDetach(App& app) {
@@ -2757,6 +2898,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     if (app.settings && app.settings->surface == surface) return app.settings.get();
     if (app.media && app.media->surface == surface) return app.media.get();
     if (app.osdWindow && app.osdWindow->surface == surface) return app.osdWindow.get();
+    if (app.notificationWindow && app.notificationWindow->surface == surface) return app.notificationWindow.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
         if (win->surface == surface) return win;
         for (const auto& part : win->parts) {
@@ -2794,6 +2936,10 @@ void pointerMoved(App& app, Surface& target) {
         else controls.pointerLeave();
     } else if (target.kind == SurfaceKind::Osd) {
         if (target.pointerInside) app.osd.hide();  // MouseArea.onEntered
+    } else if (target.kind == SurfaceKind::Notifications) {
+        NotificationPopup& view = *static_cast<NotificationWindow&>(target).view;
+        if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
+        else view.pointerLeave();
     } else {
         target.needsDraw = true;  // bar hover states
         trackBarScroll(app, static_cast<BarWindow&>(target));
@@ -2863,6 +3009,10 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         else controls.release(target.pointerX, target.pointerY, button);
     } else if (target.kind == SurfaceKind::Osd) {
         return;
+    } else if (target.kind == SurfaceKind::Notifications) {
+        NotificationPopup& view = *static_cast<NotificationWindow&>(target).view;
+        if (pressed) view.press(target.pointerX, target.pointerY, button);
+        else view.release(target.pointerX, target.pointerY, button);
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -2897,6 +3047,11 @@ void pointerFrame(void* data, wl_pointer*) {
     // A wheel scrolls in detents (15 axis units each when no discrete event
     // came); touchpads and the like scroll in pixels.
     const bool wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
+    if (focus->kind == SurfaceKind::Notifications) {
+        static_cast<NotificationWindow&>(*focus).view->wheel(wheel ? (stepsX != 0 ? stepsX : deltaX / 15) : deltaX,
+                                                             wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
+        return;
+    }
     if (focus->kind == SurfaceKind::Overlay) {
         const double dy = wheel ? (steps != 0 ? steps : delta / 15) : delta;
         if (dy != 0) seat.app->overlay->wheel(focus->pointerX, focus->pointerY, dy, wheel);
@@ -3374,6 +3529,7 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
             if (bar->output == it->get()) bar->output = nullptr;
         }
         if (app.osdWindow && app.osdWindow->output == it->get()) app.osdWindow->closed = true;
+        if (app.notificationWindow && app.notificationWindow->output == it->get()) app.notificationWindow->closed = true;
         std::erase_if(app.wallpapers, [&](const auto& win) {
             if (win->output != it->get()) return false;
             destroyWallpaper(*win);
@@ -3682,6 +3838,7 @@ void configChanged(App& app) {
         app.media->controls->themeChanged();
         app.media->controls->update();
     }
+    if (app.notificationWindow) app.notificationWindow->view->themeChanged();
     if (app.osdWindow) app.osdWindow->view->themeChanged();
     markRedraw(app);
 }
@@ -3693,6 +3850,7 @@ void reloadTheme(App& app) {
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
     if (app.settings) app.settings->needsDraw = true;
     if (app.media) app.media->controls->themeChanged();
+    if (app.notificationWindow) app.notificationWindow->view->themeChanged();
     if (app.osdWindow) app.osdWindow->view->themeChanged();
     markRedraw(app);
 }
@@ -4128,7 +4286,9 @@ std::string handleCommand(App& app, const std::string& command) {
         const Notifications& n = *app.notifications;
         std::ostringstream out;
         out << "service=" << n.status() << "\nsilent=" << boolText(n.silent()) << "\nunread=" << n.unread()
-            << "\ncount=" << n.list().size() << "\npopups=" << n.popupCount() << "\n";
+            << "\ncount=" << n.list().size() << "\npopups=" << n.popupCount() << "\nwindow="
+            << (app.notificationWindow ? app.notificationWindow->output->name : std::string("none")) << "\n";
+        if (app.notificationWindow) out << app.notificationWindow->view->summary();
         return out.str();
     }
     if (command == "notifications toggleSilent") {
@@ -4603,6 +4763,9 @@ int main(int argc, char** argv) {
         syncOsdWindow(app);
         drawOsdWindow(app);
         app.notifications->tick(now);
+        if (app.notificationWindow) app.notificationWindow->view->tick(now);
+        syncNotificationWindow(app);
+        drawNotificationWindow(app);
         drawOverlay(app);
         syncSettings(app);
         if (app.settings) {
@@ -4648,6 +4811,10 @@ int main(int argc, char** argv) {
             if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
         }
         consider(app.notifications->timeoutMs(now));
+        if (const NotificationWindow* win = app.notificationWindow.get()) {
+            if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
+            consider(win->view->timeoutMs(now));
+        }
         if (const SettingsSurface* win = app.settings.get()) {
             if (win->closeRequested || (win->needsDraw && !win->frame && win->configured)) consider(0);
             consider(win->window->timeoutMs(now));
@@ -4707,6 +4874,9 @@ int main(int argc, char** argv) {
         const size_t mediaFds = fds.size();
         const MediaWindow* polledMedia = app.media.get();
         if (app.media) app.media->controls->appendPollFds(fds);
+        const size_t notificationFds = fds.size();
+        const NotificationWindow* polledNotifications = app.notificationWindow.get();
+        if (app.notificationWindow) app.notificationWindow->view->appendPollFds(fds);
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -4737,6 +4907,9 @@ int main(int argc, char** argv) {
             }
         }
         if (polledMedia && app.media.get() == polledMedia) app.media->controls->dispatch(fds, mediaFds);
+        if (polledNotifications && app.notificationWindow.get() == polledNotifications) {
+            app.notificationWindow->view->dispatch(fds, notificationFds);
+        }
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
         if (app.previews) app.previews->dispatch(fds, previewFds);
@@ -4810,6 +4983,7 @@ int main(int argc, char** argv) {
     }
     destroyMediaWindow(app);
     destroyOsdWindow(app);
+    destroyNotificationWindow(app);
     app.notifications.reset();  // writes the history, gives up the name
     app.mpris.reset();
     app.bus.close();

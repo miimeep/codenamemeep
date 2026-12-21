@@ -397,6 +397,10 @@ Polygon build(MaterialShapeKind kind) {
                 .normalized();
         case MaterialShapeKind::Sunny:
             return star(8, 1, 0.8, r15).transformed(rotation(45)).normalized();
+        case MaterialShapeKind::VerySunny:
+            return customPolygon({{{0.500, 1.080}, {0.085, 0}}, {{0.358, 0.843}, {0.085, 0}}}, 8)
+                .transformed(rotation(-45))
+                .normalized();
         case MaterialShapeKind::Cookie4Sided:
             return customPolygon({{{1.237, 1.236}, {0.258, 0}}, {{0.500, 0.918}, {0.233, 0}}}, 4).normalized();
         case MaterialShapeKind::Oval: {

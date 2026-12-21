@@ -187,6 +187,18 @@ osd_dep = declare_dependency(
   dependencies: [ui_dep],
 )
 
+notifications_lib = static_library('notifications',
+  files('src/notifications/popup.cpp', 'src/notifications/text.cpp'),
+  dependencies: [ui_dep, services_dep, media_dep, overlay_dep],
+  include_directories: include_directories('src'),
+)
+
+notifications_dep = declare_dependency(
+  link_with: notifications_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, services_dep, media_dep, overlay_dep],
+)
+
 settings_lib = static_library('settings',
   files('src/settings/settings.cpp', 'src/settings/about.cpp'),
   dependencies: [ui_dep, overlay_dep, xkbcommon],
@@ -204,7 +216,7 @@ executable('codenamemeep',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -333,6 +345,12 @@ notifications_test = executable('notifications-test',
   dependencies: [services_dep],
 )
 test('notifications', notifications_test)
+
+notificationpopup_test = executable('notificationpopup-test',
+  'tests/notificationpopup_test.cpp',
+  dependencies: [notifications_dep],
+)
+test('notificationpopup', notificationpopup_test)
 
 osd_test = executable('osd-test',
   'tests/osd_test.cpp',

@@ -1,7 +1,5 @@
 #include "osd/osd.h"
 
-#include <pango/pangocairo.h>
-
 #include <algorithm>
 #include <cmath>
 
@@ -9,7 +7,6 @@ namespace codenamemeep {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr double kIconBox = 30;
 constexpr double kLeftPadding = 10;
 constexpr double kVerticalPadding = 9;
@@ -27,29 +24,6 @@ enum Fx : unsigned { kProgress, kIconSize, kRotation };
 Rect qtLine(Rect box) {
     box.y -= 1;
     return box;
-}
-
-// MaterialSymbol.qml centred in `box`, where Qt puts it: outlines are not
-// hinted (Font.PreferNoHinting) and the line is the font's own 1.2 em with the
-// baseline at 1.1 em, not Pango's rounded metrics. While turning, the
-// baseline is not snapped to whole pixels either.
-void drawSymbol(cairo_t* cr, const char* name, const Theme& theme, double size, const Rect& box, const Color& color,
-                double degrees = 0) {
-    cairo_save(cr);
-    cairo_font_options_t* options = cairo_font_options_create();
-    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_NONE);
-    cairo_set_font_options(cr, options);
-    cairo_font_options_destroy(options);
-    cairo_translate(cr, box.cx(), box.cy());
-    cairo_rotate(cr, degrees * kPi / 180);
-    double baseline = size * 1.1 - std::ceil(size * 1.2 - 1e-6) / 2;
-    if (degrees == 0) baseline = std::round(box.cy() + baseline) - box.cy();
-    PangoLayout* layout = makeLayout(cr, name, materialSymbol(theme, size, 0));
-    setColor(cr, color);
-    cairo_move_to(cr, -size / 2, baseline - pango_layout_get_baseline(layout) / static_cast<double>(PANGO_SCALE));
-    pango_cairo_show_layout(cr, layout);
-    g_object_unref(layout);
-    cairo_restore(cr);
 }
 
 }  // namespace
