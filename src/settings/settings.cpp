@@ -11,8 +11,9 @@
 
 #include "foundation/i18n.h"
 #include "overlay/appicons.h"
-#include "overlay/util.h"
 #include "settings/about.h"
+#include "settings/barpage.h"
+#include "overlay/util.h"
 #include "sidebar/converter.h"  // qtCenterOffset, qtSymbolWidth
 
 namespace codenamemeep {
@@ -76,7 +77,8 @@ std::string lower(std::string s) {
 }
 
 std::unique_ptr<SettingsPage> makePage(int index, const SettingsEnv& env, SettingsHost& host) {
-    // Only About is ported so far; the other pages' bodies come later.
+    // About and the Bar page's Tray section so far; the other pages' bodies come later.
+    if (index == 2) return std::make_unique<BarPage>(env, host);
     if (index == 7) return std::make_unique<AboutPage>(env, host);
     return nullptr;
 }

@@ -308,6 +308,39 @@ double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& styl
     return width;
 }
 
+double TextMeasurer::ascent(const TextStyle& style) const {
+    const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations;
+    for (const auto& [k, v] : ascents_) {
+        if (k == key) return v;
+    }
+    PangoLayout* layout = makeLayout(cr_, "", style);
+    useDesignMetrics(layout);
+    PangoFontMetrics* metrics = pango_context_get_metrics(pango_layout_get_context(layout),
+                                                          pango_layout_get_font_description(layout), nullptr);
+    const double value = pango_font_metrics_get_ascent(metrics) / static_cast<double>(PANGO_SCALE);
+    pango_font_metrics_unref(metrics);
+    g_object_unref(layout);
+    if (ascents_.size() >= 32) ascents_.erase(ascents_.begin());
+    ascents_.emplace_back(key, value);
+    return value;
+}
+
+void drawTextOnQtBaseline(cairo_t* cr, const TextMeasurer& measurer, const std::string& text, const TextStyle& style,
+                          const Rect& box, const Color& color) {
+    if (text.empty()) return;
+    PangoLayout* layout = makeLayout(cr, text, style);
+    PangoRectangle logical;
+    pango_layout_get_pixel_extents(layout, nullptr, &logical);
+    const double baseline = pango_layout_get_baseline(layout) / static_cast<double>(PANGO_SCALE);
+    const double qtBaseline = std::round(box.y + (box.h - measurer.lineHeight(style)) / 2 + measurer.ascent(style));
+    cairo_save(cr);
+    setColor(cr, color);
+    cairo_move_to(cr, std::round(box.x - logical.x), qtBaseline - baseline);
+    pango_cairo_show_layout(cr, layout);
+    cairo_restore(cr);
+    g_object_unref(layout);
+}
+
 double TextMeasurer::lineHeight(const TextStyle& style) const {
     const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations;
     for (const auto& [k, v] : lineHeights_) {

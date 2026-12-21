@@ -47,6 +47,14 @@ PangoLayout* makeWrappedLayout(cairo_t* cr, const std::string& text, const TextS
 void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
               const Color& color, HAlign align, bool elide);
 
+class TextMeasurer;
+
+// Left-aligned text with its baseline where QtQuick Text puts it: the line
+// centred in `box`, the baseline at the font's design ascent, rounded.
+// drawText() centres Pango's hinted box instead, which can land a pixel lower.
+void drawTextOnQtBaseline(cairo_t* cr, const TextMeasurer& measurer, const std::string& text, const TextStyle& style,
+                          const Rect& box, const Color& color);
+
 // MaterialSymbol.qml centred in `box`, as Qt places it, turned by `degrees`.
 // `fill` between 0 and 1 blends the outlined and the filled glyph.
 void drawSymbol(cairo_t* cr, const std::string& name, const Theme& theme, double size, const Rect& box,
@@ -68,6 +76,8 @@ public:
     // Qt's line height for the font (QFontMetrics ascent + descent, as the
     // font's own unrounded metrics give it): what QtQuick Text lays lines out by.
     double lineHeight(const TextStyle& style) const;
+    // QFontMetricsF::ascent(): the unhinted ascent.
+    double ascent(const TextStyle& style) const;
     // Scratch context for layout queries (hit testing text).
     cairo_t* context() const { return cr_; }
     TextMeasure measurer() const;
@@ -76,6 +86,7 @@ private:
     cairo_surface_t* surface_ = nullptr;
     cairo_t* cr_ = nullptr;
     mutable std::vector<std::pair<std::string, double>> lineHeights_;  // a few styles; bounded
+    mutable std::vector<std::pair<std::string, double>> ascents_;      // the same
 };
 
 }  // namespace codenamemeep

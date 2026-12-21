@@ -104,7 +104,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
-  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp',
+  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -122,6 +122,7 @@ bar_sources = files(
   'src/bar/svgicon.cpp',
   'src/bar/system.cpp',
   'src/bar/workspaceicons.cpp',
+  'src/bar/trayview.cpp',
 )
 
 bar_lib = static_library('bar',
@@ -203,7 +204,7 @@ notifications_dep = declare_dependency(
 )
 
 settings_lib = static_library('settings',
-  files('src/settings/settings.cpp', 'src/settings/about.cpp'),
+  files('src/settings/settings.cpp', 'src/settings/about.cpp', 'src/settings/barpage.cpp'),
   dependencies: [ui_dep, overlay_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -246,6 +247,12 @@ bar_test = executable('bar-test',
   dependencies: [bar_dep],
 )
 test('bar', bar_test)
+
+tray_test = executable('tray-test',
+  'tests/tray_test.cpp',
+  dependencies: [bar_dep],
+)
+test('tray', tray_test)
 
 sidebar_test = executable('sidebar-test',
   'tests/sidebar_test.cpp',

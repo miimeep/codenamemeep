@@ -190,9 +190,10 @@ void AboutPage::drawColumn(cairo_t* cr, int scale) {
     for (size_t s = 0; s < placed_.size(); ++s) {
         const AboutSection& section = placed_[s];
         const TextStyle titleStyle = styledText(theme, section.title, theme.pixelSize.larger);
-        drawText(cr, section.symbol, materialSymbol(theme, theme.pixelSize.hugeass, 0), section.headerIcon,
-                 onSecondary, HAlign::Left, false);
-        drawText(cr, section.title, titleStyle, section.headerText, onSecondary, HAlign::Left, false);
+        // ContentSection's header: glyphs on Qt's baselines.
+        drawTextOnQtBaseline(cr, env_.measurer, section.symbol, materialSymbol(theme, theme.pixelSize.hugeass, 0),
+                             section.headerIcon, onSecondary);
+        drawTextOnQtBaseline(cr, env_.measurer, section.title, titleStyle, section.headerText, onSecondary);
 
         if (cairo_surface_t* image = logo(s, scale)) {
             const double iw = cairo_image_surface_get_width(image);

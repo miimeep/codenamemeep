@@ -14,6 +14,7 @@
 #include "bar/system.h"
 #include "foundation/store.h"
 #include "foundation/theme.h"
+#include "services/tray.h"
 #include "ui/types.h"
 
 namespace codenamemeep {
@@ -61,6 +62,12 @@ struct BarInputs {
     // Notifications.silent and .unread (NotificationUnreadCount).
     bool notificationsSilent = false;
     int notificationsUnread = 0;
+
+    // SysTray: TrayService.pinnedItems / unpinnedItems, SystemTray.items.
+    std::vector<const TrayItem*> trayPinned;
+    std::vector<const TrayItem*> trayUnpinned;
+    bool trayAny = false;
+    bool trayOverflowOpen = false;
 };
 
 enum class UtilKind { ScreenSnip, ScreenRecord, ColorPicker, Keyboard, Mic, DarkMode, PerformanceProfile };
@@ -157,6 +164,16 @@ struct BarLayout {
     Rect batteryBar;
 
     Rect rightSide;
+    // SysTray, left of the right sidebar button (hidden in the shortened
+    // centre forms): the overflow RippleButton, the pinned items, the "•".
+    bool trayVisible = false;
+    Rect tray;
+    bool trayOverflowVisible = false;
+    Rect trayOverflowButton;      // the Button (fills the bar's height)
+    Rect trayOverflowBackground;  // its 24x24 background
+    std::vector<Rect> trayItems;  // per pinned item: 20 px wide, the bar's height
+    bool traySeparatorVisible = false;
+    Rect traySeparator;
     Rect rightButton;
     std::vector<Indicator> indicators;
     // NotificationUnreadCount's notifPing: the dot, or the count in it.
@@ -164,11 +181,15 @@ struct BarLayout {
     std::string notificationCount;
 };
 
+// `natural`: QtQuick Text's unrounded width (TextMeasurer::naturalWidth),
+// where the tray needs it; without it, `measure`'s width.
+using NaturalWidth = std::function<double(const std::string& text, const TextStyle& style)>;
 BarLayout computeBarLayout(const SettingsStore& config,
                            const Theme& theme,
                            double width,
                            const BarInputs& inputs,
-                           const TextMeasure& measure);
+                           const TextMeasure& measure,
+                           const NaturalWidth& natural = {});
 
 enum class BarRegion {
     None,
@@ -183,6 +204,8 @@ enum class BarRegion {
     Battery,           // BatteryIndicator's MouseArea swallows presses (popup only)
     RightSide,
     RightSidebarButton,
+    TrayOverflow,
+    TrayItem,  // index: in BarInputs::trayPinned
 };
 
 struct BarHit {

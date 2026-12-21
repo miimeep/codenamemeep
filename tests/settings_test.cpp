@@ -16,6 +16,7 @@
 #include "foundation/sysinfo.h"
 #include "overlay/appicons.h"
 #include "settings/about.h"
+#include "settings/barpage.h"
 #include "settings/settings.h"
 
 using namespace codenamemeep;
@@ -222,6 +223,57 @@ void testAboutLayout() {
     CHECK(about->maxContentY() == 0);
 }
 
+// The Bar page's Tray section (BarConfig.qml): the header as About's, then two
+// 40 px ConfigSwitch rows 4 apart; clicks write tray.invertPinnedItems /
+// tray.monochromeIcons through the host.
+void testBarPage() {
+    Env e;
+    std::vector<std::pair<std::string, bool>> writes;
+    e.host.setBool = [&](const std::string& key, bool value) {
+        writes.emplace_back(key, value);
+        e.config.set(key, value);
+    };
+    e.config.set("tray.invertPinnedItems", false);
+    e.config.set("tray.monochromeIcons", true);
+    SettingsWindow w(e.env, e.host, 2);
+    BarPage* page = dynamic_cast<BarPage*>(w.page());
+    CHECK(page != nullptr);
+    if (!page) return;
+    page->setViewport(w.layout(Clock::now()).page);
+    const std::vector<SettingsSection>& s = page->sections();
+    CHECK(s.size() == 1 && s[0].rows.size() == 2);
+    if (s.size() != 1 || s[0].rows.size() != 2) return;
+    CHECK(s[0].title == "Tray" && s[0].symbol == "shelf_auto_hide");
+    // Header as About's: icon 334,66 (hanging 2 px above the 24 px title row), title 363,68.
+    CHECK(s[0].headerIcon.x == 334 && s[0].headerIcon.y == 66);
+    CHECK(s[0].headerText.x == 363 && s[0].headerText.y == 68 && s[0].headerText.h == 24);
+    // Rows from 68 + 24 + 6, 44 apart, the column's 600 px wide.
+    CHECK_RECT(s[0].rows[0].rect, 334, 98, 600, 40);
+    CHECK_RECT(s[0].rows[1].rect, 334, 142, 600, 40);
+    CHECK_RECT(s[0].rows[0].toggle, 887, 106, 39, 24);
+    CHECK(s[0].rows[0].icon.x == 343 && s[0].rows[0].text.x == 371);
+    CHECK(s[0].rows[0].key == "tray.invertPinnedItems" && s[0].rows[1].key == "tray.monochromeIcons");
+    CHECK(s[0].rows[0].symbol == "keep" && s[0].rows[1].symbol == "colors");
+
+    // A click anywhere on the row flips it.
+    w.pointerMotion(500, 118);
+    w.press(500, 118, kSettingsLeftButton);
+    w.release(500, 118, kSettingsLeftButton);
+    CHECK(writes.size() == 1 && writes.back() == std::make_pair(std::string("tray.invertPinnedItems"), true));
+    CHECK(e.config.getBool("tray.invertPinnedItems", false));
+    w.press(900, 160, kSettingsLeftButton);
+    w.release(900, 160, kSettingsLeftButton);
+    CHECK(writes.size() == 2 && writes.back() == std::make_pair(std::string("tray.monochromeIcons"), false));
+    // Released off the row: no click.
+    w.press(500, 118, kSettingsLeftButton);
+    w.release(500, 300, kSettingsLeftButton);
+    CHECK(writes.size() == 2);
+    // Right clicks do nothing.
+    w.press(500, 118, kSettingsRightButton);
+    w.release(500, 118, kSettingsRightButton);
+    CHECK(writes.size() == 2);
+}
+
 void testCollapsed() {
     Env e;
     SettingsWindow w(e.env, e.host, 2);
@@ -385,6 +437,7 @@ int main() {
     testPages();
     testExpandedLayout();
     testAboutLayout();
+    testBarPage();
     testCollapsed();
     testInput();
     testAboutInput();

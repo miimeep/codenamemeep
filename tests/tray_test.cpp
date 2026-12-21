@@ -1,0 +1,230 @@
+// Module 20 verification: the tray's TrayService rules (pinned / unpinned
+// split, order, tooltip), pixmap choice, registration strings, the overflow
+// popup and tooltip geometry, the icon tint and the bounded icon cache.
+#include <cairo.h>
+
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "bar/trayview.h"
+#include "services/tray.h"
+
+using namespace codenamemeep;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(expr)                                                      \
+    do {                                                                 \
+        if (!(expr)) {                                                   \
+            std::cerr << "FAIL line " << __LINE__ << ": " #expr << '\n'; \
+            ++failures;                                                  \
+        }                                                                \
+    } while (false)
+
+bool near(double a, double b, double tolerance = 0.001) {
+    return std::abs(a - b) <= tolerance;
+}
+
+TrayItem item(const std::string& id, TrayStatus status = TrayStatus::Active) {
+    TrayItem i;
+    i.service = ":1." + id;
+    i.path = "/StatusNotifierItem";
+    i.id = id;
+    i.status = status;
+    i.iconName = "icon-" + id;
+    i.ready = true;
+    return i;
+}
+
+std::vector<std::string> ids(const std::vector<const TrayItem*>& items) {
+    std::vector<std::string> out;
+    for (const TrayItem* i : items) out.push_back(i->id);
+    return out;
+}
+
+TrayPixmap pixmap(int w, int h) {
+    TrayPixmap p;
+    p.width = w;
+    p.height = h;
+    p.argb.assign(static_cast<size_t>(w * h * 4), 0xff);
+    return p;
+}
+
+void testSplit() {
+    // The rig's items: Fcitx pinned in the user's config, cnmpas Passive.
+    const TrayItem fcitx = item("Fcitx");
+    const TrayItem mail = item("cnmmail");
+    const TrayItem passive = item("cnmpas", TrayStatus::Passive);
+    const TrayItem attention = item("alert", TrayStatus::NeedsAttention);
+    const std::vector<const TrayItem*> all = {&attention, &passive, &mail, &fcitx};
+
+    // invertPinnedItems false: only the listed ones are in the bar.
+    TraySplit s = splitTrayItems(all, {"Fcitx"}, false, true);
+    CHECK(ids(s.pinned) == std::vector<std::string>({"Fcitx"}));
+    CHECK(ids(s.unpinned) == std::vector<std::string>({"alert", "cnmmail"}));
+    // invertPinnedItems true: the listed ones go to the menu.
+    s = splitTrayItems(all, {"Fcitx"}, true, true);
+    CHECK(ids(s.pinned) == std::vector<std::string>({"alert", "cnmmail"}));
+    CHECK(ids(s.unpinned) == std::vector<std::string>({"Fcitx"}));
+    // filterPassive false keeps Passive items.
+    s = splitTrayItems(all, {}, true, false);
+    CHECK(s.pinned.size() == 4 && s.unpinned.empty());
+    // Ids match exactly.
+    s = splitTrayItems(all, {"fcitx"}, false, true);
+    CHECK(s.pinned.empty());
+}
+
+void testOrderAndTooltip() {
+    TrayItem a = item("zzfirst");
+    TrayItem b = item("aalast");
+    TrayItem c = item("Bmail");
+    CHECK(trayItemBefore(b, c) && trayItemBefore(c, a) && !trayItemBefore(a, b));  // by id, any case
+
+    TrayItem t = item("Fcitx");
+    t.title = "Input Method";
+    CHECK(trayTooltip(t, false) == "Input Method");
+    t.tooltipTitle = "Keyboard";
+    t.tooltipDescription = "US";
+    CHECK(trayTooltip(t, false) == "Keyboard • US");
+    CHECK(trayTooltip(t, true) == "Keyboard • US\n[Fcitx]");
+    TrayItem bare = item("bare");
+    CHECK(trayTooltip(bare, false) == "bare");
+
+    // The attention icon while NeedsAttention.
+    TrayItem n = item("n", TrayStatus::NeedsAttention);
+    CHECK(n.shownIconName() == "icon-n");  // no attention icon: the normal one
+    n.attentionIconName = "alarm";
+    CHECK(n.shownIconName() == "alarm");
+}
+
+void testPixmaps() {
+    const std::vector<TrayPixmap> list = {pixmap(16, 16), pixmap(22, 22), pixmap(48, 48), pixmap(64, 64)};
+    CHECK(nearestTrayPixmap(list, 20)->width == 22);
+    CHECK(nearestTrayPixmap(list, 40)->width == 48);
+    CHECK(nearestTrayPixmap(list, 100)->width == 64);
+    CHECK(nearestTrayPixmap({}, 20) == nullptr);
+    const std::vector<TrayPixmap> kept = keepNearestPixmaps(list, {20, 40});
+    CHECK(kept.size() == 2 && kept[0].width == 22 && kept[1].width == 48);
+    CHECK(keepNearestPixmaps({pixmap(22, 22)}, {20, 40}).size() == 1);  // one pixmap serves both
+
+    // ARGB in network order -> premultiplied, scaled to the requested size.
+    TrayPixmap red;
+    red.width = red.height = 2;
+    for (int i = 0; i < 4; ++i) red.argb.insert(red.argb.end(), {0x80, 0xff, 0x00, 0x00});
+    cairo_surface_t* s = trayPixmapSurface(red, 2);
+    CHECK(s != nullptr);
+    if (s) {
+        cairo_surface_flush(s);
+        const uint32_t p = *reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(s));
+        CHECK((p >> 24) == 0x80 && ((p >> 16) & 0xff) == 0x80 && (p & 0xffff) == 0);
+        cairo_surface_destroy(s);
+    }
+    TrayPixmap broken;
+    broken.width = 4;
+    broken.height = 4;  // no data
+    CHECK(trayPixmapSurface(broken, 20) == nullptr);
+}
+
+void testRegistration() {
+    using P = std::pair<std::string, std::string>;
+    CHECK(parseTrayService("org.kde.StatusNotifierItem-1-1", ":1.5") == P("org.kde.StatusNotifierItem-1-1", "/StatusNotifierItem"));
+    CHECK(parseTrayService("/org/ayatana/NotificationItem/x", ":1.7") == P(":1.7", "/org/ayatana/NotificationItem/x"));
+    CHECK(parseTrayService(":1.9/StatusNotifierItem", ":1.2") == P(":1.9", "/StatusNotifierItem"));
+}
+
+void testPopupLayout() {
+    // The rig: 8 unpinned items, elevationMargin 10 -> 3 columns, 100 x 100 background.
+    const TrayPopupLayout l = layoutTrayPopup(8, 10);
+    CHECK(near(l.background.x, 10) && near(l.background.y, 10));
+    CHECK(near(l.background.w, 100) && near(l.background.h, 100));
+    CHECK(near(l.windowWidth, 120) && near(l.windowHeight, 120));
+    CHECK(l.cells.size() == 8);
+    CHECK(near(l.cells[0].x, 20) && near(l.cells[0].y, 20));
+    CHECK(near(l.cells[2].x, 80) && near(l.cells[3].y, 50));
+    CHECK(near(l.cells[7].x, 50) && near(l.cells[7].y, 80));
+    // Two items: 2 columns, one row.
+    const TrayPopupLayout two = layoutTrayPopup(2, 10);
+    CHECK(near(two.background.w, 70) && near(two.background.h, 40));
+    // One item.
+    const TrayPopupLayout one = layoutTrayPopup(1, 10);
+    CHECK(near(one.background.w, 40) && near(one.background.h, 40));
+
+    // "Input Method" in the rig: 93 x 25 background, 113 x 35 window.
+    const TrayToolTipLayout t = layoutTrayToolTip(73, 15);
+    CHECK(near(t.background.w, 93) && near(t.background.h, 25));
+    CHECK(near(t.windowWidth, 113) && near(t.windowHeight, 35));
+    CHECK(near(t.background.x, 10) && near(t.background.y, 5));
+    CHECK(near(t.text.x, 20) && near(t.text.y, 10));
+}
+
+void testTint() {
+    // The missing-icon magenta (217, 0, 216) under colOnLayer0 at 10 %: the
+    // rig's QML shows (166, 126, 166) over the popup.
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    auto* p = reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(s));
+    *p = 0xffd900d8;
+    cairo_surface_mark_dirty(s);
+    tintTrayIcon(s, Color{0.898, 0.882, 0.906, 0.1});
+    cairo_surface_flush(s);
+    const int r = static_cast<int>((*p >> 16) & 0xff);
+    const int g = static_cast<int>((*p >> 8) & 0xff);
+    const int b = static_cast<int>(*p & 0xff);
+    CHECK(std::abs(r - 166) <= 2 && std::abs(g - 126) <= 2 && std::abs(b - 166) <= 2);
+    // Transparent pixels stay transparent; alpha is kept.
+    *p = 0x00000000;
+    cairo_surface_mark_dirty(s);
+    tintTrayIcon(s, Color{1, 1, 1, 0.1});
+    cairo_surface_flush(s);
+    CHECK(*p == 0);
+    cairo_surface_destroy(s);
+}
+
+void testIconCache() {
+    int loads = 0;
+    TrayIcons icons([&loads](const TrayItem&, int pixels) {
+        ++loads;
+        return cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixels, pixels);
+    });
+    TrayItem a = item("a");
+    const Color none{0, 0, 0, 0};
+    CHECK(icons.get(a, 20, none) != nullptr && loads == 1);
+    CHECK(icons.get(a, 20, none) != nullptr && loads == 1);  // cached
+    icons.get(a, 40, none);  // another scale: another picture
+    CHECK(loads == 2 && icons.size() == 2);
+    a.iconSerial++;  // the icon changed
+    icons.get(a, 20, none);
+    CHECK(loads == 3 && icons.size() == 2);
+    icons.get(a, 20, Color{1, 1, 1, 0.1});  // the tint changed
+    CHECK(loads == 4 && icons.size() == 2);
+    // Bounded: the least recently used go first.
+    std::vector<TrayItem> many;
+    for (int i = 0; i < 40; ++i) many.push_back(item("m" + std::to_string(i)));
+    for (const TrayItem& m : many) icons.get(m, 20, none);
+    CHECK(icons.size() == TrayIcons::kCapacity);
+    const int before = loads;
+    icons.get(many.back(), 20, none);
+    CHECK(loads == before);
+    icons.get(many.front(), 20, none);  // evicted long ago
+    CHECK(loads == before + 1);
+    icons.clear();
+    CHECK(icons.size() == 0);
+}
+
+}  // namespace
+
+int main() {
+    testSplit();
+    testOrderAndTooltip();
+    testPixmaps();
+    testRegistration();
+    testPopupLayout();
+    testTint();
+    testIconCache();
+    if (failures == 0) std::cout << "tray: all checks passed\n";
+    return failures == 0 ? 0 : 1;
+}

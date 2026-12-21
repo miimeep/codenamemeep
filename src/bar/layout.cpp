@@ -9,6 +9,8 @@ namespace codenamemeep {
 
 namespace {
 
+constexpr double kTrayItemWidth = 20;  // SysTrayItem implicitWidth
+
 std::string pad2(int value) {
     std::ostringstream out;
     out << std::setw(2) << std::setfill('0') << value;
@@ -27,7 +29,8 @@ BarLayout computeBarLayout(const SettingsStore& config,
                            const Theme& theme,
                            double width,
                            const BarInputs& in,
-                           const TextMeasure& measure) {
+                           const TextMeasure& measure,
+                           const NaturalWidth& natural) {
     BarLayout l;
     l.width = std::max(0.0, width);
     l.visible = in.barOpen && !in.screenLocked;  // LazyLoader.active
@@ -320,6 +323,51 @@ BarLayout computeBarLayout(const SettingsStore& config,
             ix += sizes[i].width + item.rightMargin;
         }
     }
+
+    // ---- SysTray: in the same right-to-left row, 5 px left of the button.
+    l.trayVisible = l.centerStyle == 0;
+    if (l.trayVisible) {
+        const double spacing = 15;  // GridLayout columnSpacing
+        const TextStyle chevronStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
+        const TextStyle separatorStyle = styledText(theme, "•", theme.pixelSize.larger);
+        // RippleButton (Basic Button: 8 px horizontal padding, 24 px background).
+        // Text's implicitWidth: its unhinted width rounded up.
+        const auto implicitWidth = [&](const std::string& text, const TextStyle& style) {
+            return natural ? std::ceil(natural(text, style) - 1e-6) : measure(text, style).width;
+        };
+        const double buttonWidth = std::max(24.0, implicitWidth("expand_more", chevronStyle) + 2 * 8);
+        TextSize separator = measure("•", separatorStyle);
+        separator.width = implicitWidth("•", separatorStyle);
+        separator.height = std::ceil(separator.height);
+        l.trayOverflowVisible = !in.trayUnpinned.empty();
+        l.traySeparatorVisible = in.trayAny;
+        std::vector<double> widths;
+        if (l.trayOverflowVisible) widths.push_back(buttonWidth);
+        for (size_t i = 0; i < in.trayPinned.size(); ++i) widths.push_back(kTrayItemWidth);
+        if (l.traySeparatorVisible) widths.push_back(separator.width);
+        double total = 0;
+        for (double w : widths) total += w;
+        if (widths.size() > 1) total += spacing * static_cast<double>(widths.size() - 1);
+        const double right = l.rightButton.x - 5;
+        const double width = std::ceil(total - 1e-6);
+        l.tray = {right - width, l.contentTop, width, l.barHeight};
+        double x = l.tray.x;
+        if (l.trayOverflowVisible) {
+            l.trayOverflowButton = {x, l.contentTop, buttonWidth, l.barHeight};
+            // background.anchors.centerIn: whole pixels (alignWhenCentered).
+            l.trayOverflowBackground = {x + std::round((buttonWidth - 24) / 2),
+                                        l.contentTop + std::round((l.barHeight - 24) / 2), 24, 24};
+            x += buttonWidth + spacing;
+        }
+        for (size_t i = 0; i < in.trayPinned.size(); ++i) {
+            l.trayItems.push_back({x, l.contentTop, kTrayItemWidth, l.barHeight});
+            x += kTrayItemWidth + spacing;
+        }
+        if (l.traySeparatorVisible) {
+            l.traySeparator = {x, l.contentTop + std::floor((l.barHeight - separator.height) / 2), separator.width,
+                               separator.height};
+        }
+    }
     return l;
 }
 
@@ -332,6 +380,12 @@ BarHit hitTestBar(const BarLayout& l, double x, double y) {
     }
     if (l.rightSide.contains(x, y)) {
         if (l.rightButton.contains(x, y)) return {BarRegion::RightSidebarButton, -1};
+        if (l.trayVisible) {
+            if (l.trayOverflowVisible && l.trayOverflowButton.contains(x, y)) return {BarRegion::TrayOverflow, -1};
+            for (size_t i = 0; i < l.trayItems.size(); ++i) {
+                if (l.trayItems[i].contains(x, y)) return {BarRegion::TrayItem, static_cast<int>(i)};
+            }
+        }
         return {BarRegion::RightSide, -1};
     }
     // Middle section: the groups are centred and 40 px tall; the remaining

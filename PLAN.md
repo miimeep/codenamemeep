@@ -1920,6 +1920,40 @@ Audit findings that several modules rely on:
     - Memory: the overflow popup and any menu are surfaces made on open and
       destroyed on close; decoded icons in a small LRU keyed by (item, size),
       pixmaps scaled to 20 px on arrival, nothing kept for items that left.
+    - Done (Module 20): `services/tray.{h,cpp}` (watcher, host, items; at most 64,
+      text capped at 1 KiB, pixmaps over 1024 px or with a wrong byte count dropped,
+      only those nearest 20 and 40 px kept), `bar/trayview.{h,cpp}` (icons, the
+      popup, the tooltip), the bar's layout, hit testing and drawing,
+      `settings/barpage.{h,cpp}`, and the `tray state` / `tray overflow` IPC
+      commands for scripts.
+    - Measured against Quickshell in the rig (fake items on the private bus): items
+      by id ignoring case; Passive items hidden; left press sends Activate(0, 0); a
+      named icon that the theme lacks shows Quickshell's black and magenta
+      placeholder even when pixmaps exist; the overflow grid has ceil(sqrt(n))
+      columns; the press on the chevron toggles, a click elsewhere (focus grab)
+      closes, a click on a popup icon activates it and leaves the popup open; the
+      tooltip is an xdg_popup centred under the icon, shown at once on hover. The
+      tint is Qt5Compat Desaturate, which averages r, g and b (no luma weights),
+      then the ColorOverlay. Widths follow Qt: Text implicitWidth is its unhinted
+      width rounded up, and the GridLayout's cell rounds the whole row up.
+    - Result: bar row, chevron (closed and open), separator, pinned icon, popup
+      background and icons, and tooltip match to the pixel in position; colours
+      within 14 levels. The rotated chevron's glyph differs slightly in antialiasing
+      (Qt draws a rotated native-rendered glyph as a path). Both values of
+      `tray.invertPinnedItems` and `tray.monochromeIcons` compared.
+    - Settings: the Bar page shows only its Tray section for now. ContentSection
+      headers draw their glyphs on Qt's baselines (design ascent, rounded): plain
+      `drawText` centring put them 1 px low, on About too (fixed there as well).
+    - Host mode checked with qs holding the watcher: items listed, a new item
+      appears, and the daemon takes the name when qs quits. Found on the way: an
+      async call with a slot but no reply handler crashed sd-bus on the reply.
+    - Memory (kB RSS / anon): before 40,484 / 6,476; popup open 41,048 / 6,856;
+      after 1 open/close cycle (popup, two popup tooltips, the bar tooltip) 41,028 /
+      6,896, after 5 41,040 / 6,908, after 10 and 20 the same (fds 14 throughout).
+      CPU ticks per 5 s idle with ten items: 0.
+    - Not yet: the right-click menus (20b). The utility buttons left of the tray
+      sit 1 px off the QML on both axes; that predates this module (same at the
+      previous commit) and is left for the parity pass.
     20b. **Tray menus**: com.canonical.dbusmenu (GetLayout, AboutToShow, Event,
       LayoutUpdated, ItemsPropertiesUpdated) shown as SysTrayMenu: Pin/Unpin entry,
       separator, entries with icon, check and radio columns, submenus on a stack

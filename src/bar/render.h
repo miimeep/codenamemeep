@@ -13,6 +13,7 @@
 
 #include "bar/layout.h"
 #include "bar/svgicon.h"
+#include "bar/trayview.h"
 #include "bar/workspaceicons.h"
 #include "ui/anim.h"
 #include "ui/effects.h"
@@ -31,6 +32,8 @@ struct RenderContext {
     std::string leftIconName;  // e.g. "gentoo-symbolic"
     WorkspaceIcons* icons = nullptr;  // without it, no app icons
     int scale = 1;                    // of the output
+    TrayIcons* trayIcons = nullptr;   // without it, no tray icons
+    Color trayTint{};                 // tray.monochromeIcons: the ColorOverlay colour; alpha 0: none
 };
 
 // What moves in one bar window; lives and dies with it.

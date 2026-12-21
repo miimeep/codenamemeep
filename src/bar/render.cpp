@@ -26,6 +26,8 @@ enum BarFx : unsigned {
     kFxIconOpacity,    // a: cell
     kFxIconMargin,
     kFxIconScale,
+    kFxTrayOverflow,
+    kFxTrayChevron,
 };
 
 // Ends cairo_push_group(): paints it scaled about (cx, cy).
@@ -623,6 +625,61 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
                  HAlign::Left, true);
         drawText(cr, title, titleStyle, {l.activeWindow.x, top + h1 - 4, l.activeWindow.w, h2},
                  theme.color("colOnLayer0"), HAlign::Left, true);
+    }
+
+    // ---- SysTray
+    if (l.trayVisible) {
+        if (l.trayOverflowVisible) {
+            const Rect& bg = l.trayOverflowBackground;
+            const bool open = in.trayOverflowOpen;
+            const bool over = hovered(l.trayOverflowButton);
+            const Color target = open ? theme.color(over ? "colSecondaryContainerHover" : "colSecondaryContainer")
+                                      : over ? theme.color("colLayer1Hover")
+                                             : Color::transparentize(theme.color("colLayer1Hover"), 1);
+            fillRounded(cr, bg, theme.rounding.small,
+                        fx.color(fxKey(kFxTrayOverflow), target, theme.animation.elementMoveFast));
+            fx.ripple(cr, fxKey(kFxTrayOverflow), bg, theme.rounding.small,
+                      theme.color(open ? "colSecondaryContainerActive" : "colLayer1Active"),
+                      l.trayOverflowButton.contains(in.pressX, in.pressY), in.pressX, in.pressY, theme);
+            // MaterialSymbol centred in the button, `Behavior on rotation`. Drawn
+            // flat and turned as a picture (the font cache is never rotated).
+            const double angle = fx.value(fxKey(kFxTrayChevron), open ? 180 : 0, theme.animation.elementMoveFast);
+            const TextStyle style = materialSymbol(theme, theme.pixelSize.larger, 0);
+            const TextSize size = measure("expand_more", style);
+            const Rect& b = l.trayOverflowButton;
+            // anchors.centerIn puts the item on whole pixels.
+            const Rect symbol{b.cx() - size.width / 2, std::floor(b.cy() - size.height / 2), size.width, size.height};
+            const Color color = theme.color(open ? "colOnSecondaryContainer" : "colOnLayer2");
+            if (angle == 0) {
+                drawText(cr, "expand_more", style, symbol, color, HAlign::Center, false);
+            } else {
+                cairo_push_group(cr);
+                drawText(cr, "expand_more", style, symbol, color, HAlign::Center, false);
+                cairo_pattern_t* picture = cairo_pop_group(cr);
+                // Turned about the Text item's centre: its height is the font's
+                // line height, its top on a whole pixel.
+                const double itemH = std::ceil(textMeasurer_.lineHeight(style) - 1e-6);
+                const double pivotY = std::round(b.cy() - itemH / 2) + itemH / 2;
+                cairo_save(cr);
+                cairo_translate(cr, symbol.cx(), pivotY);
+                cairo_rotate(cr, angle * kPi / 180);
+                cairo_translate(cr, -symbol.cx(), -pivotY);
+                cairo_set_source(cr, picture);
+                cairo_pattern_set_filter(picture, CAIRO_FILTER_GOOD);
+                cairo_paint(cr);
+                cairo_restore(cr);
+                cairo_pattern_destroy(picture);
+            }
+        }
+        if (ctx.trayIcons) {
+            for (size_t i = 0; i < l.trayItems.size() && i < in.trayPinned.size(); ++i) {
+                drawTrayItem(cr, *ctx.trayIcons, *in.trayPinned[i], l.trayItems[i], ctx.trayTint, ctx.scale);
+            }
+        }
+        if (l.traySeparatorVisible) {
+            drawText(cr, "•", styledText(theme, "•", theme.pixelSize.larger), l.traySeparator,
+                     theme.color("colSubtext"), HAlign::Left, false);
+        }
     }
 
     // ---- Right side: sidebar button with indicators

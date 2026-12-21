@@ -55,6 +55,7 @@
 #include "services/booru.h"
 #include "services/brightness.h"
 #include "media/coverart.h"
+#include "bar/trayview.h"
 #include "media/mediacontrols.h"
 #include "notifications/popup.h"
 #include "rightbar/right.h"
@@ -68,6 +69,7 @@
 #include "services/audioconvert.h"
 #include "services/previews.h"
 #include "services/shortcuts.h"
+#include "services/tray.h"
 #include "services/wallpaper.h"
 #include "settings/settings.h"
 #include "sidebar/anime.h"
@@ -146,7 +148,8 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner, TrayPopup,
+                         ToolTip };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -200,6 +203,37 @@ struct BarWindow : Surface {
     double scrollX = 0;
     double scrollY = 0;
     BarAnimations anim;
+};
+
+// SysTray.qml's overflow StyledPopup (a PanelWindow on the overlay layer):
+// exists only while it is open.
+struct TrayPopupWindow : Surface {
+    TrayPopupWindow() : Surface(SurfaceKind::TrayPopup) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool closed = false;
+    bool mapped = false;
+    uint32_t appliedWidth = 0;
+    uint32_t appliedHeight = 0;
+    int32_t appliedLeft = -1;
+    TrayPopupLayout layout;
+    std::vector<std::string> keys;  // the items drawn, in order
+    int hovered = -1;
+};
+
+// PopupToolTip.qml's PopupWindow: an xdg_popup on a layer surface, without
+// input, made when its item is entered and gone when it is left.
+struct ToolTipWindow : Surface {
+    ToolTipWindow() : Surface(SurfaceKind::ToolTip) {}
+    Surface* parent = nullptr;  // the bar or the tray popup
+    xdg_surface* xdgSurface = nullptr;
+    xdg_popup* popup = nullptr;
+    bool done = false;  // popup_done: the compositor took it down
+    std::string owner;  // what it belongs to (a tray item's key)
+    std::string text;
+    TrayToolTipLayout layout;
+    int32_t scale = 1;
+    Effects fx;
 };
 
 // SidebarLeft.qml: the PanelWindow (attached) or the FloatingWindow
@@ -590,6 +624,17 @@ struct App {
     std::unique_ptr<AppIconResolver> workspaceResolver;
     std::filesystem::file_time_type kdeglobalsTime{};
 
+    // Module 20: the tray (Quickshell.Services.SystemTray), its pictures, and
+    // the overflow popup and tooltip while shown.
+    std::unique_ptr<Tray> tray;
+    std::unique_ptr<TrayIcons> trayIcons;
+    bool trayOverflowOpen = false;           // SysTray.trayOverflowOpen
+    Output* trayOverflowOutput = nullptr;    // the bar it was opened from
+    std::unique_ptr<TrayPopupWindow> trayPopup;
+    std::unique_ptr<ToolTipWindow> toolTip;
+    hyprland_focus_grab_v1* trayGrab = nullptr;  // SysTray's HyprlandFocusGrab
+    std::vector<wl_surface*> trayGrabSurfaces;
+
     // Module 17: the notification service, and its popups while there are any.
     std::unique_ptr<Notifications> notifications;
     std::unique_ptr<NotificationWindow> notificationWindow;
@@ -635,6 +680,18 @@ void markRedraw(App& app) {
 
 // ---------------------------------------------------------------- layout
 
+// TrayService.pinnedItems / unpinnedItems from the `tray.*` options.
+TraySplit traySplit(const App& app) {
+    std::vector<std::string> pinned;
+    if (const auto* list = app.config.find("tray.pinnedItems"); list && list->is_array()) {
+        for (const auto& id : *list) {
+            if (id.is_string()) pinned.push_back(id.get<std::string>());
+        }
+    }
+    return splitTrayItems(app.tray->items(), pinned, app.config.getBool("tray.invertPinnedItems", true),
+                          app.config.getBool("tray.filterPassive", true));
+}
+
 BarInputs inputsFor(const App& app, const BarWindow& bar) {
     BarInputs in;
     in.barOpen = app.barOpen;
@@ -667,6 +724,13 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
         in.notificationsSilent = app.notifications->silent();
         in.notificationsUnread = app.notifications->unread();
     }
+    if (app.tray) {
+        const TraySplit split = traySplit(app);
+        in.trayPinned = split.pinned;
+        in.trayUnpinned = split.unpinned;
+        in.trayAny = !app.tray->items().empty();
+        in.trayOverflowOpen = app.trayOverflowOpen && app.trayOverflowOutput == bar.output;
+    }
     if (const MprisPlayer* player = app.mpris ? app.mpris->active() : nullptr) {
         // Media.qml's position Timer runs at resources.updateInterval, which
         // is when the resource readings redraw the bar anyway.
@@ -681,7 +745,9 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
 }
 
 BarLayout layoutFor(const App& app, const BarWindow& bar, const BarInputs& in) {
-    return computeBarLayout(app.config, app.theme, bar.width, in, app.renderer->measurer());
+    const TextMeasurer& text = app.renderer->textMeasurer();
+    return computeBarLayout(app.config, app.theme, bar.width, in, app.renderer->measurer(),
+                            [&text](const std::string& s, const TextStyle& style) { return text.naturalWidth(s, style); });
 }
 
 std::string leftIconName(const App& app) {
@@ -759,6 +825,90 @@ WorkspaceIcons* workspaceIcons(App& app) {
     return app.workspaceIcons.get();
 }
 
+AppIconResolver& iconResolver(App& app) {
+    if (!app.workspaceResolver) {
+        app.workspaceResolver =
+            std::make_unique<AppIconResolver>(AppIconResolver::fromEnvironment(app.paths.home, app.paths.configHome));
+    }
+    return *app.workspaceResolver;
+}
+
+// The resolver goes again once a draw is done with it (it is much bigger
+// than the pictures it found).
+void dropIconResolver(App& app) {
+    if (!app.workspaceResolver) return;
+    app.workspaceResolver.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// An item's IconThemePath: `name` there, as a file or in an icon-theme tree.
+std::optional<std::filesystem::path> findInThemePath(const std::filesystem::path& root, const std::string& name) {
+    std::error_code ec;
+    for (const char* ext : {"", ".png", ".svg"}) {
+        const std::filesystem::path file = root / (name + ext);
+        if (std::filesystem::is_regular_file(file, ec)) return file;
+    }
+    std::optional<std::filesystem::path> found;
+    int depth = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (++depth > 2000) break;  // a theme path is small; never walk a whole disk
+        const auto& path = it->path();
+        if (path.stem() == name && (path.extension() == ".png" || path.extension() == ".svg")) {
+            found = path;
+            if (path.extension() == ".svg") break;  // scalable: the best there is
+        }
+    }
+    return found;
+}
+
+// SystemTrayItem.icon as IconImage shows it: a named icon (from the item's
+// IconThemePath first, then the theme; Quickshell's placeholder when there is
+// none), else the nearest IconPixmap scaled to size, else nothing.
+cairo_surface_t* loadTrayIcon(App& app, const TrayItem& item, int pixels) {
+    const std::string& name = item.shownIconName();
+    if (!name.empty()) {
+        std::optional<std::filesystem::path> file;
+        std::error_code ec;
+        if (name[0] == '/') {
+            if (std::filesystem::is_regular_file(name, ec)) file = name;
+        } else {
+            if (!item.iconThemePath.empty()) file = findInThemePath(item.iconThemePath, name);
+            if (!file) {
+                AppIconResolver& icons = iconResolver(app);
+                if (icons.iconExists(name)) file = icons.iconPath(name, pixels);
+            }
+        }
+        cairo_surface_t* surface = nullptr;
+        if (file) {
+            surface = loadIconSurface(*file, pixels, app.paths.cacheHome / "codenamemeep" / "icons",
+                                      app.workspaceResolver ? app.workspaceResolver->svgStyle() : std::string());
+        }
+        return surface ? surface : missingIconSurface(pixels);
+    }
+    if (const TrayPixmap* pixmap = nearestTrayPixmap(item.shownPixmaps(), pixels)) {
+        return trayPixmapSurface(*pixmap, pixels);
+    }
+    return nullptr;
+}
+
+TrayIcons* trayIcons(App& app) {
+    if (!app.tray) return nullptr;
+    if (!app.trayIcons) {
+        app.trayIcons = std::make_unique<TrayIcons>(
+            [&app](const TrayItem& item, int pixels) { return loadTrayIcon(app, item, pixels); });
+    }
+    return app.trayIcons.get();
+}
+
+// SysTrayItem: the ColorOverlay's colour while `tray.monochromeIcons`.
+Color trayTint(const App& app) {
+    if (!app.config.getBool("tray.monochromeIcons", true)) return Color{0, 0, 0, 0};
+    return Color::transparentize(app.theme.color("colOnLayer0"), 0.9);
+}
+
 void drawBar(App& app, BarWindow& bar) {
     if (!bar.configured || bar.width == 0 || bar.frame) return;
     const BarInputs in = inputsFor(app, bar);
@@ -780,16 +930,11 @@ void drawBar(App& app, BarWindow& bar) {
     const Clock::time_point now = Clock::now();
     app.renderer->render(cr, layout, in,
                          RenderContext{app.theme, app.translation, app.config, app.now, leftIconName(app),
-                                       workspaceIcons(app), scale},
+                                       workspaceIcons(app), scale, trayIcons(app), trayTint(app)},
                          bar.anim,
                          now);
     cairo_destroy(cr);
-    if (app.workspaceResolver) {
-        app.workspaceResolver.reset();
-#ifdef __GLIBC__
-        malloc_trim(0);
-#endif
-    }
+    dropIconResolver(app);
     cairo_surface_flush(buffer->surface);
 
     // Bar.qml `mask: Region { item: hoverMaskRegion }`
@@ -867,7 +1012,10 @@ void createBarWindow(App& app, Output& output) {
     app.bars.push_back(std::move(bar));
 }
 
+void destroyToolTip(App& app);
+
 void destroyBarWindow(App& app, BarWindow& bar) {
+    if (app.toolTip && app.toolTip->parent == &bar) destroyToolTip(app);  // an xdg_popup of its layer
     for (auto& seat : app.seats) {
         if (seat->focus == &bar) seat->focus = nullptr;
     }
@@ -1893,6 +2041,377 @@ void startNotifications(App& app) {
     app.notifications->start();
 }
 
+// ---------------------------------------------------------------- tray
+
+void startTray(App& app) {
+    Tray::Env env;
+    env.changed = [&app] {
+        for (auto& bar : app.bars) bar->needsDraw = true;
+        if (app.trayPopup) app.trayPopup->needsDraw = true;
+    };
+    app.tray = std::make_unique<Tray>(app.bus, std::move(env));
+    app.bus.open();
+    app.tray->start();
+}
+
+zwlr_layer_surface_v1* layerOf(App& app, const Surface* surface) {
+    for (auto& bar : app.bars) {
+        if (bar.get() == surface) return bar->layer;
+    }
+    if (app.trayPopup && app.trayPopup.get() == surface) return app.trayPopup->layer;
+    return nullptr;
+}
+
+int32_t scaleOf(App& app, const Surface* surface) {
+    for (auto& bar : app.bars) {
+        if (bar.get() == surface) return bar->output ? std::max(1, bar->output->scale) : 1;
+    }
+    if (app.trayPopup && app.trayPopup.get() == surface && app.trayPopup->output) {
+        return std::max(1, app.trayPopup->output->scale);
+    }
+    return 1;
+}
+
+void destroyToolTip(App& app) {
+    if (!app.toolTip) return;
+    ToolTipWindow& win = *app.toolTip;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.popup) xdg_popup_destroy(win.popup);
+    if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.toolTip.reset();
+}
+
+void toolTipConfigure(void* data, xdg_surface* surface, uint32_t serial) {
+    auto& win = *static_cast<ToolTipWindow*>(data);
+    xdg_surface_ack_configure(surface, serial);
+    win.configured = true;
+    win.needsDraw = true;
+}
+const xdg_surface_listener kToolTipSurfaceListener = {toolTipConfigure};
+void toolTipPopupConfigure(void*, xdg_popup*, int32_t, int32_t, int32_t, int32_t) {}
+void toolTipPopupDone(void* data, xdg_popup*) {
+    static_cast<ToolTipWindow*>(data)->done = true;
+}
+void toolTipRepositioned(void*, xdg_popup*, uint32_t) {}
+const xdg_popup_listener kToolTipPopupListener = {toolTipPopupConfigure, toolTipPopupDone, toolTipRepositioned};
+
+// PopupToolTip: `anchorEdges` is the bar side's (below a top bar), the popup
+// centred on `anchor` (surface coordinates of `parent`).
+void showToolTip(App& app, Surface& parent, const Rect& anchor, const std::string& owner, const std::string& text) {
+    if (app.toolTip && app.toolTip->parent == &parent && app.toolTip->owner == owner) return;
+    destroyToolTip(app);
+    zwlr_layer_surface_v1* layer = layerOf(app, &parent);
+    if (!app.wmBase || !layer || text.empty()) return;
+    auto win = std::make_unique<ToolTipWindow>();
+    win->app = &app;
+    win->parent = &parent;
+    win->owner = owner;
+    win->text = text;
+    win->scale = scaleOf(app, &parent);
+    // StyledText's implicit size: its unhinted width and the font's line height, rounded up.
+    const TextMeasurer& measurer = app.renderer->textMeasurer();
+    const TextStyle style = trayToolTipStyle(app.theme);
+    win->layout = layoutTrayToolTip(std::ceil(measurer.naturalWidth(text, style) - 1e-6),
+                                    std::ceil(measurer.lineHeight(style) - 1e-6));
+    win->width = static_cast<uint32_t>(win->layout.windowWidth);
+    win->height = static_cast<uint32_t>(win->layout.windowHeight);
+    const bool bottom = app.config.getBool("bar.bottom", false);
+    xdg_positioner* positioner = xdg_wm_base_create_positioner(app.wmBase);
+    xdg_positioner_set_size(positioner, static_cast<int32_t>(win->width), static_cast<int32_t>(win->height));
+    xdg_positioner_set_anchor_rect(positioner, static_cast<int32_t>(std::lround(anchor.x)),
+                                   static_cast<int32_t>(std::lround(anchor.y)),
+                                   std::max(1, static_cast<int32_t>(std::lround(anchor.w))),
+                                   std::max(1, static_cast<int32_t>(std::lround(anchor.h))));
+    xdg_positioner_set_anchor(positioner, bottom ? XDG_POSITIONER_ANCHOR_TOP : XDG_POSITIONER_ANCHOR_BOTTOM);
+    xdg_positioner_set_gravity(positioner, bottom ? XDG_POSITIONER_GRAVITY_TOP : XDG_POSITIONER_GRAVITY_BOTTOM);
+    xdg_positioner_set_constraint_adjustment(
+        positioner, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y
+                        | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
+    win->surface = wl_compositor_create_surface(app.compositor);
+    // mask: Region { item: null }: no input at all.
+    wl_region* none = wl_compositor_create_region(app.compositor);
+    wl_surface_set_input_region(win->surface, none);
+    wl_region_destroy(none);
+    win->xdgSurface = xdg_wm_base_get_xdg_surface(app.wmBase, win->surface);
+    xdg_surface_add_listener(win->xdgSurface, &kToolTipSurfaceListener, win.get());
+    win->popup = xdg_surface_get_popup(win->xdgSurface, nullptr, positioner);
+    xdg_popup_add_listener(win->popup, &kToolTipPopupListener, win.get());
+    zwlr_layer_surface_v1_get_popup(layer, win->popup);
+    xdg_positioner_destroy(positioner);
+    wl_surface_commit(win->surface);
+    app.toolTip = std::move(win);
+}
+
+void hideToolTip(App& app, const Surface& parent) {
+    if (app.toolTip && app.toolTip->parent == &parent) destroyToolTip(app);
+}
+
+void drawToolTip(App& app) {
+    if (app.toolTip && app.toolTip->done) destroyToolTip(app);
+    if (!app.toolTip) return;
+    ToolTipWindow& win = *app.toolTip;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const int32_t scale = win.scale;
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    win.fx.begin(Clock::now());
+    drawTrayToolTip(cr, app.theme, win.layout, win.text, win.fx);
+    const bool moving = win.fx.running();
+    win.fx.end();
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = moving;
+}
+
+// SysTrayItem's tooltip text, taken when the item is entered.
+void showTrayToolTip(App& app, Surface& parent, const Rect& cell, const TrayItem& item) {
+    showToolTip(app, parent, cell, item.key(), trayTooltip(item, app.config.getBool("tray.showItemId", false)));
+}
+
+// ---- the overflow popup and its focus grab
+
+void destroyTrayGrab(App& app) {
+    if (app.trayGrab) hyprland_focus_grab_v1_destroy(app.trayGrab);
+    app.trayGrab = nullptr;
+    app.trayGrabSurfaces.clear();
+}
+
+void trayGrabCleared(void* data, hyprland_focus_grab_v1*) {
+    // HyprlandFocusGrab.onCleared: clicked outside the popup.
+    App& app = *static_cast<App*>(data);
+    destroyTrayGrab(app);
+    if (app.trayOverflowOpen) {
+        app.trayOverflowOpen = false;
+        markRedraw(app);
+    }
+}
+const hyprland_focus_grab_v1_listener kTrayGrabListener = {trayGrabCleared};
+
+void syncTrayGrab(App& app) {
+    std::vector<wl_surface*> desired;
+    if (app.trayPopup && app.trayPopup->mapped) desired.push_back(app.trayPopup->surface);
+    if (!app.focusGrabManager || desired.empty()) {
+        destroyTrayGrab(app);
+        return;
+    }
+    if (app.trayGrab && desired == app.trayGrabSurfaces) return;
+    if (!app.trayGrab) {
+        app.trayGrab = hyprland_focus_grab_manager_v1_create_grab(app.focusGrabManager);
+        hyprland_focus_grab_v1_add_listener(app.trayGrab, &kTrayGrabListener, &app);
+    }
+    for (wl_surface* surface : app.trayGrabSurfaces) {
+        if (std::find(desired.begin(), desired.end(), surface) == desired.end()) {
+            hyprland_focus_grab_v1_remove_surface(app.trayGrab, surface);
+        }
+    }
+    for (wl_surface* surface : desired) {
+        if (std::find(app.trayGrabSurfaces.begin(), app.trayGrabSurfaces.end(), surface) == app.trayGrabSurfaces.end()) {
+            hyprland_focus_grab_v1_add_surface(app.trayGrab, surface);
+        }
+    }
+    hyprland_focus_grab_v1_commit(app.trayGrab);
+    app.trayGrabSurfaces = std::move(desired);
+}
+
+void trayPopupLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
+                             uint32_t height) {
+    auto& win = *static_cast<TrayPopupWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void trayPopupLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<TrayPopupWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kTrayPopupLayerListener = {trayPopupLayerConfigure, trayPopupLayerClosed};
+
+void destroyTrayPopup(App& app) {
+    if (!app.trayPopup) return;
+    TrayPopupWindow& win = *app.trayPopup;
+    hideToolTip(app, win);
+    destroyTrayGrab(app);
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.trayPopup.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+BarWindow* barOn(App& app, const Output* output) {
+    for (auto& bar : app.bars) {
+        if (bar->output == output) return bar.get();
+    }
+    return nullptr;
+}
+
+// StyledPopup: centred under the overflow button (its window, that is: the
+// background sits elevationMargin further right), a bar's height from the edge.
+void syncTrayPopup(App& app) {
+    if (app.trayPopup && app.trayPopup->closed) app.trayOverflowOpen = false;
+    BarWindow* bar = app.trayOverflowOpen ? barOn(app, app.trayOverflowOutput) : nullptr;
+    std::vector<const TrayItem*> items;
+    if (app.tray) items = traySplit(app).unpinned;
+    if (app.trayOverflowOpen && (!bar || items.empty())) {
+        app.trayOverflowOpen = false;  // onUnpinnedItemsChanged: closeOverflowMenu()
+        markRedraw(app);
+    }
+    if (!app.trayOverflowOpen || !bar || !bar->configured) {
+        destroyTrayPopup(app);
+        return;
+    }
+    const BarInputs in = inputsFor(app, *bar);
+    const BarLayout bl = layoutFor(app, *bar, in);
+    if (!bl.trayVisible || !bl.trayOverflowVisible) {
+        app.trayOverflowOpen = false;
+        destroyTrayPopup(app);
+        return;
+    }
+    const TrayPopupLayout layout = layoutTrayPopup(items.size(), app.theme.sizes.elevationMargin);
+    const auto w = static_cast<uint32_t>(std::ceil(layout.windowWidth));
+    const auto h = static_cast<uint32_t>(std::ceil(layout.windowHeight));
+    const auto left = static_cast<int32_t>(std::lround(bl.trayOverflowButton.cx() - layout.background.w / 2));
+    const bool bottom = app.config.getBool("bar.bottom", false);
+    const auto edge = static_cast<int32_t>(std::lround(app.theme.sizes.barHeight));
+    if (!app.trayPopup) {
+        auto win = std::make_unique<TrayPopupWindow>();
+        win->app = &app;
+        win->output = app.trayOverflowOutput;
+        win->surface = wl_compositor_create_surface(app.compositor);
+        win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, win->output->output,
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:popup");
+        zwlr_layer_surface_v1_add_listener(win->layer, &kTrayPopupLayerListener, win.get());
+        zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                         | (bottom ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                                   : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP));
+        zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+        app.trayPopup = std::move(win);
+    }
+    TrayPopupWindow& win = *app.trayPopup;
+    if (w != win.appliedWidth || h != win.appliedHeight || left != win.appliedLeft) {
+        zwlr_layer_surface_v1_set_size(win.layer, w, h);
+        zwlr_layer_surface_v1_set_margin(win.layer, bottom ? 0 : edge, 0, bottom ? edge : 0, left);
+        // mask: Region { item: popupBackground }
+        wl_region* region = wl_compositor_create_region(app.compositor);
+        const Rect& b = layout.background;
+        wl_region_add(region, static_cast<int32_t>(b.x), static_cast<int32_t>(b.y), static_cast<int32_t>(std::ceil(b.w)),
+                      static_cast<int32_t>(std::ceil(b.h)));
+        wl_surface_set_input_region(win.surface, region);
+        wl_region_destroy(region);
+        win.appliedWidth = w;
+        win.appliedHeight = h;
+        win.appliedLeft = left;
+        win.configured = false;
+        wl_surface_commit(win.surface);
+    }
+    std::vector<std::string> keys;
+    for (const TrayItem* item : items) keys.push_back(item->key());
+    if (keys != win.keys) {
+        win.keys = std::move(keys);
+        win.needsDraw = true;
+    }
+    win.layout = layout;
+}
+
+void drawTrayPopupWindow(App& app) {
+    if (!app.trayPopup || !app.tray) return;
+    TrayPopupWindow& win = *app.trayPopup;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const int32_t scale = win.output ? std::max(1, win.output->scale) : 1;
+    const int width = static_cast<int>(win.appliedWidth) * scale;
+    const int height = static_cast<int>(win.appliedHeight) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    drawTrayPopup(cr, app.theme, win.layout, *trayIcons(app), traySplit(app).unpinned, trayTint(app), scale);
+    cairo_destroy(cr);
+    dropIconResolver(app);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+    win.mapped = true;
+}
+
+int trayPopupItemAt(const TrayPopupWindow& win, double x, double y) {
+    for (size_t i = 0; i < win.layout.cells.size() && i < win.keys.size(); ++i) {
+        if (win.layout.cells[i].contains(x, y)) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void trayPopupPointerMoved(App& app, TrayPopupWindow& win) {
+    const int index = win.pointerInside ? trayPopupItemAt(win, win.pointerX, win.pointerY) : -1;
+    win.hovered = index;
+    const TrayItem* item = index >= 0 && app.tray ? app.tray->find(win.keys[static_cast<size_t>(index)]) : nullptr;
+    if (item) showTrayToolTip(app, win, win.layout.cells[static_cast<size_t>(index)], *item);
+    else hideToolTip(app, win);
+}
+
+void trayPopupPress(App& app, TrayPopupWindow& win, uint32_t button) {
+    const int index = trayPopupItemAt(win, win.pointerX, win.pointerY);
+    if (index < 0 || !app.tray) return;
+    const std::string& key = win.keys[static_cast<size_t>(index)];
+    if (button == BTN_LEFT) app.tray->activate(key, 0, 0);  // SysTrayItem.onPressed: item.activate()
+}
+
+// The bar's tray items: hovering one shows its tooltip.
+void barTrayHover(App& app, BarWindow& bar) {
+    if (!app.tray) return;
+    if (bar.pointerInside) {
+        const BarInputs in = inputsFor(app, bar);
+        const BarLayout layout = layoutFor(app, bar, in);
+        const BarHit hit = hitTestBar(layout, bar.pointerX, bar.pointerY);
+        if (hit.region == BarRegion::TrayItem && static_cast<size_t>(hit.index) < in.trayPinned.size()) {
+            const auto i = static_cast<size_t>(hit.index);
+            showTrayToolTip(app, bar, layout.trayItems[i], *in.trayPinned[i]);
+            return;
+        }
+    }
+    hideToolTip(app, bar);
+}
+
 void notificationLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
                                 uint32_t height) {
     auto& win = *static_cast<NotificationWindow*>(data);
@@ -2251,6 +2770,19 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
                 app.overviewOpen = !app.overviewOpen;
             }
             break;
+        case BarRegion::TrayOverflow:
+            // RippleButton.downAction: trayOverflowOpen = !trayOverflowOpen
+            if (button == BTN_LEFT) {
+                const bool here = app.trayOverflowOpen && app.trayOverflowOutput == bar.output;
+                app.trayOverflowOpen = !here;
+                app.trayOverflowOutput = bar.output;
+            }
+            break;
+        case BarRegion::TrayItem:
+            if (button == BTN_LEFT && app.tray && static_cast<size_t>(hit.index) < in.trayPinned.size()) {
+                app.tray->activate(in.trayPinned[static_cast<size_t>(hit.index)]->key(), 0, 0);
+            }
+            break;
         case BarRegion::Media:
             if (button == BTN_LEFT) app.mediaControlsOpen = !app.mediaControlsOpen;
             if (!app.mpris) break;
@@ -2304,6 +2836,8 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
             break;
         case BarRegion::RightSide:
         case BarRegion::RightSidebarButton:
+        case BarRegion::TrayOverflow:  // the tray takes no wheel: barRightSideMouseArea's
+        case BarRegion::TrayItem:
             changeVolume(app, delta < 0);
             bar.trackingScroll = true;
             bar.scrollX = bar.pointerX;
@@ -2327,7 +2861,10 @@ void trackBarScroll(App& app, BarWindow& bar) {
     if (!bar.trackingScroll) return;
     if (bar.pointerInside && std::hypot(bar.pointerX - bar.scrollX, bar.pointerY - bar.scrollY) <= 20) {
         const BarHit hit = hitTestBar(layoutFor(app, bar, inputsFor(app, bar)), bar.pointerX, bar.pointerY);
-        if (hit.region == BarRegion::RightSide || hit.region == BarRegion::RightSidebarButton) return;
+        if (hit.region == BarRegion::RightSide || hit.region == BarRegion::RightSidebarButton
+            || hit.region == BarRegion::TrayOverflow || hit.region == BarRegion::TrayItem) {
+            return;
+        }
     }
     bar.trackingScroll = false;
     app.osd.hide();
@@ -2571,6 +3108,8 @@ const xdg_toplevel_listener kSettingsToplevelListener = {
 
 // `qs -p settings.qml` started a window; here it is a toplevel of the daemon,
 // created on demand.
+void configChanged(App& app);
+
 void createSettingsWindow(App& app, int page) {
     if (app.settings || !app.wmBase) return;
     auto win = std::make_unique<SettingsSurface>();
@@ -2590,6 +3129,10 @@ void createSettingsWindow(App& app, int page) {
     };
     host.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
     host.copyText = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
+    host.setBool = [appPtr](const std::string& key, bool value) {
+        appPtr->config.set(key, value);  // saved after the store's delay
+        configChanged(*appPtr);
+    };
     win->window = std::make_unique<SettingsWindow>(*win->env, std::move(host), page);
 
     win->surface = wl_compositor_create_surface(app.compositor);
@@ -3346,6 +3889,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
         if (corner->surface == surface) return corner.get();
     }
     if (app.osdWindow && app.osdWindow->surface == surface) return app.osdWindow.get();
+    if (app.trayPopup && app.trayPopup->surface == surface) return app.trayPopup.get();
     if (app.notificationWindow && app.notificationWindow->surface == surface) return app.notificationWindow.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
         if (win->surface == surface) return win;
@@ -3394,9 +3938,14 @@ void pointerMoved(App& app, Surface& target) {
         else view.pointerLeave();
     } else if (target.kind == SurfaceKind::Corner) {
         cornerPointerMoved(app, static_cast<CornerWindow&>(target), false);
+    } else if (target.kind == SurfaceKind::TrayPopup) {
+        trayPopupPointerMoved(app, static_cast<TrayPopupWindow&>(target));
+    } else if (target.kind == SurfaceKind::ToolTip) {
+        return;
     } else {
         target.needsDraw = true;  // bar hover states
         trackBarScroll(app, static_cast<BarWindow&>(target));
+        barTrayHover(app, static_cast<BarWindow&>(target));
     }
 }
 
@@ -3477,6 +4026,10 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         else view.release(target.pointerX, target.pointerY, button);
     } else if (target.kind == SurfaceKind::Corner) {
         if (pressed && button == BTN_LEFT) cornerAction(*seat.app, static_cast<CornerWindow&>(target));
+    } else if (target.kind == SurfaceKind::TrayPopup) {
+        if (pressed) trayPopupPress(*seat.app, static_cast<TrayPopupWindow&>(target), button);
+    } else if (target.kind == SurfaceKind::ToolTip) {
+        return;
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -3507,7 +4060,10 @@ void pointerFrame(void* data, wl_pointer*) {
         markRedraw(*seat.app);
         return;
     }
-    if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd) return;  // nothing scrolls there
+    if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd || focus->kind == SurfaceKind::TrayPopup
+        || focus->kind == SurfaceKind::ToolTip) {
+        return;  // nothing scrolls there
+    }
     if (focus->kind == SurfaceKind::Corner) {
         if (delta != 0) cornerScrolled(*seat.app, static_cast<CornerWindow&>(*focus), delta);
         return;
@@ -4015,6 +4571,11 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
         }
         if (app.osdWindow && app.osdWindow->output == it->get()) app.osdWindow->closed = true;
         if (app.notificationWindow && app.notificationWindow->output == it->get()) app.notificationWindow->closed = true;
+        if (app.trayOverflowOutput == it->get()) {
+            app.trayOverflowOpen = false;
+            app.trayOverflowOutput = nullptr;
+            destroyTrayPopup(app);
+        }
         std::erase_if(app.wallpapers, [&](const auto& win) {
             if (win->output != it->get()) return false;
             destroyWallpaper(*win);
@@ -4326,6 +4887,7 @@ void configChanged(App& app) {
     if (app.notificationWindow) app.notificationWindow->view->themeChanged();
     if (app.osdWindow) app.osdWindow->view->themeChanged();
     redrawSidebarRight(app);
+    if (app.trayPopup) app.trayPopup->needsDraw = true;  // tray.monochromeIcons
     markRedraw(app);
 }
 
@@ -4573,6 +5135,23 @@ std::string shortcutsSummary(const App& app) {
     return out + "\n";
 }
 
+// For scripts and tests: the tray's service state and items.
+std::string traySummary(App& app) {
+    if (!app.tray) return "status=off\n";
+    std::string out = "status=" + app.tray->status() + "\nopen=" + (app.trayOverflowOpen ? "1" : "0") +
+                      " popup=" + (app.trayPopup ? "1" : "0") + " tooltip=" + (app.toolTip ? app.toolTip->text : "") +
+                      " icons=" + std::to_string(app.trayIcons ? app.trayIcons->size() : 0) + "\n";
+    const TraySplit split = traySplit(app);
+    for (const TrayItem* item : app.tray->items()) {
+        const bool pinned = std::find(split.pinned.begin(), split.pinned.end(), item) != split.pinned.end();
+        const bool unpinned = std::find(split.unpinned.begin(), split.unpinned.end(), item) != split.unpinned.end();
+        out += "item " + item->id + " " + (pinned ? "pinned" : unpinned ? "overflow" : "hidden") + " " + item->key() +
+               " icon=" + item->shownIconName() + " pixmaps=" + std::to_string(item->shownPixmaps().size()) +
+               " menu=" + item->menuPath + "\n";
+    }
+    return out;
+}
+
 std::string handleCommand(App& app, const std::string& command) {
     if (command == "ping") return "pong\n";
     if (command == "version") return std::string("codenamemeep ") + kVersion + "\n";
@@ -4581,6 +5160,15 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
     if (command == "foundation") return foundationSummary(app);
+    if (command == "tray state") return traySummary(app);
+    if (command == "tray overflow") {
+        if (!app.bars.empty()) {
+            app.trayOverflowOutput = app.trayOverflowOpen ? app.trayOverflowOutput : app.bars.front()->output;
+            app.trayOverflowOpen = !app.trayOverflowOpen;
+            markRedraw(app);
+        }
+        return "ok\n";
+    }
 
     // Global shortcuts. `shortcuts press|release NAME` runs a ported
     // shortcut's handler exactly as the compositor event would.
@@ -5140,6 +5728,7 @@ int main(int argc, char** argv) {
     app.netlinkFd = openNetlinkRouteSocket();
     app.pactlSubscribe.start({"pactl", "subscribe"});
     startNotifications(app);
+    startTray(app);
     syncBars(app);
 
     watchFiles(app);
@@ -5276,6 +5865,11 @@ int main(int argc, char** argv) {
         if (app.notificationWindow) app.notificationWindow->view->tick(now);
         syncNotificationWindow(app);
         drawNotificationWindow(app);
+        if (app.tray) app.tray->tick(now);
+        syncTrayPopup(app);
+        drawTrayPopupWindow(app);
+        drawToolTip(app);
+        syncTrayGrab(app);
         drawOverlay(app);
         syncSettings(app);
         if (app.settings) {
@@ -5328,6 +5922,14 @@ int main(int argc, char** argv) {
             if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
         }
         consider(app.notifications->timeoutMs(now));
+        if (app.tray) consider(app.tray->timeoutMs(now));
+        if (const TrayPopupWindow* win = app.trayPopup.get()) {
+            if (win->needsDraw && !win->frame && win->configured) consider(0);
+        }
+        if (const ToolTipWindow* win = app.toolTip.get()) {
+            if ((win->done || win->needsDraw) && !win->frame && win->configured) consider(0);
+        }
+        if (app.trayOverflowOpen != static_cast<bool>(app.trayPopup)) consider(0);
         if (const NotificationWindow* win = app.notificationWindow.get()) {
             if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
             consider(win->view->timeoutMs(now));
@@ -5487,6 +6089,7 @@ int main(int argc, char** argv) {
             std::fputs("codenamemeep: session bus connection lost\n", stderr);
             if (app.mpris) app.mpris->clear();
             app.notifications->stop();
+            if (app.tray) app.tray->stop();
             app.bus.close();
         }
         if (fds[6].revents & POLLIN) app.files.readEvents(Clock::now());
@@ -5526,6 +6129,10 @@ int main(int argc, char** argv) {
     app.wifi.reset();
     destroyMediaWindow(app);
     destroyOsdWindow(app);
+    destroyToolTip(app);
+    destroyTrayPopup(app);
+    app.trayIcons.reset();
+    app.tray.reset();  // gives up the watcher name
     destroyNotificationWindow(app);
     app.notifications.reset();  // writes the history, gives up the name
     app.mpris.reset();

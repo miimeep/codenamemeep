@@ -5,9 +5,9 @@
 //
 // Module 11 ports the window and the About page (modules/settings/About.qml,
 // identical in the dot-changes arch and gentoo copies and the live ii/
-// file). The other seven pages have their rail entries; their bodies come in
-// later modules (Interface in Module 21, the rest in 21b), so selecting one shows the empty
-// content pane.
+// file); Module 20 the Bar page's Tray section. The other pages have their
+// rail entries; their bodies come in later modules (Interface in Module 23,
+// the rest in 23b), so selecting one shows the empty content pane.
 //
 // This file knows nothing about Wayland. The host creates the xdg_toplevel
 // only while the window is open and destroys this object with it: nothing of
@@ -76,6 +76,7 @@ struct SettingsHost {
     std::function<void()> close;                          // root.close() -> Qt.quit()
     std::function<void(const std::string&)> openUrl;     // Qt.openUrlExternally
     std::function<void(const std::string&)> copyText;    // Quickshell.clipboardText
+    std::function<void(const std::string&, bool)> setBool;  // Config.options.<key> = value
 };
 
 // A ContentPage (StyledFlickable around a centred ColumnLayout, 20 px top

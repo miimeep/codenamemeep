@@ -621,6 +621,55 @@ void testWorkspaceIcons() {
     CHECK(!biggestWindowForWorkspace(snapshot, 4) && !biggestWindowForWorkspace(snapshot, 1));
 }
 
+// SysTray: the rig's measurements (1 pinned, 8 in the menu): button 35 px
+// (expand_more 18.9 + 16), item 20, "•" 7.4 -> 8, 15 apart, 5 px left of the
+// right sidebar button: x 1726, width 93 at a button x of 1824.
+void testTray(const fs::path& dir) {
+    Fixture f(dir / "tray.json");
+    TrayItem pinned;
+    pinned.id = "Fcitx";
+    TrayItem other;
+    other.id = "cnmmail";
+    BarInputs in = defaultInputs();
+    const BarLayout plain = f.layout(1920, in);
+    CHECK(!plain.trayVisible || (!plain.trayOverflowVisible && plain.trayItems.empty() && !plain.traySeparatorVisible));
+
+    in.trayPinned = {&pinned};
+    in.trayUnpinned = {&other};
+    in.trayAny = true;
+    const NaturalWidth natural = [](const std::string& text, const TextStyle&) {
+        return text == "expand_more" ? 18.9 : text == "•" ? 7.4 : 0.0;
+    };
+    f.theme.applyConfig(f.config);
+    const BarLayout l = computeBarLayout(f.config, f.theme, 1920, in, stubMeasure, natural);
+    CHECK(l.trayVisible && l.trayOverflowVisible && l.traySeparatorVisible);
+    const double right = l.rightButton.x - 5;
+    CHECK(near(l.tray.w, 93) && near(l.tray.x, right - 93));
+    CHECK(near(l.trayOverflowButton.x, l.tray.x) && near(l.trayOverflowButton.w, 35));
+    CHECK(near(l.trayOverflowButton.h, l.barHeight));
+    CHECK(near(l.trayOverflowBackground.x, l.tray.x + 6) && near(l.trayOverflowBackground.w, 24));
+    CHECK(near(l.trayOverflowBackground.y, l.contentTop + 8));
+    CHECK(l.trayItems.size() == 1 && near(l.trayItems[0].x, l.tray.x + 50) && near(l.trayItems[0].w, 20));
+    CHECK(near(l.traySeparator.x, l.tray.x + 85) && near(l.traySeparator.w, 8));
+
+    // Hit testing: the chevron, the item, and the gap between them (the row behind).
+    const double cy = l.contentTop + l.barHeight / 2;
+    CHECK(hitTestBar(l, l.tray.x + 17, cy).region == BarRegion::TrayOverflow);
+    const BarHit hit = hitTestBar(l, l.trayItems[0].x + 10, cy);
+    CHECK(hit.region == BarRegion::TrayItem && hit.index == 0);
+    CHECK(hitTestBar(l, l.tray.x + 42, cy).region == BarRegion::RightSide);
+
+    // Nothing in the menu: no chevron; the item moves to the tray's left.
+    in.trayUnpinned.clear();
+    const BarLayout noMenu = computeBarLayout(f.config, f.theme, 1920, in, stubMeasure, natural);
+    CHECK(!noMenu.trayOverflowVisible && near(noMenu.tray.w, 43) && near(noMenu.trayItems[0].x, noMenu.tray.x));
+    // No items at all: the separator goes too.
+    in.trayPinned.clear();
+    in.trayAny = false;
+    const BarLayout none = computeBarLayout(f.config, f.theme, 1920, in, stubMeasure, natural);
+    CHECK(!none.traySeparatorVisible && none.trayItems.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -631,6 +680,7 @@ int main() {
     testDefaultGeometry(dir);
     testVariants(dir);
     testHitTesting(dir);
+    testTray(dir);
     testHyprland();
     testXkb();
     testSystem(dir / "sys");
