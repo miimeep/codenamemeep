@@ -131,6 +131,7 @@ void NightLight::setGamma(double gamma) {
     }
     startHyprsunset();
     spawn_({"bash", "-c", "hyprctl hyprsunset gamma " + std::to_string(gamma_)});
+    if (onGammaChangeAttempt) onGammaChangeAttempt();
 }
 
 void NightLight::fetchedState(const std::string& output) {

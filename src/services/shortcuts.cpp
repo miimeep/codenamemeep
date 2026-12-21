@@ -29,6 +29,8 @@ const std::vector<ShortcutSpec>& portedShortcuts() {
         {"mediaControlsToggle", "Toggles media controls on press", A::Command, "mediaControls toggle", nullptr},
         {"mediaControlsOpen", "Opens media controls on press", A::Command, "mediaControls open", nullptr},
         {"mediaControlsClose", "Closes media controls on press", A::Command, "mediaControls close", nullptr},
+        {"osdVolumeTrigger", "Triggers volume OSD on press", A::Command, "osdVolume trigger", nullptr},
+        {"osdVolumeHide", "Hides volume OSD on press", A::Command, "osdVolume hide", nullptr},
         {"overlayToggle", "Toggles overlay on press", A::Command, "overlay toggle", nullptr},
         {"workspaceNumber", "Hold to show workspace numbers, release to show icons", A::Command, "bar superdown",
          "bar superup"},

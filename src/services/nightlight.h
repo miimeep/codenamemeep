@@ -42,6 +42,8 @@ public:
 
     void toggleTemperature(std::optional<bool> active = std::nullopt);
     void setGamma(double gamma);
+    // gammaChangeAttempt: every setGamma(), also at a limit.
+    std::function<void()> onGammaChangeAttempt;
 
     bool temperatureActive() const { return temperatureActive_; }
     int gamma() const { return gamma_; }

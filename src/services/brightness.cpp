@@ -192,8 +192,10 @@ double Brightness::multipliedBrightness(const Monitor& m) const {
 }
 
 void Brightness::setBrightness(Monitor& m, double value) {
+    const double previous = m.brightness;
     m.brightness = std::max(0.0, std::min(1.0, value));
     changed(m);
+    if (m.ready && m.brightness != previous && onBrightnessChanged) onBrightnessChanged();
 }
 
 void Brightness::changed(Monitor& m) {

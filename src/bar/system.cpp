@@ -201,7 +201,9 @@ NetworkInfo readNetworkInfo() {
     std::string radio = runCapture({"nmcli", "radio", "wifi"});
     while (!radio.empty() && std::isspace(static_cast<unsigned char>(radio.back()))) radio.pop_back();
     info.wifiEnabled = radio == "enabled";
-    info.strength = parseActiveSignal(runCapture({"nmcli", "-g", "ACTIVE,SIGNAL", "d", "w"}));
+    // Without a rescan: nmcli would wait for one (up to 10 s) when its list is old.
+    info.strength =
+        parseActiveSignal(runCapture({"nmcli", "-g", "ACTIVE,SIGNAL", "d", "w", "list", "--rescan", "no"}));
     return info;
 }
 
@@ -279,8 +281,16 @@ AudioInfo readAudioInfo() {
     const WpctlVolume source = parseWpctlVolume(runCapture({"wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"}));
     info.sinkMuted = sink.valid && sink.muted;
     info.sinkVolume = sink.volume;
+    info.sinkValid = sink.valid;
     info.sourceMuted = source.valid && source.muted;
     return info;
+}
+
+std::string readDefaultSinkName() {
+    if (!commandExists("pactl")) return {};
+    std::string name = runCapture({"pactl", "get-default-sink"});
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+    return name;
 }
 
 double steppedVolume(double current, bool up) {

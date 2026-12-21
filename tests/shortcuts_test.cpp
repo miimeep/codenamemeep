@@ -44,7 +44,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 18);
+    CHECK(table.size() == 20);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -57,6 +57,8 @@ void testTable() {
     CHECK(command("mediaControlsToggle", true) == "mediaControls toggle");
     CHECK(command("mediaControlsOpen", true) == "mediaControls open");
     CHECK(command("mediaControlsClose", true) == "mediaControls close");
+    CHECK(command("osdVolumeTrigger", true) == "osdVolume trigger");
+    CHECK(command("osdVolumeHide", true) == "osdVolume hide");
     CHECK(command("overlayToggle", true) == "overlay toggle");
     CHECK(command("workspaceNumber", true) == "bar superdown");
     CHECK(command("workspaceNumber", false) == "bar superup");
@@ -71,7 +73,7 @@ void testTable() {
 
     // Never registered: features not ported, or kept on their fallback.
     for (const char* name : {"lock", "lockFocus", "sidebarRightToggle", "regionScreenshot",
-                             "regionSearch", "screenTranslate", "osdVolumeTrigger", "overviewWorkspacesToggle",
+                             "regionSearch", "screenTranslate", "osdTrigger", "overviewWorkspacesToggle",
                              "sessionToggle", "cheatsheetToggle", "oskToggle", "panelFamilyCycle"}) {
         CHECK(findShortcut(name) == nullptr);
     }

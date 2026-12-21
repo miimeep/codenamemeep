@@ -69,6 +69,8 @@ public:
     // focused monitor.
     void increase(const std::string& focusedMonitor);
     void decrease(const std::string& focusedMonitor);
+    // Brightness.brightnessChanged: a ready monitor got a new value (not the one read at startup).
+    std::function<void()> onBrightnessChanged;
     // Hyprland.onRawEvent (activewindowv2, windowtitlev2, workspacev2).
     void hyprlandEvent(const std::string& name);
 

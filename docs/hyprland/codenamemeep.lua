@@ -113,7 +113,7 @@ hl.on("hyprland.start", function()
 end)
 
 --[[ Status of every quickshell: global shortcut in the ii rice
-     (as of Module 15b). "ported" = codenamemeep registers it; the binds above
+     (as of Module 16). "ported" = codenamemeep registers it; the binds above
      and in hyprland/keybinds.lua work unchanged.
 --   barToggle                     ported   Super+J
 --   barOpen                       ported
@@ -133,9 +133,9 @@ end)
 --   mediaControlsToggle           ported   Super+M
 --   mediaControlsOpen             ported
 --   mediaControlsClose            ported
---   osdVolumeTrigger              planned  Module 16
---   osdVolumeHide                 planned  Module 16
---   osdTrigger                    planned  Module 16
+--   osdVolumeTrigger              ported   (not bound by default)
+--   osdVolumeHide                 ported   (not bound by default)
+--   osdTrigger                    not planned  waffle family's OSD; the ii one is osdVolumeTrigger
 --   sidebarRightToggle            planned  Module 19 (Super+N)
 --   sidebarRightOpen              planned  Module 19
 --   sidebarRightClose             planned  Module 19

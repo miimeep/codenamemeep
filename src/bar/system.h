@@ -96,6 +96,7 @@ struct AudioInfo {
     bool sinkMuted = false;
     bool sourceMuted = false;
     double sinkVolume = 0;
+    bool sinkValid = false;  // there is a default sink
 };
 
 struct WpctlVolume {
@@ -105,6 +106,8 @@ struct WpctlVolume {
 };
 
 WpctlVolume parseWpctlVolume(const std::string& text);
+// The default sink's name (`pactl get-default-sink`); empty without pactl.
+std::string readDefaultSinkName();
 AudioInfo readAudioInfo();
 // Audio.qml incrementVolume/decrementVolume step rule; returns the new volume.
 double steppedVolume(double current, bool up);

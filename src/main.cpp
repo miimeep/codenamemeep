@@ -14,6 +14,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <memory>
@@ -55,6 +56,7 @@
 #include "services/brightness.h"
 #include "media/coverart.h"
 #include "media/mediacontrols.h"
+#include "osd/osd.h"
 #include "services/dbus.h"
 #include "services/idle.h"
 #include "services/mpris.h"
@@ -140,7 +142,7 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -189,6 +191,10 @@ struct BarWindow : Surface {
     BarHit pressedHit;
     double pressX = -1;  // where the held left button went down
     double pressY = -1;
+    // FocusedScrollMouseArea of the right side: where the wheel last turned.
+    bool trackingScroll = false;
+    double scrollX = 0;
+    double scrollY = 0;
     BarAnimations anim;
 };
 
@@ -227,6 +233,17 @@ struct MediaWindow : Surface {
     bool mapped = false;
     bool closed = false;
     std::unique_ptr<MediaControls> controls;
+};
+
+// OnScreenDisplay.qml's PanelWindow: exists only while the OSD is shown.
+struct OsdWindow : Surface {
+    OsdWindow() : Surface(SurfaceKind::Osd) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    uint32_t appliedWidth = 0;
+    uint32_t appliedHeight = 0;
+    bool closed = false;
+    std::unique_ptr<OsdView> view;
 };
 
 // settings.qml's ApplicationWindow (Module 11): an xdg_toplevel that exists
@@ -513,6 +530,11 @@ struct App {
     hyprland_focus_grab_v1* grab = nullptr;
     std::vector<wl_surface*> grabSurfaces;
 
+    // Module 16: the OSD's state, and its window while shown.
+    OsdState osd;
+    std::unique_ptr<OsdWindow> osdWindow;
+    VolumeProtection volumeProtection;
+
     // Module 15: opened with the first bar (or `mpris` IPC command).
     SessionBus bus;
     std::unique_ptr<Mpris> mpris;
@@ -521,7 +543,10 @@ struct App {
     StreamProcess pactlSubscribe;
     std::string pactlBuffer;
     bool audioDirty = true;
+    std::string sinkName;  // tells a volume change from another default sink
+    bool sinkNameDirty = true;
     Clock::time_point audioDue{};
+    Clock::time_point audioRead{};
 
     std::time_t now = std::time(nullptr);
     long long timeKey = -1;
@@ -1549,6 +1574,181 @@ void drawMediaWindow(App& app) {
     win.needsDraw = false;  // the controls say when something moves
 }
 
+// ---------------------------------------------------------------- OSD
+
+int osdTimeout(const App& app) {
+    return app.config.getInt("osd.timeout", 1000);
+}
+
+// Audio.sink.audio's volumeChanged: the protection, then the OSD.
+void sinkVolumeChanged(App& app) {
+    const VolumeProtection::Verdict verdict = app.volumeProtection.volumeChanged(
+        app.audio.sinkVolume, app.config.getBool("audio.protection.enable", false),
+        app.config.getDouble("audio.protection.maxAllowed", 99),
+        app.config.getDouble("audio.protection.maxAllowedIncrease", 10));
+    app.osd.changed(OsdIndicator::Volume, Clock::now(), osdTimeout(app));
+    if (!verdict.restore) return;
+    char value[32];
+    std::snprintf(value, sizeof value, "%.4f", *verdict.restore);
+    spawnDetached({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", value});
+    app.audio.sinkVolume = *verdict.restore;
+    app.osd.protectionTriggered(app.translation.tr(verdict.reason), Clock::now(), osdTimeout(app));
+}
+
+void refreshAudio(App& app) {
+    const AudioInfo before = app.audio;
+    app.audio = readAudioInfo();
+    app.audioRead = Clock::now();
+    if (!before.sinkValid && app.audio.sinkValid) {  // the protection's first value
+        app.volumeProtection.volumeChanged(app.audio.sinkVolume, app.config.getBool("audio.protection.enable", false),
+                                           app.config.getDouble("audio.protection.maxAllowed", 99),
+                                           app.config.getDouble("audio.protection.maxAllowedIncrease", 10));
+    }
+    const bool volume = std::abs(app.audio.sinkVolume - before.sinkVolume) > 0.0005;
+    const bool muted = app.audio.sinkMuted != before.sinkMuted;
+    if (!volume && !muted && !app.sinkNameDirty) return;
+    // Another default sink with its own volume is not a volume change.
+    const std::string previous = app.sinkName;
+    app.sinkName = readDefaultSinkName();
+    app.sinkNameDirty = false;
+    if (!before.sinkValid || !app.audio.sinkValid || app.sinkName != previous) return;
+    if (volume) sinkVolumeChanged(app);
+    else if (muted) app.osd.changed(OsdIndicator::Volume, Clock::now(), osdTimeout(app));
+}
+
+void osdLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<OsdWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void osdLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<OsdWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kOsdLayerListener = {osdLayerConfigure, osdLayerClosed};
+
+void destroyOsdWindow(App& app) {
+    if (!app.osdWindow) return;
+    OsdWindow& win = *app.osdWindow;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.osdWindow.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+Output* focusedOutput(App& app) {
+    Output* output = nullptr;
+    const std::string focused = focusedMonitorName(app);
+    for (auto& o : app.outputs) {
+        if (o->done && (!output || o->name == focused)) output = o.get();
+    }
+    return output;
+}
+
+OsdValues osdValues(App& app) {
+    OsdValues v;
+    v.volume = app.audio.sinkVolume;
+    v.muted = app.audio.sinkMuted;
+    v.brightness = 50;  // BrightnessIndicator.qml's fallback
+    if (const Brightness::Monitor* m = app.brightness->monitor(focusedMonitorName(app))) v.brightness = m->brightness;
+    v.gamma = app.nightLight->gamma() / 100.0;
+    v.temperatureActive = app.nightLight->temperatureActive();
+    return v;
+}
+
+void createOsdWindow(App& app, Output& output, std::unique_ptr<OsdView> view) {
+    auto win = std::make_unique<OsdWindow>();
+    win->app = &app;
+    win->output = &output;
+    win->view = view ? std::move(view) : std::make_unique<OsdView>(app.theme, app.translation);
+    win->view->update(app.osd.indicator(), osdValues(app), app.osd.message());
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output.output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:onScreenDisplay");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kOsdLayerListener, win.get());
+    // Anchored to the bar's edge only: centred along it.
+    zwlr_layer_surface_v1_set_anchor(win->layer, app.config.getBool("bar.bottom", false)
+                                                     ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                     : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+    const auto margin = static_cast<int32_t>(std::lround(app.theme.sizes.barHeight));
+    zwlr_layer_surface_v1_set_margin(win->layer, margin, 0, margin, 0);
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+    const TextSize size = win->view->layout().size;
+    win->appliedWidth = static_cast<uint32_t>(std::ceil(size.width));
+    win->appliedHeight = static_cast<uint32_t>(std::ceil(size.height));
+    zwlr_layer_surface_v1_set_size(win->layer, win->appliedWidth, win->appliedHeight);
+    wl_surface_commit(win->surface);
+    app.osdWindow = std::move(win);
+}
+
+void syncOsdWindow(App& app) {
+    if (app.osdWindow && app.osdWindow->closed) app.osd.hide();  // its output is gone
+    if (!app.osd.open()) {
+        destroyOsdWindow(app);
+        return;
+    }
+    Output* output = focusedOutput(app);
+    std::unique_ptr<OsdView> view;
+    if (app.osdWindow && output && app.osdWindow->output != output) {
+        view = std::move(app.osdWindow->view);  // onFocusedScreenChanged: it moves along
+        destroyOsdWindow(app);
+    }
+    if (!app.osdWindow) {
+        if (output) createOsdWindow(app, *output, std::move(view));
+        else app.osd.hide();
+        return;
+    }
+    app.osdWindow->view->update(app.osd.indicator(), osdValues(app), app.osd.message());
+}
+
+void drawOsdWindow(App& app) {
+    if (!app.osdWindow) return;
+    OsdWindow& win = *app.osdWindow;
+    if (win.view->needsDraw()) win.needsDraw = true;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const TextSize size = win.view->layout().size;
+    const auto w = static_cast<uint32_t>(std::ceil(size.width));
+    const auto h = static_cast<uint32_t>(std::ceil(size.height));
+    if (w != win.appliedWidth || h != win.appliedHeight) {  // a long protection message
+        zwlr_layer_surface_v1_set_size(win.layer, w, h);
+        win.appliedWidth = w;
+        win.appliedHeight = h;
+        win.configured = false;
+        wl_surface_commit(win.surface);
+        return;
+    }
+    const int32_t scale = std::max(1, win.output->scale);
+    const int width = static_cast<int>(w) * scale;
+    const int height = static_cast<int>(h) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    win.view->draw(cr, Clock::now());
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;  // the view says when something moves
+}
+
 void toggleSidebarDetach(App& app) {
     if (!app.sidebarLeftState.detach && !app.wmBase) return;
     app.sidebarLeftState.detach = !app.sidebarLeftState.detach;
@@ -1744,7 +1944,9 @@ void changeVolume(App& app, bool up) {
     char value[32];
     std::snprintf(value, sizeof value, "%.4f", next);
     spawnDetached({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", value});
+    const bool changed = std::abs(next - app.audio.sinkVolume) > 1e-9;
     app.audio.sinkVolume = next;
+    if (changed && app.audio.sinkValid) sinkVolumeChanged(app);
 }
 
 void handlePress(App& app, BarWindow& bar, uint32_t button) {
@@ -1826,6 +2028,9 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
         case BarRegion::RightSide:
         case BarRegion::RightSidebarButton:
             changeVolume(app, delta < 0);
+            bar.trackingScroll = true;
+            bar.scrollX = bar.pointerX;
+            bar.scrollY = bar.pointerY;
             break;
         case BarRegion::LeftSide:
         case BarRegion::LeftSidebarButton:
@@ -1838,6 +2043,18 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
     }
 }
 
+
+// barRightSideMouseArea.onMovedAway: after a scroll, leaving the area or
+// moving more than 20 px hides the OSD.
+void trackBarScroll(App& app, BarWindow& bar) {
+    if (!bar.trackingScroll) return;
+    if (bar.pointerInside && std::hypot(bar.pointerX - bar.scrollX, bar.pointerY - bar.scrollY) <= 20) {
+        const BarHit hit = hitTestBar(layoutFor(app, bar, inputsFor(app, bar)), bar.pointerX, bar.pointerY);
+        if (hit.region == BarRegion::RightSide || hit.region == BarRegion::RightSidebarButton) return;
+    }
+    bar.trackingScroll = false;
+    app.osd.hide();
+}
 
 // ---------------------------------------------------------------- overlay
 
@@ -2512,6 +2729,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
     if (app.settings && app.settings->surface == surface) return app.settings.get();
     if (app.media && app.media->surface == surface) return app.media.get();
+    if (app.osdWindow && app.osdWindow->surface == surface) return app.osdWindow.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
         if (win->surface == surface) return win;
         for (const auto& part : win->parts) {
@@ -2547,8 +2765,11 @@ void pointerMoved(App& app, Surface& target) {
         MediaControls& controls = *static_cast<MediaWindow&>(target).controls;
         if (target.pointerInside) controls.pointerMotion(target.pointerX, target.pointerY);
         else controls.pointerLeave();
+    } else if (target.kind == SurfaceKind::Osd) {
+        if (target.pointerInside) app.osd.hide();  // MouseArea.onEntered
     } else {
         target.needsDraw = true;  // bar hover states
+        trackBarScroll(app, static_cast<BarWindow&>(target));
     }
 }
 
@@ -2613,6 +2834,8 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         MediaControls& controls = *static_cast<MediaWindow&>(target).controls;
         if (pressed) controls.press(target.pointerX, target.pointerY, button);
         else controls.release(target.pointerX, target.pointerY, button);
+    } else if (target.kind == SurfaceKind::Osd) {
+        return;
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -2643,7 +2866,7 @@ void pointerFrame(void* data, wl_pointer*) {
         markRedraw(*seat.app);
         return;
     }
-    if (focus->kind == SurfaceKind::Media) return;  // nothing scrolls there
+    if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd) return;  // nothing scrolls there
     // A wheel scrolls in detents (15 axis units each when no discrete event
     // came); touchpads and the like scroll in pixels.
     const bool wheel = source == WL_POINTER_AXIS_SOURCE_WHEEL || source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT;
@@ -3123,6 +3346,7 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
         for (auto& bar : app.bars) {
             if (bar->output == it->get()) bar->output = nullptr;
         }
+        if (app.osdWindow && app.osdWindow->output == it->get()) app.osdWindow->closed = true;
         std::erase_if(app.wallpapers, [&](const auto& win) {
             if (win->output != it->get()) return false;
             destroyWallpaper(*win);
@@ -3214,15 +3438,18 @@ void pollResources(App& app) {
     markRedraw(app);
 }
 
+// `due`: when `last` + `debounce` has passed, so the first event of a burst
+// is handled at once and the rest together.
 void consumeStream(StreamProcess& process, std::string& buffer, bool& dirty, Clock::time_point& due,
-                   Clock::duration debounce, bool (*relevant)(const std::string&)) {
+                   Clock::time_point last, Clock::duration debounce,
+                   const std::function<bool(const std::string&)>& relevant) {
     if (!process.readAvailable(buffer)) {
         buffer.clear();
         return;
     }
     for (const std::string& line : takeEventLines(buffer)) {
         if (!relevant || relevant(line)) {
-            if (!dirty) due = Clock::now() + debounce;
+            if (!dirty) due = std::max(Clock::now(), last + debounce);
             dirty = true;
         }
     }
@@ -3428,6 +3655,7 @@ void configChanged(App& app) {
         app.media->controls->themeChanged();
         app.media->controls->update();
     }
+    if (app.osdWindow) app.osdWindow->view->themeChanged();
     markRedraw(app);
 }
 
@@ -3438,6 +3666,7 @@ void reloadTheme(App& app) {
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
     if (app.settings) app.settings->needsDraw = true;
     if (app.media) app.media->controls->themeChanged();
+    if (app.osdWindow) app.osdWindow->view->themeChanged();
     markRedraw(app);
 }
 
@@ -3866,6 +4095,26 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // OnScreenDisplay.qml IpcHandler { target: "osdVolume" }
+    if (command == "osdVolume state") {
+        static const char* const kIndicators[] = {"volume", "brightness", "gamma"};
+        return "open=" + boolText(app.osd.open()) + "\nindicator="
+             + kIndicators[static_cast<int>(app.osd.indicator())] + "\nmessage=" + app.osd.message()
+             + "\nwindow=" + (app.osdWindow && !app.osdWindow->closed ? app.osdWindow->output->name : std::string("none")) + "\n";
+    }
+    if (command == "osdVolume trigger") {
+        app.osd.trigger(Clock::now(), osdTimeout(app));
+        return "ok\n";
+    }
+    if (command == "osdVolume hide") {
+        app.osd.hide();
+        return "ok\n";
+    }
+    if (command == "osdVolume toggle") {
+        app.osd.toggle();
+        return "ok\n";
+    }
+
     // The Anime tab (sidebar tab 0) while the sidebar is open.
     if (command == "anime state") {
         if (!app.anime) return "anime=closed\n";
@@ -4031,6 +4280,7 @@ void printUsage() {
         "  sysinfo | wallpaper state\n"
         "  mpris state | mpris playPause | mpris previous | mpris next | mpris pauseAll\n"
         "  mediaControls state | mediaControls toggle | mediaControls open | mediaControls close\n"
+        "  osdVolume state | osdVolume trigger | osdVolume hide | osdVolume toggle\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "\n"
         "environment:\n"
@@ -4155,6 +4405,12 @@ int main(int argc, char** argv) {
         *app.nightLight, [](const std::vector<std::string>& argv) { spawnDetached(argv); },
         "/tmp/codenamemeep/brightness/antiflashbang");
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
+    app.brightness->onBrightnessChanged = [&app] {
+        app.osd.changed(OsdIndicator::Brightness, Clock::now(), osdTimeout(app));
+    };
+    app.nightLight->onGammaChangeAttempt = [&app] {
+        app.osd.changed(OsdIndicator::Gamma, Clock::now(), osdTimeout(app));
+    };
     syncIdleInhibitor(app);
 
     connectHyprland(app);
@@ -4274,7 +4530,7 @@ int main(int argc, char** argv) {
             markRedraw(app);
         }
         if (app.audioDirty && now >= app.audioDue) {
-            app.audio = readAudioInfo();
+            refreshAudio(app);
             app.audioDirty = false;
             markRedraw(app);
             if (app.overlay) app.overlay->audioChanged();
@@ -4288,6 +4544,9 @@ int main(int argc, char** argv) {
         if (app.sidebarLeft && app.sidebarLeft->needsDraw) drawSidebarLeft(app, *app.sidebarLeft);
         syncMediaWindow(app);
         drawMediaWindow(app);
+        app.osd.tick(now);
+        syncOsdWindow(app);
+        drawOsdWindow(app);
         drawOverlay(app);
         syncSettings(app);
         if (app.settings) {
@@ -4327,6 +4586,10 @@ int main(int argc, char** argv) {
         }
         if (const MediaWindow* win = app.media.get()) {
             if ((win->needsDraw || win->controls->needsDraw()) && !win->frame && win->configured) consider(0);
+        }
+        if (app.osd.deadline()) consider(msUntil(now, *app.osd.deadline()));
+        if (const OsdWindow* win = app.osdWindow.get()) {
+            if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
         }
         if (const SettingsSurface* win = app.settings.get()) {
             if (win->closeRequested || (win->needsDraw && !win->frame && win->configured)) consider(0);
@@ -4460,8 +4723,16 @@ int main(int argc, char** argv) {
         }
         if (fds[6].revents & POLLIN) app.files.readEvents(Clock::now());
         if (fds[5].revents & (POLLIN | POLLHUP | POLLERR)) {
-            consumeStream(app.pactlSubscribe, app.pactlBuffer, app.audioDirty, app.audioDue, kAudioDebounce,
-                          pactlRelevant);
+            consumeStream(app.pactlSubscribe, app.pactlBuffer, app.audioDirty, app.audioDue, app.audioRead,
+                          kAudioDebounce, [&app](const std::string& line) {
+                              // Sent when the default sink changes, too: let that settle first.
+                              if (line.find("server") != std::string::npos) {
+                                  app.sinkNameDirty = true;
+                                  app.audioRead = Clock::now();
+                                  if (app.audioDirty) app.audioDue = app.audioRead + kAudioDebounce;
+                              }
+                              return pactlRelevant(line);
+                          });
         }
     }
 
@@ -4480,6 +4751,7 @@ int main(int argc, char** argv) {
         hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
     }
     destroyMediaWindow(app);
+    destroyOsdWindow(app);
     app.mpris.reset();
     app.bus.close();
     destroySidebarLeft(app);

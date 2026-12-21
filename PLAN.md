@@ -1014,8 +1014,8 @@ needed because the system does not ship the `wlr-protocols` package here.
         which are not part of this port: `nightlight state|toggle|on|off|gamma N`
         and `idle state|toggle|on|off`.
     - **Deviations:**
-      - No OSD: the brightness/gamma indicators and `onMovedAway` →
-        `osdBrightnessOpen` have no module in this plan.
+      - The brightness/gamma OSD came with Module 16. `onMovedAway` →
+        `osdBrightnessOpen` has no effect in the QML either.
       - The ScrollHint reveal animates since Module 13. Its 500 ms "Scroll to change …" tooltip
         waits with the other bar tooltips.
       - Non-DDC brightness skips the 200 ms Behavior animation and writes the
@@ -1595,20 +1595,55 @@ Audit findings that several modules rely on:
       - 0 position reads while open. A frame takes 0.27 ms to draw; the daemon used
         about 12–14% of a core at the CPU's idle clock while playing, and 1 tick per 4 s
         once closed. The QML's wave also never rests, so the popup repaints while open.
-16. **On-screen display** (`modules/ii/onScreenDisplay`): OsdValueIndicator with the
-    Volume, Brightness and Gamma indicators.
-    - Triggers are edge-driven:
-      - Volume/mute: a sink change seen by the existing `pactl subscribe` refresh.
-        Hyprland's `wpctl` volume keys count too.
-      - Brightness: Module 10's Brightness service.
-      - `onGammaChangeAttempt`: Hyprsunset.
-      - The protection message, if the volume-protection logic is ported.
-    - `quickshell:onScreenDisplay` overlay layer. The surface is created on trigger;
-      the `osd.timeout` deadline (1000 ms in the user's config) destroys it.
-      Hovering hides it (`onEntered`).
-    - IPC `osdVolume trigger|hide|toggle`; global shortcuts `osdVolumeTrigger` and
-      `osdVolumeHide`.
-    - Memory: zero while hidden; one small buffer while shown.
+16. **On-screen display** (`modules/ii/onScreenDisplay`). **Done.**
+    - `src/osd/osd`: `OsdState` (a few bytes and one deadline), `OsdView` (animations and
+      text metrics, exists only with the window) and `VolumeProtection`.
+    - `quickshell:onScreenDisplay` overlay layer on the focused output, 200×116 at the
+      bar's edge (40 px margin, ignores exclusive zones), 180×48 pill. It moves along when
+      another monitor gets the focus. The surface is created on a trigger and destroyed
+      with its buffers when the OSD hides.
+    - Triggers, all from existing services, no new polling:
+      - Volume/mute: the `pactl subscribe` refresh and the bar's scroll. A changed default
+        sink is not a volume change (`pactl get-default-sink`, asked only when the volume
+        or the server changed).
+      - Brightness: a new value on a ready monitor. Gamma: every `setGamma` attempt.
+    - Hiding: `osd.timeout` (restarted by each trigger), the pointer entering the surface
+      (also the empty part where the message goes), and moving more than 20 px or off the
+      bar's right side after scrolling there.
+    - QML quirks kept: `hide` leaves the timer running, so it can close an OSD toggled
+      open right after; `toggle` alone starts no timer; `trigger` shows the last
+      indicator; the text shows more than 100 while the bar is full.
+    - Volume protection (`audio.protection`, off by default): "Illegal increment" and
+      "Exceeded max allowed", with the old volume restored.
+    - IPC `osdVolume trigger|hide|toggle|state`; global shortcuts `osdVolumeTrigger` and
+      `osdVolumeHide`. `osdTrigger` belongs to the waffle family and is not ported.
+    - Symbols are drawn unhinted on Qt's baseline (1.1 em in a 1.2 em line). Only the OSD
+      does this so far; other modules' icons can sit up to 1 px off.
+    - **Also fixed:** the bar's Wi-Fi signal query let `nmcli` rescan and wait, which froze
+      the whole daemon for up to 10 s at startup or on a network change. It now uses
+      `--rescan no`. The first audio event of a burst is handled at once, not after 50 ms.
+    - **Deviations:**
+      - Volume changes below 1% do not show the OSD (`wpctl` prints two decimals).
+      - With the protection on, several quick steps can be read as one jump and refused.
+      - Text is grey-antialiased, and letter spacing differs by up to 1–2 px per line.
+    - **Tests:** new `osd` suite, more in `shortcuts` (18 suites pass, clean build without
+      warnings). Live against the QML with a private PipeWire: the same open/close sequence
+      in the scripted scenarios, mostly within 20 ms (at most about 80); same geometry and
+      colours; the brightness icon matches at all 20 levels.
+    - **Memory** (debug build, bar shown, median, kB):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Module 15b | 47,670 | 6,932 |
+      | Before the first OSD | 47,466 | 6,934 |
+      | Visible | 47,476 | 6,616 |
+      | Hidden | 47,178 | 6,408 |
+      | Hidden after 10 more (3 runs) | 47,264 | 6,416 |
+      | Hidden after 30 quick ones (3 runs) | 47,380 | 6,412 |
+
+      - 6 runs unless noted; runs vary by up to about 1,300.
+      - After hiding: no surface, the same 13 fds, 0 CPU ticks in 3 s. Held open: 1 tick
+        in 3 s.
 17. **Notification server** (`services/Notifications.qml`).
     - Own `org.freedesktop.Notifications` on the Module 15 bus:
       - Capabilities as the QML: actions, body markup, images, persistence; inline

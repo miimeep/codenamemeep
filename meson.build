@@ -174,6 +174,18 @@ media_dep = declare_dependency(
   dependencies: [ui_dep, services_dep],
 )
 
+osd_lib = static_library('osd',
+  files('src/osd/osd.cpp'),
+  dependencies: [ui_dep],
+  include_directories: include_directories('src'),
+)
+
+osd_dep = declare_dependency(
+  link_with: osd_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep],
+)
+
 settings_lib = static_library('settings',
   files('src/settings/settings.cpp', 'src/settings/about.cpp'),
   dependencies: [ui_dep, overlay_dep, xkbcommon],
@@ -191,7 +203,7 @@ executable('codenamemeep',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -314,3 +326,9 @@ mediacontrols_test = executable('mediacontrols-test',
   dependencies: [media_dep],
 )
 test('mediacontrols', mediacontrols_test)
+
+osd_test = executable('osd-test',
+  'tests/osd_test.cpp',
+  dependencies: [osd_dep, services_dep],
+)
+test('osd', osd_test)
