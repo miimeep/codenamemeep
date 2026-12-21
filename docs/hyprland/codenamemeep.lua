@@ -139,16 +139,16 @@ end)
 --   sidebarRightToggle            ported   Super+N
 --   sidebarRightOpen              ported
 --   sidebarRightClose             ported
---   regionScreenshot              planned  Module 20 (Super+Shift+S; hyprshot fallback until then)
---   regionRecord                  planned  Module 20 (Super+Shift+R, Super+Alt+R; record.sh fallback)
---   regionRecordWithSound         planned  Module 20
+--   regionScreenshot              planned  Module 22 (Super+Shift+S; hyprshot fallback until then)
+--   regionRecord                  planned  Module 22 (Super+Shift+R, Super+Alt+R; record.sh fallback)
+--   regionRecordWithSound         planned  Module 22
 --   regionSearch                  not planned  Google Lens; snip_to_search.sh fallback stays
 --   regionOcr                     not planned  tesseract fallback stays
 --   screenTranslate               not planned  translator path (out of scope)
---   overviewWorkspacesToggle      not planned  Super+Tab, 4-finger swipe: nothing happens
---   overviewWorkspacesClose       not planned
---   overviewClipboardToggle       not planned  Super+V: cliphist + fuzzel fallback
---   overviewEmojiToggle           not planned  Super+Period: fuzzel-emoji fallback
+--   overviewWorkspacesToggle      planned  Module 21b (Super+Tab, 4-finger swipe)
+--   overviewWorkspacesClose       planned  Module 21b
+--   overviewClipboardToggle       planned  Module 21 (Super+V; until then: cliphist + fuzzel fallback)
+--   overviewEmojiToggle           planned  Module 21 (Super+Period; until then: fuzzel-emoji fallback)
 --   sessionToggle                 not planned  Ctrl+Alt+Del: wlogout fallback
 --   sessionOpen                   not planned
 --   sessionClose                  not planned

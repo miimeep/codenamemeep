@@ -1078,8 +1078,8 @@ needed because the system does not ship the `wlr-protocols` package here.
     `ii/` files are identical), inside a port of the Settings app window
     (`settings.qml`), which About only exists in. By the user's decision the window and
     all eight rail entries are ported now. Only the About page has a body: the other
-    seven show the empty content pane. Interface comes in Module 21, the other six in
-    Module 21b.
+    seven show the empty content pane. Interface comes in Module 23, the other six in
+    Module 23b (the Bar page's Tray section comes early, in Module 20).
     - **SystemInfo** (`src/foundation/sysinfo`, read once at startup like the QML's
       1 ms Timer):
       - Fields: distroName (PRETTY_NAME, else NAME minus its first "Linux"), distroId,
@@ -1897,7 +1897,56 @@ Audit findings that several modules rely on:
       idle; Pomodoro running and visible 2; stopwatch running and visible 42 (a
       frame per vsync, as its 10 ms Timer in the QML); running with the sidebar
       closed or another tab shown: 0.
-20. **Native region selector** (`modules/ii/regionSelector`: screenshot, record,
+20. **System tray** (`modules/ii/bar/SysTray.qml`, `SysTrayItem.qml`,
+    `SysTrayMenu.qml`, `SysTrayMenuEntry.qml`, `services/TrayService.qml`; config
+    `tray.*`). Added ahead of the region selector at the user's request.
+    - StatusNotifierWatcher and host on the daemon's sd-bus connection, in the
+      poll() loop: take `org.kde.StatusNotifierWatcher` when it is free, else
+      register as a host with whoever holds it (qs today) and read its items; take
+      the name over when the holder goes. Items: `org.kde.StatusNotifierItem`
+      properties (Id, Title, Status, IconName/IconPixmap/IconThemePath,
+      AttentionIcon*, ToolTip, Menu, ItemIsMenu) and their New* signals.
+    - Bar: in the right RTL row, 5 px left of the right sidebar button, hidden in
+      the shortened centre form. Pinned icons (20 px, tinted when
+      `tray.monochromeIcons`), the "•" separator, and the overflow button
+      (`expand_more`, rotates 180°) whose StyledPopup grid holds the unpinned ones.
+      `tray.filterPassive` hides Passive items.
+    - Collapsed vs pinned: TrayService's rule. `tray.pinnedItems` lists ids;
+      `tray.invertPinnedItems` ("Make icons pinned by default") turns that list
+      from "pinned" into "kept in the overflow menu". Settings gets the Bar page's
+      Tray section ("Make icons pinned by default", "Tint icons") now; the rest of
+      the Bar page stays in Module 23b.
+    - Left click: Activate(x, y). Tooltip: TrayService.getTooltipForItem.
+    - Memory: the overflow popup and any menu are surfaces made on open and
+      destroyed on close; decoded icons in a small LRU keyed by (item, size),
+      pixmaps scaled to 20 px on arrival, nothing kept for items that left.
+    20b. **Tray menus**: com.canonical.dbusmenu (GetLayout, AboutToShow, Event,
+      LayoutUpdated, ItemsPropertiesUpdated) shown as SysTrayMenu: Pin/Unpin entry,
+      separator, entries with icon, check and radio columns, submenus on a stack
+      with Back, opened on right click, closed by the focus grab.
+21. **Workspace overview and search launcher, and the Super key** (`modules/ii/
+    overview/`: Overview, OverviewWidget, OverviewWindow, SearchWidget, SearchBar,
+    SearchItem; `services/AppSearch.qml`, `LauncherSearch.qml`, `LauncherApps.qml`).
+    - Diagnosis (read-only, before this module): see "Super key and the launcher"
+      below.
+    - 21. Search launcher: the overview panel's search bar and results. App search
+      (fuzzy, the existing fuzzysort port), math (`=`), shell command (`$`), web
+      search (`?`, `search.engineBaseUrl`, excluded sites), actions (`/`), app
+      prefix (`>`); `nonAppResultDelay`. Clipboard (`;`, cliphist) and emoji (`:`)
+      prefixes, as `overviewClipboardToggle` and `overviewEmojiToggle`. No AI or
+      translator results.
+    - 21b. Workspace overview: the workspace grid with window previews
+      (hyprland-toplevel-export, frames captured on open and freed on close), drag
+      to move windows, click to focus, `overviewWorkspacesToggle` (Super+Tab).
+    - 21c. Super key: tap opens the overview on release, Super+key runs only the
+      keybind. `searchToggleRelease` toggles the ported overview instead of
+      spawning `$CODENAMEMEEP_LAUNCHER`; check the interrupt hook in
+      `custom/keybinds.lua` and the snippet's unbind of the `qsIsAlive || fuzzel`
+      press binds, and update `docs/hyprland/codenamemeep.lua`. Test in the
+      nested rig: tap, hold, Super+number, Super+click, Super+scroll.
+    - Memory: the overview surface, previews and search results exist only while
+      it is open; the app list is read from .desktop files on open, not kept.
+22. **Native region selector** (`modules/ii/regionSelector`: screenshot, record,
     record with sound, circle/rect selection, options toolbar).
     - Replaces the three `qs -p … ipc call region …` calls, so codenamemeep has no
       runtime dependency on `qs`. Register `regionScreenshot` and `regionRecord` and
@@ -1906,16 +1955,16 @@ Audit findings that several modules rely on:
       captured with `grim` and freed when the selection ends.
     - `search` (Google Lens) and `ocr` are not ported (search is the Lens/web flow;
       OCR optional later).
-21. **Settings: Interface page, translations, desktop scripts** (the former
+23. **Settings: Interface page, translations, desktop scripts** (the former
     Module 12). `InterfaceConfig.qml` toggles as the Interface page body in the
     Module 11 window, `en_US.json` strings, eza/Kitty fix docs. The keybind work
     moved to Module 12.
-21b. **Remaining Settings pages.** The bodies of Quick, General, Bar, Background,
-    Services and Advanced (`modules/settings/*Config.qml`), after Module 21 fills
+23b. **Remaining Settings pages.** The bodies of Quick, General, Bar, Background,
+    Services and Advanced (`modules/settings/*Config.qml`), after Module 23 fills
     Interface. Port them in small batches, one or two pages per turn, each verified
     against the offscreen reference and the memory rule. Add the shared
     ContentSection/ConfigSwitch/ConfigSpinBox/… widgets as pages need them.
-22. **Installer (`install.sh`).**
+24. **Installer (`install.sh`).**
     - Detect the distro from `/etc/os-release` (the Module 11 parser rules) and the
       package manager: Gentoo `emerge`, Arch `pacman`. Anything else gets a list of
       what is missing.
@@ -1942,21 +1991,46 @@ Audit findings that several modules rely on:
       the Module 12 snippet `docs/hyprland/codenamemeep.lua` into
       `~/.config/hypr/custom/` and print the one `require` line to add.
     - No edits to the user's Hyprland config or rice files.
-23. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths and no `qs`
+25. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths and no `qs`
     invocations remain (grep in CI), and a README documenting modules, build,
     switch-over (snippet, swaync) and memory figures. Final commit.
 
-Not planned (as of this audit): overview/search (Super tap falls back to fuzzel),
-cheatsheet, on-screen keyboard, session screen (wlogout fallback), lock screen
-(hyprlock fallback), wallpaper selector (switchwall.sh still works), dock, screen
-corners, tray (StatusNotifierWatcher), polkit agent, waffle family. Each can become a
-module on request.
+Not planned (as of this audit): cheatsheet, on-screen keyboard, session screen
+(wlogout fallback), lock screen (hyprlock fallback), wallpaper selector
+(switchwall.sh still works), dock, screen corners, polkit agent, waffle family.
+Each can become a module on request.
+
+## Super key and the launcher (diagnosis, before Module 20)
+
+Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
+- Nothing binds or runs `rofi`: no Hyprland file, rice file, `dot-changes` file,
+  autostart or user unit names it (`/usr/bin/rofi` is installed but unused). The
+  launcher that opens on Super is fuzzel (`~/.config/fuzzel/fuzzel.ini`), which
+  looks much like rofi.
+- `hyprland/keybinds.lua:14-15` bind `SUPER + SUPER_L/R` on *press* to
+  `qs -c $qsConfig ipc call TEST_ALIVE || pkill fuzzel || fuzzel`. While qs answers
+  that call nothing opens; whenever it does not (qs gone, starting, or busy), fuzzel
+  opens the moment Super goes down, so Super+3 or Super+drag opens it too.
+- Lines 12-13 bind the same keys to the `quickshell:searchToggleRelease` global,
+  and `custom/keybinds.lua` sends `searchToggleReleaseInterrupt` when another key,
+  a button or the wheel is used while Super is held (the Lua API has no
+  `binditn` catchall outside submaps).
+- `docs/hyprland/codenamemeep.lua` is not installed: there is no
+  `~/.config/hypr/custom/codenamemeep.lua` and no `require("custom.codenamemeep")`,
+  so its unbind of those press binds is not active, and Hyprland does not start
+  codenamemeep. Nothing conflicts today, but nothing of it applies either.
+- codenamemeep's own `searchToggleRelease` (registered only when qs is not running)
+  opens on release, after the interrupt check, and runs `$CODENAMEMEEP_LAUNCHER`,
+  default `pkill fuzzel || fuzzel` (`services/shortcuts.h`). That is the second
+  way fuzzel appears until Module 21 replaces it with the overview.
+- Fix (Module 21c): the ported overview on release, and the snippet (opt-in, user
+  installs it) removing the press binds. No live config is edited by codenamemeep.
 
 ## Deferred / decision points
 
 - D-Bus: `libsystemd` is not installed here, but libelogind 257 provides the same
   sd-bus API (`-I/usr/include/elogind`). Module 15 uses sd-bus from whichever of
-  libsystemd/libelogind meson finds. The tray and polkit stay unplanned.
+  libsystemd/libelogind meson finds. Polkit stays unplanned; the tray is Module 20.
 - The `waffle` panel family is not part of the custom delta; its equivalent styling can
   be added after the `ii` family behavior is complete.
 - Idle-RAM goal (set during Module 2): stay far below Quickshell. Lazily create and free
