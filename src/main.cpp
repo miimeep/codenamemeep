@@ -44,6 +44,7 @@
 #include "foundation/paths.h"
 #include "foundation/persistent.h"
 #include "foundation/theme.h"
+#include "overlay/appicons.h"
 #include "overlay/floatingimage.h"
 #include "overlay/overlay.h"
 #include "overlay/widgets.h"
@@ -53,6 +54,7 @@
 #include "services/nightlight.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
+#include "settings/settings.h"
 #include "sidebar/anime.h"
 #include "sidebar/converter.h"
 #include "sidebar/left.h"
@@ -123,7 +125,7 @@ struct Output {
     bool done = false;
 };
 
-enum class SurfaceKind { Bar, SidebarLeft, Overlay };
+enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -188,6 +190,22 @@ struct SidebarLeftWindow : Surface {
     int hoveredTab = -1;
     hyprland_focus_grab_v1* grab = nullptr;
     std::vector<wl_surface*> grabSurfaces;
+};
+
+// settings.qml's ApplicationWindow (Module 11): an xdg_toplevel that exists
+// only while the Settings app is open, with the window logic and its pages.
+struct SettingsSurface : Surface {
+    SettingsSurface() : Surface(SurfaceKind::Settings) {}
+    xdg_surface* xdgSurface = nullptr;
+    xdg_toplevel* toplevel = nullptr;
+    int32_t outputScale = 1;  // from wl_surface.enter
+    int pendingWidth = 0;     // from xdg_toplevel.configure (0: we decide)
+    int pendingHeight = 0;
+    bool keyboardFocus = false;
+    bool closeRequested = false;  // root.close() / xdg_toplevel.close, handled by the loop
+    std::unique_ptr<AppIconResolver> icons;  // Quickshell.iconPath for the About page
+    std::unique_ptr<SettingsEnv> env;
+    std::unique_ptr<SettingsWindow> window;
 };
 
 // One overlay part (the taskbar or a widget) on its own subsurface, so the
@@ -307,7 +325,7 @@ struct App {
     Theme theme;
     Translation translation;
     std::unique_ptr<BarRenderer> renderer;
-    std::string distroIcon = "linux-symbolic";
+    SystemInfo systemInfo;  // SystemInfo.qml, read once at startup
 
     // GlobalStates used by the bar.
     bool barOpen = true;
@@ -386,6 +404,9 @@ struct App {
     IdleInhibit idle;
     std::unique_ptr<IdleWindow> idleWindow;
 
+    // Module 11: the Settings app window (and its About page) while open.
+    std::unique_ptr<SettingsSurface> settings;
+
     AudioInfo audio;
     StreamProcess pactlSubscribe;
     std::string pactlBuffer;
@@ -435,7 +456,7 @@ BarLayout layoutFor(const App& app, const BarWindow& bar, const BarInputs& in) {
 
 std::string leftIconName(const App& app) {
     const std::string icon = app.config.getString("bar.topLeftIcon", "distro");
-    return icon == "distro" ? app.distroIcon : icon + "-symbolic";
+    return icon == "distro" ? app.systemInfo.distroIcon : icon + "-symbolic";
 }
 
 // ---------------------------------------------------------------- buffers
@@ -1445,6 +1466,146 @@ void syncIdleInhibitor(App& app) {
     else if (!wanted && app.idleWindow) destroyIdleWindow(app);
 }
 
+// ---------------------------------------------------------------- settings
+
+void settingsSurfaceEnter(void* data, wl_surface*, wl_output* output) {
+    auto& win = *static_cast<SettingsSurface*>(data);
+    if (Output* entered = outputFor(*win.app, output)) {
+        const int32_t scale = std::max(1, entered->scale);
+        if (scale != win.outputScale) {
+            win.outputScale = scale;
+            win.needsDraw = true;
+        }
+    }
+}
+void settingsSurfaceLeave(void*, wl_surface*, wl_output*) {}
+void settingsPreferredScale(void*, wl_surface*, int32_t) {}
+void settingsPreferredTransform(void*, wl_surface*, uint32_t) {}
+const wl_surface_listener kSettingsSurfaceListener = {
+    settingsSurfaceEnter, settingsSurfaceLeave, settingsPreferredScale, settingsPreferredTransform,
+};
+
+void settingsXdgConfigure(void* data, xdg_surface* surface, uint32_t serial) {
+    auto& win = *static_cast<SettingsSurface*>(data);
+    xdg_surface_ack_configure(surface, serial);
+    // 0 means "client decides": keep the current size (1100 x 750 at first).
+    const int w = win.pendingWidth > 0 ? std::max(win.pendingWidth, kSettingsMinWidth) : win.window->width();
+    const int h = win.pendingHeight > 0 ? std::max(win.pendingHeight, kSettingsMinHeight) : win.window->height();
+    win.window->resize(w, h);
+    win.width = static_cast<uint32_t>(w);
+    win.height = static_cast<uint32_t>(h);
+    win.configured = true;
+    win.needsDraw = true;
+}
+const xdg_surface_listener kSettingsXdgListener = {settingsXdgConfigure};
+
+void settingsToplevelConfigure(void* data, xdg_toplevel*, int32_t width, int32_t height, wl_array*) {
+    auto& win = *static_cast<SettingsSurface*>(data);
+    win.pendingWidth = width;
+    win.pendingHeight = height;
+}
+void settingsToplevelClose(void* data, xdg_toplevel*);
+void settingsToplevelBounds(void*, xdg_toplevel*, int32_t, int32_t) {}
+void settingsToplevelCapabilities(void*, xdg_toplevel*, wl_array*) {}
+const xdg_toplevel_listener kSettingsToplevelListener = {
+    settingsToplevelConfigure, settingsToplevelClose, settingsToplevelBounds, settingsToplevelCapabilities,
+};
+
+// `qs -p settings.qml` started a window; here it is a toplevel of the daemon,
+// created on demand.
+void createSettingsWindow(App& app, int page) {
+    if (app.settings || !app.wmBase) return;
+    auto win = std::make_unique<SettingsSurface>();
+    win->app = &app;
+    win->icons = std::make_unique<AppIconResolver>(AppIconResolver::fromEnvironment(app.paths.home, app.paths.configHome));
+    AppIconResolver* icons = win->icons.get();
+    win->env = std::make_unique<SettingsEnv>(SettingsEnv{
+        app.theme, app.renderer->textMeasurer(), app.config, &app.translation, app.systemInfo, app.paths.iconsDir(),
+        app.paths.configFile(), std::filesystem::temp_directory_path() / "codenamemeep-icons",
+        [icons](const std::string& name, int size) { return icons->iconPath(name, size); },
+        kdeLinkColor(app.paths.configHome / "kdeglobals")});
+    SettingsHost host;
+    App* appPtr = &app;
+    host.close = [appPtr] {
+        // onClosing: Qt.quit(). Deferred: the window is in the middle of handling input.
+        if (appPtr->settings) appPtr->settings->closeRequested = true;
+    };
+    host.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
+    host.copyText = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
+    win->window = std::make_unique<SettingsWindow>(*win->env, std::move(host), page);
+
+    win->surface = wl_compositor_create_surface(app.compositor);
+    wl_surface_add_listener(win->surface, &kSettingsSurfaceListener, win.get());
+    win->xdgSurface = xdg_wm_base_get_xdg_surface(app.wmBase, win->surface);
+    xdg_surface_add_listener(win->xdgSurface, &kSettingsXdgListener, win.get());
+    win->toplevel = xdg_surface_get_toplevel(win->xdgSurface);
+    xdg_toplevel_add_listener(win->toplevel, &kSettingsToplevelListener, win.get());
+    xdg_toplevel_set_title(win->toplevel, kSettingsTitle);
+    xdg_toplevel_set_app_id(win->toplevel, "codenamemeep");
+    xdg_toplevel_set_min_size(win->toplevel, kSettingsMinWidth, kSettingsMinHeight);
+    win->width = kSettingsWidth;
+    win->height = kSettingsHeight;
+    wl_surface_commit(win->surface);
+    app.settings = std::move(win);
+    syncKeyboards(app);
+}
+
+void destroySettingsWindow(App& app) {
+    if (!app.settings) return;
+    SettingsSurface& win = *app.settings;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    win.window.reset();  // pages and decoded logos first
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.toplevel) xdg_toplevel_destroy(win.toplevel);
+    if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.settings.reset();
+    syncKeyboards(app);
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+void settingsToplevelClose(void* data, xdg_toplevel*) {
+    static_cast<SettingsSurface*>(data)->closeRequested = true;
+}
+
+void drawSettings(App& app) {
+    SettingsSurface* win = app.settings.get();
+    if (!win || !win->configured || win->frame || !win->needsDraw || win->width == 0 || win->height == 0) return;
+    const int32_t scale = std::max(1, win->outputScale);
+    const int width = static_cast<int>(win->width) * scale;
+    const int height = static_cast<int>(win->height) * scale;
+    ShmBuffer* buffer = win->buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    const Clock::time_point now = Clock::now();
+    win->window->draw(cr, scale, now);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win->bufferScale) {
+        wl_surface_set_buffer_scale(win->surface, scale);
+        win->bufferScale = scale;
+    }
+    win->frame = wl_surface_frame(win->surface);
+    wl_callback_add_listener(win->frame, &kFrameListener, static_cast<Surface*>(win));
+    wl_surface_attach(win->surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win->surface, 0, 0, width, height);
+    wl_surface_commit(win->surface);
+    buffer->busy = true;
+    // Keep drawing while something animates (paced by the frame callback).
+    win->needsDraw = win->window->animating(now);
+}
+
+void syncSettings(App& app) {
+    if (app.settings && app.settings->closeRequested) destroySettingsWindow(app);
+}
+
 // ---------------------------------------------------------------- brightness
 
 std::vector<std::string> outputNames(const App& app) {
@@ -1750,6 +1911,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
         if (bar->surface == surface) return bar.get();
     }
     if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
+    if (app.settings && app.settings->surface == surface) return app.settings.get();
     if (OverlayWindow* win = app.overlayWindow.get()) {
         if (win->surface == surface) return win;
         for (const auto& part : win->parts) {
@@ -1771,7 +1933,12 @@ void enterOffset(App& app, Surface& target, wl_surface* surface) {
 }
 
 void pointerMoved(App& app, Surface& target) {
-    if (target.kind == SurfaceKind::SidebarLeft) {
+    if (target.kind == SurfaceKind::Settings) {
+        auto& win = static_cast<SettingsSurface&>(target);
+        if (target.pointerInside) win.window->pointerMotion(target.pointerX, target.pointerY);
+        else win.window->pointerLeave();
+        win.needsDraw = true;
+    } else if (target.kind == SurfaceKind::SidebarLeft) {
         sidebarPointerMoved(app, static_cast<SidebarLeftWindow&>(target));
     } else if (target.kind == SurfaceKind::Overlay) {
         if (target.pointerInside) app.overlay->pointerMotion(target.pointerX, target.pointerY);
@@ -1825,6 +1992,11 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
     } else if (target.kind == SurfaceKind::Overlay) {
         if (pressed) seat.app->overlay->press(target.pointerX, target.pointerY, button);
         else seat.app->overlay->release(target.pointerX, target.pointerY, button);
+    } else if (target.kind == SurfaceKind::Settings) {
+        auto& win = static_cast<SettingsSurface&>(target);
+        if (pressed) win.window->press(target.pointerX, target.pointerY, button);
+        else win.window->release(target.pointerX, target.pointerY, button);
+        win.needsDraw = true;
     } else if (pressed) {
         handleSidebarPress(*seat.app, static_cast<SidebarLeftWindow&>(target), button);
     } else {
@@ -1861,6 +2033,12 @@ void pointerFrame(void* data, wl_pointer*) {
     if (focus->kind == SurfaceKind::Overlay) {
         const double dy = wheel ? (steps != 0 ? steps : delta / 15) : delta;
         if (dy != 0) seat.app->overlay->wheel(focus->pointerX, focus->pointerY, dy, wheel);
+        return;
+    }
+    if (focus->kind == SurfaceKind::Settings) {
+        const double dy = wheel ? (steps != 0 ? steps : delta / 15) : delta;
+        auto& win = static_cast<SettingsSurface&>(*focus);
+        if (dy != 0 && win.window->wheel(dy, wheel)) win.needsDraw = true;
         return;
     }
     if (wheel) {
@@ -1903,6 +2081,10 @@ void keyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint3
 }
 
 void setSidebarKeyboardFocus(Surface* target, bool focused) {
+    if (target && target->kind == SurfaceKind::Settings) {
+        static_cast<SettingsSurface*>(target)->keyboardFocus = focused;
+        return;
+    }
     if (target && target->kind == SurfaceKind::Overlay) {
         static_cast<OverlayWindow*>(target)->keyboardFocus = focused;
         target->app->overlay->setKeyboardFocus(focused);
@@ -1930,6 +2112,11 @@ void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
 
 // Focused item first (the Anime TextArea and page), then the sidebar's keys.
 void sidebarKey(Seat& seat, uint32_t key) {
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Settings) {
+        auto& win = static_cast<SettingsSurface&>(*seat.keyboardFocus);
+        if (win.window->key(seat.xkb->keysym(key), seat.xkb->modifiers())) win.needsDraw = true;
+        return;
+    }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Overlay) {
         seat.app->overlay->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
         return;
@@ -2200,7 +2387,7 @@ void releaseKeyboard(Seat& seat) {
 // wl_keyboard and the xkb keymap only exist while a surface can take
 // keyboard focus; the bar never does.
 void syncKeyboards(App& app) {
-    const bool wanted = app.sidebarLeft != nullptr
+    const bool wanted = app.sidebarLeft != nullptr || app.settings != nullptr
                      || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
     for (auto& seat : app.seats) {
         const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
@@ -2571,6 +2758,10 @@ void configChanged(App& app) {
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     syncBars(app);
     if (app.overlay) app.overlay->configChanged();
+    if (app.settings) {
+        app.settings->window->configChanged();
+        app.settings->needsDraw = true;
+    }
     markRedraw(app);
 }
 
@@ -2686,6 +2877,46 @@ std::string handleCommand(App& app, const std::string& command) {
     }
     if (command.rfind("overlay center ", 0) == 0) {
         app.overlay->centerWidget(trimLine(command.substr(15)));
+        return "ok\n";
+    }
+
+    // The Settings app (settings.qml): `settings open [PAGE]` stands in for
+    // `qs -p settings.qml`; PAGE is a rail key (quick ... about) or index.
+    if (command == "sysinfo") {
+        const SystemInfo& i = app.systemInfo;
+        return "distroName=" + i.distroName + "\ndistroId=" + i.distroId + "\ndistroIcon=" + i.distroIcon +
+               "\nlogo=" + i.logo + "\nusername=" + i.username + "\nhomeUrl=" + i.homeUrl +
+               "\ndocumentationUrl=" + i.documentationUrl + "\nsupportUrl=" + i.supportUrl +
+               "\nbugReportUrl=" + i.bugReportUrl + "\nprivacyPolicyUrl=" + i.privacyPolicyUrl +
+               "\ndesktopEnvironment=" + i.desktopEnvironment + "\nwindowingSystem=" + i.windowingSystem + "\n";
+    }
+    if (command == "settings state") {
+        if (!app.settings) return "open=0\n";
+        return "open=1 " + app.settings->window->summary(Clock::now()) + " mapped=" +
+               (app.settings->configured ? "1" : "0") + "\n";
+    }
+    if (command == "settings open" || command.rfind("settings open ", 0) == 0 || command == "settings toggle" ||
+        command.rfind("settings page ", 0) == 0) {
+        std::string arg;
+        if (command.rfind("settings open ", 0) == 0) arg = trimLine(command.substr(14));
+        if (command.rfind("settings page ", 0) == 0) arg = trimLine(command.substr(14));
+        std::optional<int> page = arg.empty() ? std::optional<int>(0) : settingsPageIndex(arg);
+        if (!page) return "error: unknown page\n";
+        if (command == "settings toggle" && app.settings) {
+            destroySettingsWindow(app);
+            return "ok\n";
+        }
+        if (!app.wmBase) return "error: no xdg_wm_base\n";
+        if (!app.settings) {
+            createSettingsWindow(app, *page);
+        } else if (!arg.empty()) {
+            app.settings->window->setCurrentPage(*page);
+            app.settings->needsDraw = true;
+        }
+        return "ok\n";
+    }
+    if (command == "settings close") {
+        destroySettingsWindow(app);
         return "ok\n";
     }
 
@@ -2875,6 +3106,7 @@ std::string handleCommand(App& app, const std::string& command) {
         app.theme.loadGenerated(app.paths.generatedColorsFile());
         app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false),
                                          app.theme.m3colors.darkmode);
+        if (app.settings) app.settings->needsDraw = true;
         markRedraw(app);
         return "ok\n";
     }
@@ -2947,7 +3179,9 @@ void printUsage() {
         "  overlay toggle | overlay open | overlay close | overlay state | overlay widget ID | overlay center ID\n"
         "  brightness increment | brightness decrement | brightness state\n"
         "  nightlight state | nightlight toggle | nightlight on | nightlight off | nightlight gamma N\n"
-        "  idle state | idle toggle | idle on | idle off\n");
+        "  idle state | idle toggle | idle on | idle off\n"
+        "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
+        "  sysinfo\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -3024,7 +3258,7 @@ int main(int argc, char** argv) {
     if (!loadFoundation(app, "codenamemeep")) return 1;
     app.renderer = std::make_unique<BarRenderer>(app.paths.iconsDir());
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
-    app.distroIcon = distroIconName(readTextFile("/etc/os-release"));
+    app.systemInfo = loadSystemInfo();
     app.xkbBaseLst = readTextFile(kXkbBaseLst);
     {
         // Directories.qml cleanup on init: rm -rf tempImages.
@@ -3186,6 +3420,11 @@ int main(int argc, char** argv) {
         }
         if (app.sidebarLeft && app.sidebarLeft->needsDraw) drawSidebarLeft(app, *app.sidebarLeft);
         drawOverlay(app);
+        syncSettings(app);
+        if (app.settings) {
+            if (app.settings->window->tick(now)) app.settings->needsDraw = true;
+            drawSettings(app);
+        }
         syncFocusGrab(app);
 
         while (wl_display_prepare_read(app.display) != 0) wl_display_dispatch_pending(app.display);
@@ -3212,6 +3451,10 @@ int main(int argc, char** argv) {
         }
         if (const SidebarLeftWindow* win = app.sidebarLeft.get()) {
             if (win->needsDraw && !win->frame && win->configured) consider(0);
+        }
+        if (const SettingsSurface* win = app.settings.get()) {
+            if (win->closeRequested || (win->needsDraw && !win->frame && win->configured)) consider(0);
+            consider(win->window->timeoutMs(now));
         }
         if (app.cursorRestorePending) consider(msUntil(now, app.cursorRestoreAt));
         for (const auto& seat : app.seats) {
@@ -3324,6 +3567,7 @@ int main(int argc, char** argv) {
     destroySidebarLeft(app);
     destroyOverlayWindow(app);
     destroyIdleWindow(app);
+    destroySettingsWindow(app);
     app.brightness.reset();  // ends running brightness jobs
     app.overlay.reset();  // ends a running image download
     for (auto& bar : app.bars) destroyBarWindow(app, *bar);

@@ -49,6 +49,7 @@ foundation_sources = files(
   'src/foundation/config.cpp',
   'src/foundation/persistent.cpp',
   'src/foundation/i18n.cpp',
+  'src/foundation/sysinfo.cpp',
 )
 
 foundation = static_library('foundation',
@@ -75,7 +76,8 @@ if not giflib.found()
 endif
 ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
-  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp'),
+  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
+  'src/ui/anim.cpp'),
   dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, giflib],
   include_directories: include_directories('src'),
 )
@@ -152,12 +154,24 @@ overlay_dep = declare_dependency(
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
 )
 
+settings_lib = static_library('settings',
+  files('src/settings/settings.cpp', 'src/settings/about.cpp'),
+  dependencies: [ui_dep, overlay_dep, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+settings_dep = declare_dependency(
+  link_with: settings_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, overlay_dep, xkbcommon],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -237,3 +251,10 @@ lighting_test = executable('lighting-test',
   dependencies: [services_dep],
 )
 test('lighting', lighting_test)
+
+settings_test = executable('settings-test',
+  'tests/settings_test.cpp',
+  dependencies: [settings_dep],
+  cpp_args: foundation_args,
+)
+test('settings', settings_test)

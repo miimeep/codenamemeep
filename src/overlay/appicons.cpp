@@ -31,28 +31,6 @@ std::string trim(const std::string& s) {
     return s.substr(a, b - a + 1);
 }
 
-// A minimal .desktop / index.theme reader: group -> key -> value (no locale keys).
-std::map<std::string, std::map<std::string, std::string>> readIni(const fs::path& file) {
-    std::map<std::string, std::map<std::string, std::string>> out;
-    std::ifstream in(file);
-    std::string line;
-    std::string group;
-    while (std::getline(in, line)) {
-        line = trim(line);
-        if (line.empty() || line[0] == '#') continue;
-        if (line.front() == '[' && line.back() == ']') {
-            group = line.substr(1, line.size() - 2);
-            continue;
-        }
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string key = trim(line.substr(0, eq));
-        if (key.find('[') != std::string::npos) continue;
-        out[group][key] = trim(line.substr(eq + 1));
-    }
-    return out;
-}
-
 std::vector<std::string> splitList(const std::string& s, char sep) {
     std::vector<std::string> out;
     std::string item;
@@ -85,6 +63,28 @@ int sizeDistance(const auto& d, int size) {
 }
 
 }  // namespace
+
+// A minimal .desktop / index.theme reader: group -> key -> value (no locale keys).
+std::map<std::string, std::map<std::string, std::string>> readIni(const fs::path& file) {
+    std::map<std::string, std::map<std::string, std::string>> out;
+    std::ifstream in(file);
+    std::string line;
+    std::string group;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            group = line.substr(1, line.size() - 2);
+            continue;
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = trim(line.substr(0, eq));
+        if (key.find('[') != std::string::npos) continue;
+        out[group][key] = trim(line.substr(eq + 1));
+    }
+    return out;
+}
 
 AppIconResolver::AppIconResolver(std::vector<fs::path> dataDirs, fs::path home, std::string themeName)
     : dataDirs_(std::move(dataDirs)), home_(std::move(home)), theme_(std::move(themeName)) {
@@ -234,6 +234,22 @@ std::optional<fs::path> AppIconResolver::lookup(const std::string& name, int siz
         }
         for (const std::string& parent : theme->inherits) queue.push_back(parent);
         if (qi + 1 == queue.size() && themeName != "hicolor") queue.push_back("hicolor");
+    }
+    if (!result) {
+        // LookupFallbackIcon: the icon base directories themselves ($HOME/.icons,
+        // $XDG_DATA_DIRS/icons), as Qt's icon loader does; then pixmaps.
+        std::vector<fs::path> bases = {home_ / ".icons"};
+        for (const fs::path& d : dataDirs_) bases.push_back(d / "icons");
+        for (const fs::path& base : bases) {
+            for (const char* ext : {".png", ".svg"}) {
+                const fs::path file = base / (name + ext);
+                if (fs::is_regular_file(file, ec)) {
+                    result = file;
+                    break;
+                }
+            }
+            if (result) break;
+        }
     }
     if (!result) {
         for (const fs::path& d : dataDirs_) {

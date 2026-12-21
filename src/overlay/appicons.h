@@ -77,6 +77,10 @@ private:
 // Loads an icon file at `size` device pixels: PNG directly, SVG through a
 // short-lived `rsvg-convert` into `cacheDir` (synchronous, once per icon
 // and size). Returns nullptr when it cannot be decoded. Caller destroys.
+// A minimal .desktop / index.theme / kdeglobals reader: group -> key -> value
+// (no locale keys).
+std::map<std::string, std::map<std::string, std::string>> readIni(const std::filesystem::path& file);
+
 cairo_surface_t* loadIconSurface(const std::filesystem::path& file, int size, const std::filesystem::path& cacheDir);
 
 }  // namespace codenamemeep

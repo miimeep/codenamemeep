@@ -73,7 +73,7 @@ needed because the system does not ship the `wlr-protocols` package here.
    - `src/bar/system`: battery (sysfs, laptop batteries only), ResourceUsage (/proc), Network
      (nmcli queries triggered by a NETLINK_ROUTE socket), Bluetooth (sysfs/rfkill), audio mute
      and volume (`wpctl`, refreshed by `pactl subscribe`), distro icon from `/etc/os-release`
-     (quote-agnostic, as the dot-changes fix).
+     (quote-agnostic, as the dot-changes fix; since Module 11 from `src/foundation/sysinfo`).
    - Daemon: one bar per allowed output (`wl_output` v4 names for `bar.screenList`), surfaces
      destroyed/recreated with `barOpen`/`screenLocked` (LazyLoader), memfd buffers reused with
      release tracking, frame-callback throttling, input region = hover mask. IPC: `bar
@@ -1073,11 +1073,130 @@ needed because the system does not ship the `wlr-protocols` package here.
     gamma clamping, ddcutil detect and init parsing, DDC debounce, brightnessctl
     writes, the gamma hand-off, anti-flashbang scheduling and multiplier, idle
     persistence).
-11. **SystemInfo + About + Gentoo.** Quote-agnostic `/etc/os-release` parsing, icon
-    resolved from the project's `assets/icons/`, `gentoo-symbolic.svg`.
-12. **Settings, translations, desktop scripts.** `InterfaceConfig.qml` toggles,
-    `en_US.json` strings, `keybinds.lua` (Super-catchall fix), eza/Kitty fix docs,
-    installer file map.
+11. **SystemInfo + About + Gentoo.** — DONE. `services/SystemInfo.qml` and
+    `modules/settings/About.qml` (the dot-changes arch and gentoo copies and the live
+    `ii/` files are identical), inside a port of the Settings app window
+    (`settings.qml`), which About only exists in. By the user's decision the window and
+    all eight rail entries are ported now. Only the About page has a body: the other
+    seven show the empty content pane. Interface comes in Module 12, the other six in
+    Module 12b.
+    - **SystemInfo** (`src/foundation/sysinfo`, read once at startup like the QML's
+      1 ms Timer):
+      - Fields: distroName (PRETTY_NAME, else NAME minus its first "Linux"), distroId,
+        distroIcon (the ID switch plus the nyarch check), the five URLs, logo (LOGO,
+        else distroIcon), username (`getpwuid(geteuid())` instead of a `whoami`
+        process), desktopEnvironment and windowingSystem (from `XDG_CURRENT_DESKTOP`
+        and `WAYLAND_DISPLAY`).
+      - Quote-agnostic: values may be bare, `"double"` (with shell escapes) or
+        `'single'` quoted. The user's Gentoo file uses single quotes.
+      - The bar's distro icon now comes from this service: `parseOsReleaseId` and
+        `distroIconName` moved here from `src/bar/system`.
+      - `gentoo-symbolic.svg` in `assets/icons/` is the dot-changes file
+        (byte-identical); the bar and About resolve icons from the project's
+        `assets/icons/`.
+    - **Settings window** (`src/settings/settings`, Wayland-free; the host is a
+      `SettingsSurface` in `main.cpp`):
+      - An `xdg_toplevel` titled "illogical-impulse Settings", so the user's Hyprland
+        float rule matches. 1100×750, minimum 750×500. It exists only while open.
+      - Title bar (`windows.showTitlebar` / `centerTitle`): "Settings" in the title
+        font, and a 35 px close button that clicks on release.
+      - Navigation rail, expanded while `width > 900` until the expand button breaks
+        that binding:
+        - Expand button (40 px, `menu_open`/`menu`, rotates to −180°), acts on press.
+        - "Config file" FAB (56 px, radius 16, Revealer label). Left press opens
+          `config.json` with `xdg-open`. Right press copies the path with `wl-copy`
+          and shows `check`/"Path copied" for 1.5 s. Tooltip while hovered.
+        - Eight 56 px page buttons (`toast` rotated 180°), selected on press. The
+          moving colSecondaryContainer highlight (expressiveFastSpatial, 350 ms). The
+          toggled button has no background of its own (`showToggledHighlight:
+          false`); its symbol is filled and DemiBold.
+      - Content pane: m3surfaceContainerLow, radius `windowRounding − 8`. Page switch:
+        100 ms fade out, swap (the old page is destroyed), 200 ms fade in while
+        sliding up 20 px. A switch during a switch completes the first, like
+        `switchAnim.complete()`.
+      - Keys: Ctrl+PageDown/PageUp (clamped) and Ctrl+Tab (wraps), with
+        `modifiers === ControlModifier` semantics, so Shift blocks them.
+      - Animations are Tweens on the steady clock (`src/ui/anim`, QEasingCurve
+        BezierSpline). They draw only while running, paced by frame callbacks.
+    - **About page** (`src/settings/about`), a ContentPage (600 px centred column,
+      20 px top margin, 100 px bottom padding, wheel scrolling and StyledScrollBar):
+      - "Distro": `assets/icons/<logo>.svg` at 80 px, distroName (22 px), homeUrl as a
+        Markdown link. Documentation, Help & Support, Report a Bug and Privacy Policy
+        buttons open the os-release URLs (none for an empty URL).
+      - "Dotfiles": `Quickshell.iconPath("illogical-impulse")`, the rice's links.
+      - Link colour: the Qt palette's Link role from kdeglobals
+        `[Colors:View] ForegroundLink` (the user's `#8fc9fc`; Breeze `#2980b9` when
+        absent).
+      - Logos are rasterised with `rsvg-convert` into the shared icon cache, decoded at
+        the drawn scale, and freed with the page.
+      - The icon resolver gained the freedesktop fallback lookup in the icon base
+        directories (`~/.icons`, `$XDG_DATA_DIRS/icons`) before `pixmaps`. That is
+        where `illogical-impulse.svg` lives; the volume mixer benefits too.
+    - Geometry checked against an offscreen dump of the qs Settings app (1100×750 on
+      About, 850×500 collapsed on Bar): title, close and expand buttons, FAB, tab
+      symbols and labels in both rail states, the highlight, the content pane, and
+      every About element. Qt quirks reproduced:
+      - Button contentItem height is the button minus the Basic style's 6 px padding.
+      - Section titles draw at wght 450: `font.weight: Medium` loses to StyledText's
+        variableAxes.
+      - Markdown text is 1 px taller than plain text.
+    - **IPC:** `settings open [PAGE]` stands in for `qs -p settings.qml` (PAGE is a rail
+      key such as `about`, or an index). Also `settings page PAGE`,
+      `settings toggle|close|state`, and `sysinfo`.
+    - **Deviations:**
+      - Hover and press colours change at once; the QML animates them
+        (elementMoveFast).
+      - The rail's expand/collapse runs every transition on one elementMoveFast
+        progress. The QML's itemBackground width uses elementMove.
+      - No Flickable mouse-drag flicking, no keyboard focus chain (Tab between
+        controls), and no pointer cursor shapes.
+      - The window's app id is `codenamemeep`; qs used `org.quickshell`. The float
+        rule matches the title, which is unchanged.
+    - Verified live with a scratch daemon (bar disabled through `bar.screenList`).
+      It was launched with `hl.dsp.exec_cmd(…, { workspace = "98 silent" })`, so the
+      window mapped on a hidden workspace (floating, 1100×750) and focus stayed in
+      the user's browser. Page switches, 18 open/close cycles, no log output. The live
+      `qs` (pid 2537) was not touched.
+    - Memory (daemon RSS, debug build, scratch config with no bar):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Module 10 binary, idle | 12.5 MB | 1.34 MB |
+      | Module 11, idle before opening | 12.8 MB | 1.34 MB |
+      | Settings open on About | 36.7 MB | 7.92 MB |
+      | Open on an empty page | 36.7 MB | 7.92 MB |
+      | Closed | 33.2 MB | 7.63 MB |
+      | Closed after 10 more open/close cycles | 33.4 MB | 7.85 MB |
+
+      - The +0.3 MB at idle is the larger binary's mapped code; anonymous memory is
+        identical.
+      - With the bar disabled, nothing had drawn text before the window opened, so
+        about 20 MB of the open/closed numbers is the one-time font stack load
+        (fontconfig, Pango, the mapped fonts). The bar pays that at startup in
+        normal use; earlier modules measured it in their ~30 MB baselines.
+      - While open, the window costs about 3.5 MB: one 1100×750 shm buffer and the
+        page. It is returned on close.
+      - The second thread, `[pango] fontcon`, is Pango's fontconfig loader. It
+        starts at the first text layout, which the bar always does, so it is not
+        new.
+      - CPU: 0 ticks over 5 s while open and idle, and 0 while closed.
+
+    Verification: `ninja -C build` (clean) with zero warnings; `meson test -C build
+    --print-errorlogs` passes 12 suites, including the new `settings` suite:
+    os-release parsing (quotes, escapes, fallbacks, icon mapping, session), page
+    lookup, expanded and collapsed geometry against the reference, About geometry,
+    page-switch timing, keys, FAB/close/expand actions, About buttons and links,
+    scrolling at the minimum size, and a render.
+12. **Settings, translations, desktop scripts.** `InterfaceConfig.qml` toggles (the
+    Interface page body in the Module 11 Settings window), `en_US.json` strings,
+    `keybinds.lua` (Super-catchall fix; `Super+I` / `settingsApp` should open
+    `codenamemeep settings open`), eza/Kitty fix docs, installer file map.
+12b. **Remaining Settings pages.** The bodies of Quick, General, Bar, Background,
+    Services and Advanced (`modules/settings/*Config.qml`) in the Module 11 window,
+    after Module 12 fills Interface. Port them in small batches, one or two pages per
+    turn, each verified against the offscreen reference and the memory rule, with
+    the shared ContentSection/ConfigSwitch/ConfigSpinBox/… widgets added as the
+    pages need them.
 13. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths remain,
     README documenting modules and build, final commit.
 

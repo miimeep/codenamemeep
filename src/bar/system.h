@@ -5,6 +5,8 @@
 // distroIcon mapping of SystemInfo.qml. Parsers are pure for unit tests.
 #pragma once
 
+#include "foundation/sysinfo.h"  // distroIconName (SystemInfo.qml)
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -106,9 +108,5 @@ WpctlVolume parseWpctlVolume(const std::string& text);
 AudioInfo readAudioInfo();
 // Audio.qml incrementVolume/decrementVolume step rule; returns the new volume.
 double steppedVolume(double current, bool up);
-
-// SystemInfo.qml: quote-agnostic /etc/os-release ID -> "<distro>-symbolic".
-std::string parseOsReleaseId(const std::string& osRelease);
-std::string distroIconName(const std::string& osRelease);
 
 }  // namespace codenamemeep

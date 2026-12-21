@@ -288,42 +288,6 @@ double steppedVolume(double current, bool up) {
     return up ? std::min(1.0, current + step) : std::max(0.0, current - step);
 }
 
-std::string parseOsReleaseId(const std::string& osRelease) {
-    // /^ID=["']?([a-zA-Z_]+)["']?$/m
-    std::istringstream in(osRelease);
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.compare(0, 3, "ID=") != 0) continue;
-        std::string value = line.substr(3);
-        if (!value.empty() && (value.front() == '"' || value.front() == '\'')) value.erase(0, 1);
-        if (!value.empty() && (value.back() == '"' || value.back() == '\'')) value.pop_back();
-        const bool valid = !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
-            return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
-        });
-        if (valid) return value;
-    }
-    return "unknown";
-}
-
-std::string distroIconName(const std::string& osRelease) {
-    std::string lower = osRelease;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (lower.find("nyarch") != std::string::npos) return "nyarch-symbolic";
-
-    const std::string id = parseOsReleaseId(osRelease);
-    if (id == "artix" || id == "arch") return "arch-symbolic";
-    if (id == "endeavouros") return "endeavouros-symbolic";
-    if (id == "cachyos") return "cachyos-symbolic";
-    if (id == "nixos") return "nixos-symbolic";
-    if (id == "fedora") return "fedora-symbolic";
-    if (id == "linuxmint" || id == "ubuntu" || id == "zorin" || id == "popos") return "ubuntu-symbolic";
-    if (id == "debian" || id == "raspbian" || id == "kali") return "debian-symbolic";
-    if (id == "funtoo" || id == "gentoo") return "gentoo-symbolic";
-    return "linux-symbolic";
-}
-
 }  // namespace codenamemeep
 
 namespace codenamemeep {
