@@ -12,7 +12,7 @@
 
 namespace codenamemeep {
 
-enum class MaterialShapeKind { Bun, SoftBurst, Cookie9Sided, Pentagon, Pill, Sunny, Cookie4Sided, Oval, Circle, Cookie7Sided, VerySunny };
+enum class MaterialShapeKind { Bun, SoftBurst, Cookie9Sided, Pentagon, Pill, Sunny, Cookie4Sided, Oval, Circle, Cookie7Sided, VerySunny, Ghostish };
 
 // One cubic: anchor0, control0, control1, anchor1.
 using ShapeCubic = std::array<double, 8>;

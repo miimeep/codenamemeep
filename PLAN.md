@@ -1816,6 +1816,25 @@ Audit findings that several modules rely on:
 19c. **Right sidebar notification list** (`CenterWidgetGroup.qml`,
     `notifications/NotificationList.qml`, status buttons), on Module 17 data. Opening
     it clears `unread`.
+    - **Done.** The Module 17 `NotificationPopup` gained a list mode (`popup: false`):
+      every group, `colLayer2` cards without shadow, no timeouts on hover. The sidebar
+      makes one when it opens, masks it to the rounded list area, and frees it (with
+      its pictures and the icon resolver, when no popup window holds it) when it
+      closes. Its picture decoders are polled with the rest of the loop. Then the
+      Ghostish "Nothing" placeholder (new shape in `ui/shapes`, fading, sliding and
+      turning in) and the status row (silent toggle, "%1 notifications", clear all).
+    - Compared with the QML in the nested rig: cards, groups, expanded groups, drag
+      to dismiss, scrolling, placeholder, status row and the expand button's tooltip
+      (drawn over the sidebar, outside the list's mask, as the QML popup is) match to
+      the pixel. Colours over the stacked translucent layers come out 1-2 units darker.
+    - Differences: when many notifications arrive in one burst, the QML list briefly
+      lays a group out 4 px short (its ListView estimates the content height); after a
+      group is dismissed, the QML dims the second message of a collapsed group again,
+      which the shared popup code does not; no scroll bar flash while wheeling.
+    - Memory (kB RSS / anon, bar closed, 12 notifications in history): before 43,520 /
+      6,276; open 48,484 / 8,132; closed after 1 cycle 45,532 / 7,084, after 5 45,572 /
+      7,124, after 10 45,552 / 7,104, after 20 45,592 / 7,144; fds 14 closed, 16 open;
+      idle 5 s: 0 CPU ticks.
 19d. **Calendar** (`BottomWidgetGroup.qml` tab 0, `calendar/`): the collapsed row
     (`%1 • %2 tasks`) and the collapse state from `Persistent.states.sidebar.
     bottomGroup`, plus the tab rail.

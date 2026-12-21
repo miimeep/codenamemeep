@@ -171,6 +171,11 @@ const Zone* PanelUi::zone(FxKey id) const {
     return it == zones_.end() ? nullptr : &*it;
 }
 
+FxKey PanelUi::at(double x, double y) const {
+    const Zone* z = top(x, y);
+    return z ? z->id : 0;
+}
+
 const Zone* PanelUi::top(double x, double y) const {
     const auto it = std::find_if(zones_.rbegin(), zones_.rend(), [&](const Zone& z) { return z.rect.contains(x, y); });
     return it == zones_.rend() ? nullptr : &*it;
@@ -346,7 +351,7 @@ double PanelUi::scroll(FxKey id, ScrollState& state, const Rect& view, double co
         zone.id = id;
         zone.rect = view;
         zone.wheel = [&state, range](double steps, bool detents) {
-            state.target = std::clamp(state.target - (detents ? steps * 50 : steps), 0.0, range);
+            state.target = std::clamp(state.target + (detents ? steps * 50 : steps), 0.0, range);
         };
         add(std::move(zone));
     }

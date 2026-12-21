@@ -1878,6 +1878,7 @@ void startNotifications(App& app) {
     env.changed = [&app] {
         for (auto& bar : app.bars) bar->needsDraw = true;
         if (app.notificationWindow) app.notificationWindow->view->update();
+        if (app.sidebarRight) app.sidebarRight->view->notificationsChanged();
         redrawSidebarRight(app);
     };
     app.notifications = std::make_unique<Notifications>(app.bus, std::move(env));
@@ -1916,18 +1917,7 @@ void destroyNotificationWindow(App& app) {
 #endif
 }
 
-void createNotificationWindow(App& app) {
-    Output* output = focusedOutput(app);
-    if (app.config.getBool("notifications.monitor.enable", false)) {
-        const std::string name = app.config.getString("notifications.monitor.name", "");
-        for (auto& o : app.outputs) {
-            if (o->done && o->name == name) output = o.get();
-        }
-    }
-    if (!output) return;
-    auto win = std::make_unique<NotificationWindow>();
-    win->app = &app;
-    win->output = output;
+NotificationPopup::Env notificationPopupEnv(App& app) {
     NotificationPopup::Env env{app.theme, app.translation, *app.notifications, {}, {}, {}, {}, {}, {}};
     env.iconPath = [&app](const std::string& name, int size) {
         if (!app.notificationIcons) {
@@ -1941,7 +1931,22 @@ void createNotificationWindow(App& app) {
     env.imageDir = app.paths.notificationImagesDir();
     env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
     env.copyText = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
-    win->view = std::make_unique<NotificationPopup>(std::move(env));
+    return env;
+}
+
+void createNotificationWindow(App& app) {
+    Output* output = focusedOutput(app);
+    if (app.config.getBool("notifications.monitor.enable", false)) {
+        const std::string name = app.config.getString("notifications.monitor.name", "");
+        for (auto& o : app.outputs) {
+            if (o->done && o->name == name) output = o.get();
+        }
+    }
+    if (!output) return;
+    auto win = std::make_unique<NotificationWindow>();
+    win->app = &app;
+    win->output = output;
+    win->view = std::make_unique<NotificationPopup>(notificationPopupEnv(app));
     win->view->setScale(std::max(1, output->scale));
     win->surface = wl_compositor_create_surface(app.compositor);
     win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
@@ -3027,6 +3032,7 @@ void destroySidebarRight(App& app) {
     app.wifi->release();
     app.toggles->hidden();
     app.notifications->setSidebarOpen(false);
+    if (!app.notificationWindow) app.notificationIcons.reset();
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
@@ -3057,7 +3063,7 @@ void createSidebarRight(App& app) {
     RightEnv env{app.theme, app.translation, app.config, app.persistent, app.network, app.bluetooth, app.audio, app.oskOpen,
                  app.idle, *app.nightLight, *app.brightness, *app.notifications, *app.wifi, *app.bluez, *app.toggles,
                  output->name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
-                 {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home};
+                 {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home};
     env.close = [&app] { app.sidebarRightOpen = false; };
     env.openSettings = [&app] {
         if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
@@ -3080,6 +3086,7 @@ void createSidebarRight(App& app) {
         spawnDetached({"wpctl", "set-mute", sink ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", "toggle"});
     };
     env.setVolume = [&app](bool sink, double volume) { setVolume(app, sink, volume); };
+    env.notificationEnv = [&app] { return notificationPopupEnv(app); };
     env.requestPaste = [&app] {
         app.pasteTarget = PasteTarget::SidebarRight;
         requestPaste(app);
@@ -3089,6 +3096,7 @@ void createSidebarRight(App& app) {
     win->app = &app;
     win->output = output;
     win->view = std::make_unique<RightSidebar>(std::move(env));
+    win->view->setScale(std::max(1, output->scale));
     win->surface = wl_compositor_create_surface(app.compositor);
     win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
                                                        ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell:sidebarRight");
@@ -5347,6 +5355,9 @@ int main(int argc, char** argv) {
         }
         const size_t toggleFds = rightFds + 1 + 10;
         const bool polledRight = app.wifi != nullptr;
+        const size_t listFds = fds.size();
+        const RightSidebar* polledList = app.sidebarRight ? app.sidebarRight->view.get() : nullptr;
+        if (app.sidebarRight) app.sidebarRight->view->appendPollFds(fds);
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -5384,6 +5395,9 @@ int main(int argc, char** argv) {
             app.wifi->dispatch(fds, rightFds + 1);
             app.toggles->jobs().dispatch(fds, toggleFds);
             app.bluez->process();
+        }
+        if (polledList && app.sidebarRight && app.sidebarRight->view.get() == polledList) {
+            app.sidebarRight->view->dispatch(fds, listFds);
         }
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);

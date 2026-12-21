@@ -18,9 +18,10 @@ namespace codenamemeep {
 namespace {
 
 // NotificationPopup.qml: the list in its window.
-constexpr double kListX = 16;  // elevationMargin * 2 narrower, 4 from the right
-constexpr double kListTop = 4;
-constexpr double kListRight = 4;
+// The popup window's list: elevationMargin * 2 narrower, 4 from the right.
+constexpr double kPopupListX = 16;
+constexpr double kPopupListTop = 4;
+constexpr double kPopupListRight = 4;
 constexpr double kListSpacing = 3;
 // NotificationGroup.qml
 constexpr double kPadding = 10;
@@ -114,7 +115,13 @@ NotificationPopup::Picture::~Picture() {
     if (surface) cairo_surface_destroy(surface);
 }
 
-NotificationPopup::NotificationPopup(Env env) : env_(std::move(env)), now_(Clock::now()) {}
+NotificationPopup::NotificationPopup(Env env) : env_(std::move(env)), now_(Clock::now()) {
+    if (!env_.list) {
+        listX_ = kPopupListX;
+        listTop_ = kPopupListTop;
+        listRight_ = kPopupListRight;
+    }
+}
 
 NotificationPopup::~NotificationPopup() = default;
 
@@ -158,7 +165,7 @@ NotificationPopup::Item* NotificationPopup::findItem(int id) {
 void NotificationPopup::update() {
     now_ = Clock::now();
     layout(now_);  // where everything is before the change
-    const std::vector<NotificationGroup> wanted = env_.service.groups(true);
+    const std::vector<NotificationGroup> wanted = env_.service.groups(!env_.list);
 
     std::vector<std::unique_ptr<Group>> before = std::move(groups_);
     groups_.clear();
@@ -205,7 +212,7 @@ void NotificationPopup::update() {
         g.appName.clear();
         g.timeText.clear();
         setNotifications(g, {});
-        g.motion.x.animateTo(width_ - kListX - kListRight + kRemoveOvershoot, env_.theme.animation.elementMove, now_);
+        g.motion.x.animateTo(width_ - listX_ - listRight_ + kRemoveOvershoot, env_.theme.animation.elementMove, now_);
         g.motion.opacity.animateTo(0, env_.theme.animation.elementMove, now_);
         leaving_.push_back(std::move(before[i]));
     }
@@ -346,7 +353,7 @@ double NotificationPopup::bodyHeight(Item& item, double width) {
 double NotificationPopup::contentHeight(const Group& g, Item& item) {
     const double line = textHeight(measurer_, styledText(env_.theme, "a", env_.theme.pixelSize.small));
     const double padding = g.multiple() ? kItemPadding : 0;
-    const double width = width_ - kListX - kListRight - kContentX - kPadding - padding * 2;
+    const double width = width_ - listX_ - listRight_ - kContentX - kPadding - padding * 2;
     return (g.multiple() ? line + kColumnSpacing : 0) + bodyHeight(item, width) + kLayoutSpacing + kActionHeight;
 }
 
@@ -362,11 +369,11 @@ double NotificationPopup::expandWidth(const Group& g) const {
 
 Rect NotificationPopup::expandRect(const Group& g) const {
     const double w = expandWidth(g);
-    return {width_ - kListX - kListRight - kPadding - w, kPadding, w, env_.theme.pixelSize.smaller + 4.0 * 2};
+    return {width_ - listX_ - listRight_ - kPadding - w, kPadding, w, env_.theme.pixelSize.smaller + 4.0 * 2};
 }
 
 Rect NotificationPopup::itemRect(const Item& item) const {
-    return {kContentX, item.motion.y, width_ - kListX - kListRight - kContentX - kPadding, item.motion.height};
+    return {kContentX, item.motion.y, width_ - listX_ - listRight_ - kContentX - kPadding, item.motion.height};
 }
 
 void NotificationPopup::layoutGroup(Group& g, Clock::time_point now) {
@@ -415,11 +422,11 @@ void NotificationPopup::layout(Clock::time_point now) {
 }
 
 double NotificationPopup::maxScroll() const {
-    return std::max(0.0, contentHeight_ - (height_ - kListTop));
+    return std::max(0.0, contentHeight_ - (height_ - listTop_));
 }
 
 Rect NotificationPopup::inputRect() const {
-    return {kListX, kListTop - contentY_.value(now_), width_ - kListX - kListRight, contentHeight_};
+    return {listX_, listTop_ - contentY_.value(now_), width_ - listX_ - listRight_, contentHeight_};
 }
 
 std::vector<Rect> NotificationPopup::actionRects(const Item& item, double width, double& contentWidth) const {
@@ -584,7 +591,7 @@ void NotificationPopup::draw(cairo_t* cr, Clock::time_point now) {
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
     const Hit hover = inside_ && !dragging_ ? hitTest(x_, y_) : Hit{};
-    const double top = kListTop - contentY_.value(now);
+    const double top = listTop_ - contentY_.value(now);
     paintedBottom_ = 0;
     const auto drawAt = [&](Group& g) {
         const double y = top + g.motion.y;
@@ -592,14 +599,14 @@ void NotificationPopup::draw(cairo_t* cr, Clock::time_point now) {
         if (y > height_ + margin || y + g.motion.height < -margin) return;
         paintedBottom_ = std::max(paintedBottom_, y + g.motion.height * 1.1 + margin);
         cairo_save(cr);
-        cairo_translate(cr, kListX + g.motion.x.value(now), y);
+        cairo_translate(cr, listX_ + g.motion.x.value(now), y);
         drawGroup(cr, g, now, hover);
         cairo_restore(cr);
     };
     for (auto& g : leaving_) drawAt(*g);
     for (auto& g : groups_) drawAt(*g);
     if (hover.part == Part::Expand) {
-        if (const Group* g = findGroup(hover.group)) drawToolTip(cr, *g);
+        if (const Group* g = findGroup(hover.group)) drawToolTip(overlay_ ? overlay_ : cr, *g);
     }
     cairo_restore(cr);
     fx_.end();
@@ -649,14 +656,14 @@ void NotificationPopup::drawGroup(cairo_t* cr, Group& g, Clock::time_point now, 
         return;
     }
     const double margin = env_.theme.sizes.elevationMargin + 2;
-    const Rect area{-margin, -margin, width_ - kListX - kListRight + margin * 2, g.motion.height + margin * 2};
+    const Rect area{-margin, -margin, width_ - listX_ - listRight_ + margin * 2, g.motion.height + margin * 2};
     drawScaled(cr, area, scale, [&](cairo_t* on) { paintGroup(on, g, now, hover); });
 }
 
 void NotificationPopup::paintGroup(cairo_t* cr, Group& g, Clock::time_point now, const Hit& hover) {
     const Theme& theme = env_.theme;
     const double opacity = std::clamp(g.motion.opacity.value(now), 0.0, 1.0);
-    const double width = width_ - kListX - kListRight;
+    const double width = width_ - listX_ - listRight_;
     cairo_translate(cr, g.motion.slide.value(now), 0);
     const Rect card{0, 0, width, g.motion.height};
     const double margin = theme.sizes.elevationMargin + 2;
@@ -666,8 +673,8 @@ void NotificationPopup::paintGroup(cairo_t* cr, Group& g, Clock::time_point now,
         cairo_push_group(cr);
     }
     const double radius = theme.rounding.normal;
-    drawShadow(cr, card, radius, theme.color("colShadow"), theme.sizes.elevationMargin * 0.9);
-    fillRounded(cr, card, radius, theme.color("colBackgroundSurfaceContainer"));
+    if (!env_.list) drawShadow(cr, card, radius, theme.color("colShadow"), theme.sizes.elevationMargin * 0.9);
+    fillRounded(cr, card, radius, theme.color(env_.list ? "colLayer2" : "colBackgroundSurfaceContainer"));
     cairo_save(cr);
     cairo_rectangle(cr, 0, 0, card.w, card.h);
     cairo_clip(cr);
@@ -696,7 +703,7 @@ void NotificationPopup::paintGroup(cairo_t* cr, Group& g, Clock::time_point now,
     const Color restColor = Color::mix(theme.color("colLayer2"), theme.color("colLayer2Hover"), 0.5);
     fx_.rippleButton(cr, fxKey(kExpandColor, g.key), expand, expand.h / 2, restColor,
                      over ? theme.color("colLayer2Hover") : restColor, theme.color("colLayer2Active"), down,
-                     pressX_ - kListX, pressY_ - (kListTop - contentY_.value(now) + g.motion.y), theme);
+                     pressX_ - listX_, pressY_ - (listTop_ - contentY_.value(now) + g.motion.y), theme);
     const double arrow = theme.pixelSize.normal;
     const double contentW = expandWidth(g) - 5 * 2;
     double arrowX = expand.cx() - arrow / 2;
@@ -930,12 +937,13 @@ void NotificationPopup::drawToolTip(cairo_t* cr, const Group& g) {
     constexpr double kGap = 3;     // ToolTip's distance to its parent
     constexpr double kMargin = 6;  // and to the window's edges
     Rect button = expandRect(g);
-    button.x += kListX + g.motion.slide.value(now_);
-    button.y += kListTop - contentY_.value(now_) + g.motion.y;
+    button.x += listX_ + g.motion.slide.value(now_);
+    button.y += listTop_ - contentY_.value(now_) + g.motion.y;
     double x = button.cx() - boxW / 2;
-    x = std::clamp(x, kMargin + paddingX, width_ - kMargin - paddingX - boxW);
+    const Rect bounds = tipBounds_ ? *tipBounds_ : Rect{0, 0, width_, height_};
+    x = std::clamp(x, bounds.x + kMargin + paddingX, bounds.right() - kMargin - paddingX - boxW);
     double y = button.y - kGap - paddingY - boxH;
-    if (y - paddingY < kMargin) y = button.bottom() + kGap + paddingY;
+    if (y - paddingY < bounds.y + kMargin) y = button.bottom() + kGap + paddingY;
     const double shown = fx_.value(fxKey(kTip, g.key), 0, 1, theme.animation.elementMoveFast);
     const Rect box{x + boxW * (1 - shown) / 2, y + boxH * (1 - shown), boxW * shown, boxH * shown};
     paintedBottom_ = std::max(paintedBottom_, y + boxH + 1);
@@ -952,16 +960,16 @@ void NotificationPopup::drawToolTip(cairo_t* cr, const Group& g) {
 
 NotificationPopup::Hit NotificationPopup::hitTest(double x, double y) {
     Hit hit;
-    const double cardW = width_ - kListX - kListRight;
-    if (x < kListX || x >= kListX + cardW) return hit;
-    const double listY = y - kListTop + contentY_.value(now_);
+    const double cardW = width_ - listX_ - listRight_;
+    if (x < listX_ || x >= listX_ + cardW) return hit;
+    const double listY = y - listTop_ + contentY_.value(now_);
     for (auto it = groups_.rbegin(); it != groups_.rend(); ++it) {  // the last is on top
         Group& g = **it;
         if (listY < g.motion.y || listY >= g.motion.y + g.motion.height) continue;
         hit.part = Part::Group;
         hit.group = g.key;
         const double cy = listY - g.motion.y;
-        const double cx = x - kListX;
+        const double cx = x - listX_;
         const double inX = cx - g.motion.slide.value(now_);  // things on the background move with it
         if (expandRect(g).contains(inX, cy)) {
             hit.part = Part::Expand;
@@ -1046,6 +1054,7 @@ void NotificationPopup::syncHover() {
     }
     hovered_ = over;
     dirty_ = true;
+    if (env_.list) return;  // only popups have timeouts
     // These call back into update().
     for (int id : held) env_.service.cancelTimeout(id);
     for (int id : ended) env_.service.timeout(id);
@@ -1169,7 +1178,7 @@ void NotificationPopup::release(double x, double y, uint32_t button) {
     Group* g = findGroup(hit.group);
     if (!g) return syncHover();
     Item* item = findItem(hit.item);
-    const double cardW = width_ - kListX - kListRight;
+    const double cardW = width_ - listX_ - listRight_;
     const double itemW = cardW - kContentX - kPadding;
     const bool onItem = item && hit.part != Part::Group;
 

@@ -44,6 +44,9 @@ public:
         std::filesystem::path imageDir;   // the service's own small pictures
         std::function<void(const std::string&)> openUrl;
         std::function<void(const std::string&)> copyText;
+        // The right sidebar's NotificationList (popup: false): every group, flat
+        // cards, no timeouts, the list filling the size given.
+        bool list = false;
     };
 
     explicit NotificationPopup(Env env);
@@ -58,6 +61,12 @@ public:
     void setScale(int scale);
 
     void draw(cairo_t* cr, Clock::time_point now);
+    // List mode: the tooltip goes to `overlay` (not clipped with the list), kept
+    // inside `bounds`, both in the list's coordinates.
+    void setOverlay(cairo_t* overlay, const Rect& bounds) {
+        overlay_ = overlay;
+        tipBounds_ = bounds;
+    }
     bool needsDraw() const { return dirty_; }
     // listview.contentItem: what the window's input mask covers.
     Rect inputRect() const;
@@ -198,6 +207,11 @@ private:
     int scale_ = 1;
     bool shown_ = false;  // drawn once: before that nothing animates
     bool dirty_ = true;
+    double listX_ = 0;
+    cairo_t* overlay_ = nullptr;
+    std::optional<Rect> tipBounds_;
+    double listTop_ = 0;
+    double listRight_ = 0;
     Clock::time_point now_{};
     double contentHeight_ = 0;
     double paintedBottom_ = 0;

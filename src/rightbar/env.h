@@ -14,6 +14,7 @@
 #include "services/brightness.h"
 #include "services/idle.h"
 #include "services/nightlight.h"
+#include "notifications/popup.h"
 #include "services/notifications.h"
 #include "services/wifi.h"
 
@@ -72,7 +73,8 @@ struct RightEnv {
     std::function<void(const std::vector<std::string>&)> spawnAfterClose;  // the 300 ms delayedActionTimer
     std::function<void(bool sink)> toggleMute;
     std::function<void(bool sink, double volume)> setVolume;
-    std::function<void()> requestPaste;  // answered by RightSidebar::paste()
+    std::function<void()> requestPaste;
+    std::function<NotificationPopup::Env()> notificationEnv;  // the list's icons and actions  // answered by RightSidebar::paste()
     std::filesystem::path home;
 };
 

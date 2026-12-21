@@ -407,6 +407,16 @@ Polygon build(MaterialShapeKind kind) {
             const auto squash = [](P p) { return P{p.x, p.y * 0.64}; };
             return circle(8).transformed(rotation(-90)).transformed(squash).transformed(rotation(135)).normalized();
         }
+        case MaterialShapeKind::Ghostish:
+            return customPolygon({{{1.000, 1.140}, {0.254, 0.106}},
+                                  {{0.575, 0.906}, {0.253, 0}},
+                                  {{0.425, 0.906}, {0.253, 0}},
+                                  {{0.000, 1.140}, {0.254, 0.106}},
+                                  {{0.000, 0.000}, r100},
+                                  {{0.500, 0.000}, r100},
+                                  {{1.000, 0.000}, r100}},
+                                 1)
+                .normalized();
         case MaterialShapeKind::Circle:
             return circle(10).transformed(rotation(45)).normalized();
     }

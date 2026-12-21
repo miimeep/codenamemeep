@@ -84,7 +84,7 @@ struct RightFixture {
     RightEnv env() {
         RightEnv e{theme, translation, config, persistent, network, bluetooth, audio, osk, idle, nightLight, brightness,
                    notifications, wifi, bluez, toggles, "DP-1", std::filesystem::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
-                   "gentoo-symbolic", "/nonexistent/ii", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, dir};
+                   "gentoo-symbolic", "/nonexistent/ii", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, dir};
         e.close = [this] { ++closed; };
         e.openSettings = [this] { ++settings; };
         e.openSession = [] {};
@@ -94,6 +94,14 @@ struct RightFixture {
         e.spawnAfterClose = [this](const std::vector<std::string>& argv) { delayed = argv; };
         e.toggleMute = [this](bool sink) { muted.push_back(sink); };
         e.setVolume = [this](bool sink, double v) { volumes.emplace_back(sink, v); };
+        e.notificationEnv = [this] {
+            NotificationPopup::Env n{theme, translation, notifications, {}, {}, dir / "icons", dir / "images", {}, {}};
+            n.iconPath = [](const std::string&, int) { return std::optional<std::filesystem::path>{}; };
+            n.iconStyle = [] { return std::string{}; };
+            n.openUrl = [](const std::string&) {};
+            n.copyText = [](const std::string&) {};
+            return n;
+        };
         return e;
     }
 

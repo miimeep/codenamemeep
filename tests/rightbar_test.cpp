@@ -339,7 +339,7 @@ void testVolumeDialog() {
     assert(f.spawned.back()[1] == "set-sink-input-volume" && f.spawned.back()[2] == "7");
     // Twelve streams do not fit: the wheel scrolls.
     f.move(view, kDialogX + 100, kDialogY + 200);
-    view.wheel(-100, true);
+    view.wheel(100, true);
     f.settle(view);
     f.click(view, kDialogX + 38, kDialogY + 487 - 12 - 30);
     assert((f.spawned.back() == std::vector<std::string>{"pactl", "set-sink-input-mute", "18", "1"}));
@@ -354,6 +354,22 @@ void testVolumeDialog() {
     assert(d.shown());
     f.click(view, kDialogX + 300, kDialogY + 567);  // Done
     assert(!d.shown());
+}
+
+void testNotificationList() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    f.settle(view);
+    assert(f.notifications.list().empty());
+    const bool silent = f.notifications.silent();
+    f.click(view, 50, 682);  // the status row's silent toggle
+    assert(f.notifications.silent() != silent);
+    f.click(view, 50, 682);
+    assert(f.notifications.silent() == silent);
+    f.click(view, 420, 682);  // clear: nothing to discard
+    assert(f.notifications.list().empty());
+    f.settle(view);
+    assert(!view.needsDraw());
 }
 
 }  // namespace
@@ -375,5 +391,6 @@ int main() {
     testWifiDialog();
     testNightDialog();
     testVolumeDialog();
+    testNotificationList();
     std::puts("rightbar: ok");
 }

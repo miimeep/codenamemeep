@@ -6,6 +6,7 @@
 #include <cairo/cairo.h>
 
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,17 +31,23 @@ public:
     explicit RightSidebar(RightEnv env);
 
     void draw(cairo_t* cr, double width, double height, Clock::time_point now);
-    bool needsDraw() const { return ui_.dirty || ui_.animating(); }
+    bool needsDraw() const { return ui_.dirty || ui_.animating() || (list_ && list_->needsDraw()); }
     // When all that changes is a dialog's progress bar: where it is.
     std::optional<Rect> partialRect() const;
     void drawPartial(cairo_t* cr, Clock::time_point now);
     void requestRedraw() { ui_.dirty = true; }
 
-    void pointerMotion(double x, double y) { ui_.motion(x, y); }
-    void pointerLeave() { ui_.leave(); }
-    void press(double x, double y, uint32_t button) { ui_.press(x, y, button); }
-    void release(double x, double y, uint32_t button) { ui_.release(x, y, button); }
-    void wheel(double steps, bool detents) { ui_.wheel(steps, detents); }
+    void pointerMotion(double x, double y);
+    void pointerLeave();
+    void press(double x, double y, uint32_t button);
+    void release(double x, double y, uint32_t button);
+    void wheel(double steps, bool detents);
+    // The notification list (Notifications.list changed).
+    void notificationsChanged();
+    void setScale(int scale);
+    void appendPollFds(std::vector<pollfd>& fds);
+    void dispatch(const std::vector<pollfd>& fds, size_t first);
+    NotificationPopup* notificationList() { return list_.get(); }
     // Returns true when it needs a redraw.
     void key(uint32_t keysym, const std::string& text, KeyModifiers mods);
 
@@ -56,12 +63,19 @@ public:
 
 private:
     void drawHeader(const Rect& row);
+    void drawCentre(const Rect& box);
+    bool overList(double x, double y) const;
     void readUptime(Clock::time_point now);
 
     RightEnv env_;
     PanelUi ui_;
     QuickPanel quick_;
     RightDialogs dialogs_;
+    std::unique_ptr<NotificationPopup> list_;
+    Rect listRect_;
+    bool listPressed_ = false;
+    bool listHovered_ = false;
+    int statusClick_ = -1;
     SvgIcon distro_;
     int headerClick_ = -1;
     std::string uptime_;

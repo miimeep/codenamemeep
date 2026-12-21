@@ -103,6 +103,7 @@ public:
     int timeoutMs(Clock::time_point now) const;
 
     const Zone* zone(FxKey id) const;
+    FxKey at(double x, double y) const;  // the top zone there
     const std::vector<Zone>& zones() const { return zones_; }
     double pointerX() const { return x_; }
     double pointerY() const { return y_; }
