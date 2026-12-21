@@ -140,7 +140,8 @@ void ResourcesWidget::drawContent(cairo_t* cr, const OverlayFrame& frame, bool) 
     const Theme& theme = env_.theme;
     const Layout l = layout(frame);
     fillRounded(cr, l.background, theme.rounding.windowRounding - kOverlayPadding, theme.m3("m3surfaceContainer"));
-    drawSecondaryTabBar(cr, theme, l.tabs, tabs(), tabIndex(), hovered_, pressed_);
+    drawSecondaryTabBar(cr, theme, l.tabs, tabs(), tabIndex(), hovered_, pressed_, contentFx, tabIndicator_,
+                        pressX, pressY);
 
     const std::string percent = percentText();
     drawText(cr, percent,

@@ -717,7 +717,7 @@ void ImageConverterView::drop(const std::vector<std::string>& urls) {
 // ------------------------------------------------------------------ timers
 
 bool ImageConverterView::animating() const {
-    return env_.service.status() == Status::Converting;
+    return env_.service.status() == Status::Converting || fx_.running();
 }
 
 int ImageConverterView::timeoutMs(Clock::time_point now) const {

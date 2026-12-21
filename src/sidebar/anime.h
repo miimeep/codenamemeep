@@ -24,6 +24,7 @@
 #include "foundation/store.h"
 #include "foundation/theme.h"
 #include "services/booru.h"
+#include "ui/effects.h"
 #include "ui/textedit.h"
 #include "ui/types.h"
 
@@ -133,7 +134,7 @@ public:
     // are kept inside the window), and the buffer scale.
     void setPage(const Rect& page, const Rect& window, int scale);
     void setFocused(bool focused);
-    void draw(cairo_t* cr);
+    void draw(cairo_t* cr, Clock::time_point now = Clock::now());
 
     // Pointer, in surface coordinates. Return true when a redraw is needed.
     void pointerMotion(double x, double y);
@@ -279,7 +280,7 @@ private:
     void drawSuggestions(cairo_t* cr);
     void drawDescription(cairo_t* cr);
     void drawTooltip(cairo_t* cr);
-    void drawCommandButton(cairo_t* cr, const Rect& r, const std::string& text, const Color& bg, bool pressed);
+    void drawCommandButton(cairo_t* cr, const Rect& r, const std::string& text, const Color& bg);
 
     TextStyle textStyle(double pixelSize) const;
     TextSize measure(const std::string& text, const TextStyle& style) const;
@@ -290,6 +291,8 @@ private:
     std::string providerName(const std::string& key) const;
     bool hovered(HitKind kind, size_t response = 0, size_t index = 0) const;
     bool pressedOn(HitKind kind, size_t response = 0, size_t index = 0) const;
+    // The same without the pointer having to stay on it (RippleButton.down).
+    bool heldOn(HitKind kind, size_t response = 0, size_t index = 0) const;
 
     Env env_;
     Host host_;
@@ -336,6 +339,8 @@ private:
     std::optional<Clock::time_point> searchDue_;
     Clock::time_point blinkStart_ = Clock::now();
     bool cursorVisible_ = true;
+
+    Effects fx_;  // button colours and ripples
 
     // Pointer.
     double pointerX_ = -1;

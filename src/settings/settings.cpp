@@ -68,12 +68,7 @@ void drawRotated(cairo_t* cr, const std::string& text, const TextStyle& style, c
     cairo_restore(cr);
 }
 
-// RippleButton's background (the ripple fills the button while held).
-Color buttonColor(bool hovered, bool down, const Color& base, const Color& hover,
-                  const Color& ripple) {
-    if (down) return ripple;
-    return hovered ? hover : base;
-}
+enum RailFx : unsigned { kFxClose, kFxExpand, kFxFab, kFxTab, kFxTabIcon, kFxTabFill };  // a: tab
 
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -172,12 +167,14 @@ void SettingsPage::scrollTo(double y) {
     contentY_ = std::clamp(y, 0.0, maxContentY());
 }
 
-void SettingsPage::draw(cairo_t* cr, int scale) {
+void SettingsPage::draw(cairo_t* cr, int scale, Clock::time_point now) {
     const Geometry g = geometry();
     cairo_save(cr);
     cairo_rectangle(cr, viewport_.x, viewport_.y, viewport_.w, viewport_.h);  // clip: true
     cairo_clip(cr);
+    fx_.begin(now);
     drawColumn(cr, scale);
+    fx_.end();
     // Shown (0.5) while the scroll bar is hovered or pressed and the content overflows.
     if (g.handle.h > 0 && (scrollHovered_ || scrollPressed_)) {
         fillRounded(cr, g.handle, 2, withAlpha(env_.theme.color("colOnSurfaceVariant"), 0.5));
@@ -482,7 +479,11 @@ void SettingsWindow::draw(cairo_t* cr, int scale, Clock::time_point now) {
     const auto isDown = [&](Target t, int index = -1) {
         return pressedButton_ == kSettingsLeftButton && pressed_.target == t && pressed_.index == index;
     };
-    const Color clear{0, 0, 0, 0};
+    const AnimationSpec& fast = theme.animation.elementMoveFast;
+    const Color hoverColor = theme.color("colLayer1Hover");
+    const Color clear = Color::transparentize(hoverColor, 1);
+    const Color rippleColor = theme.color("colLayer1Active");
+    fx_.begin(now);
 
     // color: Appearance.m3colors.m3background
     setColor(cr, theme.m3("m3background"));
@@ -492,25 +493,26 @@ void SettingsWindow::draw(cairo_t* cr, int scale, Clock::time_point now) {
         const TextStyle titleStyle{theme.fontFamily.title, static_cast<double>(theme.pixelSize.title),
                                    theme.variableAxes.title};
         drawText(cr, tr("Settings"), titleStyle, l.title, theme.color("colOnLayer0"), HAlign::Left, false);
-        fillRounded(cr, l.close, theme.rounding.full,
-                    buttonColor(isHovered(Target::Close), isDown(Target::Close), clear,
-                                theme.color("colLayer1Hover"), theme.color("colLayer1Active")));
+        fx_.rippleButton(cr, fxKey(kFxClose), l.close, theme.rounding.full, clear,
+                         isHovered(Target::Close) ? hoverColor : clear, rippleColor, isDown(Target::Close), pressX_,
+                         pressY_, theme);
         drawText(cr, "close", materialSymbol(theme, 20, 0), l.closeSymbol, theme.m3("m3onBackground"), HAlign::Left,
                  false);
     }
 
     // NavigationRailExpandButton (the whole button rotates; its background is a circle).
     const bool e = expanded();
-    fillRounded(cr, l.expand, theme.rounding.full,
-                buttonColor(isHovered(Target::Expand), isDown(Target::Expand), clear,
-                            theme.color("colLayer1Hover"), theme.color("colLayer1Active")));
+    fx_.rippleButton(cr, fxKey(kFxExpand), l.expand, theme.rounding.full, clear,
+                     isHovered(Target::Expand) ? hoverColor : clear, rippleColor, isDown(Target::Expand), pressX_,
+                     pressY_, theme);
     drawRotated(cr, e ? "menu_open" : "menu", materialSymbol(theme, 24, 0), l.expandSymbol,
                 theme.color("colOnLayer1"), l.expandRotation);
 
     // FloatingActionButton
-    fillRounded(cr, l.fab, kFabSize / 14 * 4,
-                buttonColor(isHovered(Target::Fab), isDown(Target::Fab), theme.color("colPrimaryContainer"),
-                            theme.color("colPrimaryContainerHover"), theme.color("colPrimaryContainerActive")));
+    const Color fabRest = theme.color("colPrimaryContainer");
+    fx_.rippleButton(cr, fxKey(kFxFab), l.fab, kFabSize / 14 * 4, fabRest,
+                     isHovered(Target::Fab) ? theme.color("colPrimaryContainerHover") : fabRest,
+                     theme.color("colPrimaryContainerActive"), isDown(Target::Fab), pressX_, pressY_, theme);
     const Color onFab = theme.color("colOnPrimaryContainer");
     drawText(cr, fabJustCopied_ ? "check" : "edit", materialSymbol(theme, 26, 0), l.fabIcon, onFab, HAlign::Left,
              false);
@@ -533,14 +535,23 @@ void SettingsWindow::draw(cairo_t* cr, int scale, Clock::time_point now) {
         const bool hovered = isHovered(Target::Tab, index);
         const bool down = isDown(Target::Tab, index);
         // showToggledHighlight: false -> the toggled button stays transparent.
-        if (!toggled && (hovered || down)) {
-            fillRounded(cr, b.background, theme.rounding.full,
-                        theme.color(down ? "colLayer1Active" : "colLayer1Hover"));
+        // (NavigationRailButton is a TabButton: its colours fade, no ripple.)
+        const Color tabRest = Color::transparentize(toggled ? theme.color("colSecondaryContainer") : hoverColor, 1);
+        const Color tabColor = toggled ? tabRest : down ? rippleColor : hovered ? hoverColor : tabRest;
+        fillRounded(cr, b.background, theme.rounding.full, fx_.color(fxKey(kFxTab, i), tabColor, fast));
+        const Color iconColor = fx_.color(
+            fxKey(kFxTabIcon, i), toggled ? theme.m3("m3onSecondaryContainer") : theme.color("colOnLayer1"), fast);
+        // `Behavior on fill`: the filled glyph fades in over the outline.
+        const double fill = std::clamp(fx_.value(fxKey(kFxTabFill, i), toggled ? 1 : 0, fast), 0.0, 1.0);
+        const int weight = (toggled || hovered) ? 600 : 400;
+        if (fill < 1) {
+            drawRotated(cr, pages[i].icon, materialSymbol(theme, 24, 0, weight), b.symbol, iconColor,
+                        pages[i].iconRotation);
         }
-        const TextStyle symbolStyle = materialSymbol(theme, 24, toggled ? 1 : 0, (toggled || hovered) ? 600 : 400);
-        drawRotated(cr, pages[i].icon, symbolStyle, b.symbol,
-                    toggled ? theme.m3("m3onSecondaryContainer") : theme.color("colOnLayer1"),
-                    pages[i].iconRotation);
+        if (fill > 0) {
+            drawRotated(cr, pages[i].icon, materialSymbol(theme, 24, 1, weight), b.symbol, withAlpha(iconColor, fill),
+                        pages[i].iconRotation);
+        }
         const std::string name = tr(pages[i].name);
         drawText(cr, name, styledText(theme, name, 14), b.text, theme.color("colOnLayer1"), HAlign::Left, false);
     }
@@ -550,7 +561,7 @@ void SettingsWindow::draw(cairo_t* cr, int scale, Clock::time_point now) {
     if (page_ && l.pageOpacity > 0) {
         page_->setViewport(l.page);
         if (l.pageOpacity < 1) cairo_push_group(cr);
-        page_->draw(cr, scale);
+        page_->draw(cr, scale, now);
         if (l.pageOpacity < 1) {
             cairo_pop_group_to_source(cr);
             cairo_paint_with_alpha(cr, l.pageOpacity);
@@ -562,6 +573,7 @@ void SettingsWindow::draw(cairo_t* cr, int scale, Clock::time_point now) {
         drawToolTip(cr, theme, tr("Open the shell config file\nAlternatively right-click to copy path"), l.fab,
                     {0, 0, static_cast<double>(width_), static_cast<double>(height_)});
     }
+    fx_.end();
 }
 
 bool SettingsWindow::pointerMotion(double x, double y) {
@@ -591,6 +603,8 @@ bool SettingsWindow::press(double x, double y, uint32_t button) {
     const Hit hit = hitAt(x, y, now);
     pressed_ = hit;
     pressedButton_ = button;
+    pressX_ = x;
+    pressY_ = y;
     switch (hit.target) {
         case Target::Expand:
             if (button == kSettingsLeftButton) toggleExpanded();  // downAction
@@ -667,12 +681,14 @@ bool SettingsWindow::key(uint32_t keysym, KeyModifiers mods) {
 
 bool SettingsWindow::animating(Clock::time_point now) const {
     return switch_ != Switch::Idle || railWidth_.running(now) || railProgress_.running(now) ||
-           expandRotation_.running(now) || fabReveal_.running(now) || highlightTop_.running(now);
+           expandRotation_.running(now) || fabReveal_.running(now) || highlightTop_.running(now) || fx_.running() ||
+           (page_ && page_->animating());
 }
 
 int SettingsWindow::timeoutMs(Clock::time_point now) const {
+    // Animations are not a timeout: the window's frame callbacks pace them,
+    // and stop while it is hidden.
     int timeout = -1;
-    if (animating(now)) timeout = 16;
     if (fabRevertAt_) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(*fabRevertAt_ - now).count();
         const int wait = static_cast<int>(std::max<long long>(0, ms));

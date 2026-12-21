@@ -48,6 +48,7 @@ private:
     std::string maxCpu_;  // maxAvailableCpuString
     int hovered_ = -1;
     int pressed_ = -1;
+    TabIndexPair tabIndicator_;
 };
 
 // Graph { alignment: Right }: the stroke and fill paths of `values` over

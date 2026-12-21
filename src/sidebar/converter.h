@@ -23,6 +23,7 @@
 #include "services/audioconvert.h"
 #include "services/imageconvert.h"
 #include "services/videocompress.h"
+#include "sidebar/convwidgets.h"
 #include "sidebar/imageconv.h"
 #include "sidebar/videocomp.h"
 #include "ui/paint.h"
@@ -42,16 +43,7 @@ double qtSymbolWidth(const TextMeasurer& m, const std::string& icon, const TextS
 // box. Returns each item's y (rounded cell edges, item centred, half up).
 std::vector<double> distributeColumn(const std::vector<double>& heights, double top, double height, double spacing);
 
-struct ConverterFormatButton {
-    Rect rect;
-    Rect iconBox;  // MaterialSymbol item
-    Rect textBox;  // StyledText item
-    std::string value;
-    std::string text;
-    std::string icon;
-    bool leftmost = false;   // first of its Flow row
-    bool rightmost = false;  // last of its Flow row
-};
+using ConverterFormatButton = GroupButtonGeometry;
 
 struct ConverterLayout {
     Rect page;
@@ -95,7 +87,7 @@ public:
 
     void setPage(const Rect& page, int scale);
     ConverterLayout layout() const;
-    void draw(cairo_t* cr);
+    void draw(cairo_t* cr, Clock::time_point now = Clock::now());
 
     void pointerMotion(double x, double y);
     void pointerLeave();
@@ -118,7 +110,7 @@ public:
     // onDropped: `urls` from the text/uri-list payload.
     void drop(const std::vector<std::string>& urls);
 
-    // A loading indicator turns while converting.
+    // A loading indicator turns, or a colour moves.
     bool animating() const;
     // Caret blink and ScrollBar fade.
     int timeoutMs(Clock::time_point now) const;
@@ -146,6 +138,7 @@ private:
     Host host_;
     Rect page_;
     int scale_ = 1;
+    Effects fx_;  // the AudioConverter's; the other two have their own
     bool pointerInside_ = false;
     double pointerX_ = -1;
     double pointerY_ = -1;

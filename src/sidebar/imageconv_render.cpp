@@ -14,6 +14,8 @@ namespace codenamemeep {
 
 namespace {
 
+enum ImageFx : unsigned { kFxMode, kFxFormat, kFxDropZone, kFxPillButton, kFxCombo, kFxPopupItem };
+
 using Mode = ImageConverterService::Mode;
 using Status = ConvertStatus;
 
@@ -32,7 +34,8 @@ const Color kPaletteDark{0x9f / 255.0, 0x9f / 255.0, 0x9f / 255.0, 1};
 
 }  // namespace
 
-void ImageConverterView::draw(cairo_t* cr) {
+void ImageConverterView::draw(cairo_t* cr, Clock::time_point now) {
+    fx_.begin(now);  // drawPopup() ends it
     const ImageConvLayout l = layout();
     // An invisible item loses activeFocus; a hidden ComboBox closes its popup.
     if (focusedField_ && !l.resizeLoaded) focusedField_ = 0;
@@ -57,7 +60,7 @@ void ImageConverterView::draw(cairo_t* cr) {
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     for (size_t i = 0; i < 3; ++i) {
         const bool toggled = static_cast<size_t>(s.mode()) == i;
-        codenamemeep::drawGroupButton(cr, env_.theme, l.modes[i], toggled, hover.kind == HitKind::Mode && hover.index == i,
+        codenamemeep::drawGroupButton(cr, env_.theme, fx_, fxKey(kFxMode, i), l.modes[i], toggled, hover.kind == HitKind::Mode && hover.index == i,
                         pressed_.kind == HitKind::Mode && pressed_.index == i && hover == pressed_);
     }
 
@@ -93,7 +96,7 @@ void ImageConverterView::drawDropArea(cairo_t* cr, const Rect& area, bool conver
     } else {
         look.text = s.statusMessage();
     }
-    drawConverterDropZone(cr, env_.theme, env_.measurer, area, look);
+    drawConverterDropZone(cr, env_.theme, fx_, fxKey(kFxDropZone), env_.measurer, area, look);
 }
 
 void ImageConverterView::drawConvert(cairo_t* cr, const ImageConvLayout& l) {
@@ -106,7 +109,7 @@ void ImageConverterView::drawConvert(cairo_t* cr, const ImageConvLayout& l) {
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     for (size_t i = 0; i < l.formats.size(); ++i) {
         const GroupButtonGeometry& b = l.formats[i];
-        codenamemeep::drawGroupButton(cr, env_.theme, b, s.selectedFormat() == b.value, hover.kind == HitKind::Format && hover.index == i,
+        codenamemeep::drawGroupButton(cr, env_.theme, fx_, fxKey(kFxFormat, i), b, s.selectedFormat() == b.value, hover.kind == HitKind::Format && hover.index == i,
                         pressed_.kind == HitKind::Format && pressed_.index == i && hover == pressed_);
     }
     if (!l.delayRow) return;
@@ -169,16 +172,20 @@ void ImageConverterView::drawPillButton(cairo_t* cr, const Rect& r, const char* 
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     const bool hovered = enabled && hover.kind == kind;
     const bool down = enabled && pressed_.kind == kind && hovered;
+    Color rest;
     Color bg;
     Color fg;
     if (secondary) {
+        rest = theme.color("colSecondaryContainer");
         bg = theme.color(down ? "colSecondaryContainerActive" : hovered ? "colSecondaryContainerHover"
                                                                         : "colSecondaryContainer");
         fg = theme.color("colOnSecondaryContainer");
     } else {
+        rest = theme.color("colLayer2");
         bg = theme.color(down ? "colLayer1Active" : hovered ? "colLayer1Hover" : "colLayer2");
         fg = theme.color("colOnLayer1");
     }
+    bg = fx_.color(fxKey(kFxPillButton, static_cast<size_t>(kind)), rest, bg, theme.animation.elementMoveFast);
     const double opacity = enabled ? 1.0 : 0.5;
     fillRounded(cr, r, r.h / 2, withAlpha(bg, opacity));
     // Basic Button: content at padding 8/6.
@@ -309,7 +316,9 @@ void ImageConverterView::drawCombo(cairo_t* cr, const Rect& r, int combo) {
     const Color bg = theme.color((pressed && !popupVisible) ? "colSecondaryContainerActive"
                                  : hovered                  ? "colSecondaryContainerHover"
                                                             : "colSecondaryContainer");
-    fillRounded(cr, r, r.h / 2, bg);
+    fillRounded(cr, r, r.h / 2,
+                fx_.color(fxKey(kFxCombo, static_cast<size_t>(combo)), theme.color("colSecondaryContainer"), bg,
+                          theme.animation.elementMoveFast));
     const Color fg = theme.color("colOnSecondaryContainer");
     const ComboModel model = comboModel(combo);
     const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
@@ -399,7 +408,11 @@ void ImageConverterView::drawScrollBar(cairo_t* cr, const ImageConvLayout& l) {
 }
 
 void ImageConverterView::drawPopup(cairo_t* cr) {
-    if (popup_ < 0) return;
+    if (popup_ >= 0) drawOpenPopup(cr);
+    fx_.end();
+}
+
+void ImageConverterView::drawOpenPopup(cairo_t* cr) {
     const ImageConvLayout l = layout();
     if (!l.upscaleLoaded) return;
     const Theme& theme = env_.theme;
@@ -426,7 +439,8 @@ void ImageConverterView::drawPopup(cairo_t* cr) {
         } else {
             bg = withAlpha(theme.color("colLayer3"), 0);
         }
-        fillRounded(cr, item, theme.rounding.small, bg);
+        fillRounded(cr, item, theme.rounding.small,
+                    fx_.color(fxKey(kFxPopupItem, i), bg, theme.animation.elementMoveFast));
         const Color fg = theme.color(current ? "colOnSecondaryContainer" : "colOnLayer3");
         // ItemDelegate padding 12: icon item (19 tall) and the elided text.
         const double rowX = item.x + 12;

@@ -95,7 +95,9 @@ void OverlayWidget::setPersistent(const char* key, const json& value) {
 // ---------------------------------------------------------------- overlay
 
 Overlay::Overlay(OverlayEnv env, OverlayHost host, Factory factory)
-    : env_(env), host_(std::move(host)), factory_(std::move(factory)) {}
+    : env_(env), host_(std::move(host)), factory_(std::move(factory)) {
+    zoom_.jump(1);
+}
 
 Overlay::~Overlay() = default;
 
@@ -165,6 +167,11 @@ void Overlay::sync() {
 void Overlay::setOpen(bool open) {
     if (open_ == open) return;
     open_ = open;
+    // Behaviors on opacity. A window made for this opening starts over in
+    // windowShown().
+    const Clock::time_point now = Clock::now();
+    scrim_.animateTo(open ? 1 : 0, env_.theme.animation.elementMoveFast, now);
+    taskbar_.animateTo(open ? 1 : 0, env_.theme.animation.elementMoveFast, now);
     // A press in progress ends with the state change.
     for (auto& w : widgets_) {
         if (pressKind_ == PressKind::Content && w->identifier() == pressWidget_) w->contentCancel();
@@ -235,9 +242,18 @@ std::optional<Rect> Overlay::inputRegionFor(const std::string& key) const {
     return Rect{x0, y0, std::ceil(c.right()) - x0, std::ceil(c.bottom()) - y0};
 }
 
-Color Overlay::scrimColor() const {
-    if (!open_ || !env_.config.getBool("overlay.darkenScreen", true)) return {0, 0, 0, 0};
-    return env_.theme.color("colScrim");
+Color Overlay::scrimColor(Clock::time_point now) const {
+    const double opacity = std::clamp(scrim_.value(now), 0.0, 1.0);
+    if (opacity <= 0 || !env_.config.getBool("overlay.darkenScreen", true)) return {0, 0, 0, 0};
+    return withAlpha(env_.theme.color("colScrim"), opacity);
+}
+
+void Overlay::windowShown(Clock::time_point now) {
+    zoom_.jump(env_.config.getBool("overlay.openingZoomAnimation", true) ? 1.08 : 1);
+    zoom_.animateTo(1, env_.theme.animation.elementMoveEnter, now);
+    scrim_.jump(0);
+    if (open_) scrim_.animateTo(1, env_.theme.animation.elementMoveFast, now);
+    taskbar_.jump(open_ ? 1 : 0);  // an initial value, no Behavior
 }
 
 OverlayWidget* Overlay::widget(std::string_view identifier) const {
@@ -497,7 +513,7 @@ Overlay::Part Overlay::widgetPart(const OverlayWidget& w) const {
 std::vector<Overlay::Part> Overlay::parts() {
     layoutAll();
     std::vector<Part> list;
-    if (open_) {
+    if (open_ || taskbar_.running(Clock::now())) {
         const Rect t = taskbarLayout().rect;
         const double x0 = std::floor(t.x);
         const double y0 = std::floor(t.y);
@@ -518,10 +534,14 @@ std::vector<Overlay::Part> Overlay::parts() {
 
 void Overlay::markClean(const std::string& key) {
     if (key == "taskbar") {
-        taskbarDirty_ = false;
+        // The next frame callback draws the next step.
+        taskbarDirty_ = taskbarFx_.running() || taskbar_.running(taskbarFx_.now());
         return;
     }
-    if (OverlayWidget* w = widget(key)) w->redrawRequested = w->contentRedrawRequested = false;
+    if (OverlayWidget* w = widget(key)) {
+        w->redrawRequested = w->animating();
+        w->contentRedrawRequested = false;
+    }
 }
 
 void Overlay::markAllDirty() {
@@ -735,6 +755,10 @@ void Overlay::pressImpl(double x, double y, uint32_t button) {
     pressButton_ = button;
     pressX_ = x;
     pressY_ = y;
+    for (auto& w : widgets_) {
+        w->pressX = x;
+        w->pressY = y;
+    }
     pressIndex_ = -1;
     dragActive_ = resizing_ = false;
     OverlayWidget* w = widgetAt(x, y);

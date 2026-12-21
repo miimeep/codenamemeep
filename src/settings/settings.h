@@ -27,6 +27,7 @@
 #include "foundation/sysinfo.h"
 #include "foundation/theme.h"
 #include "ui/anim.h"
+#include "ui/effects.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
@@ -95,7 +96,9 @@ public:
     double contentY() const { return contentY_; }
     double maxContentY();
 
-    void draw(cairo_t* cr, int scale);
+    void draw(cairo_t* cr, int scale, Clock::time_point now = Clock::now());
+    // The last draw left a colour or ripple moving.
+    bool animating() const { return fx_.running(); }
     // Returns true when the page needs a redraw.
     bool hover(double x, double y);
     bool press(double x, double y, uint32_t button);
@@ -123,6 +126,7 @@ protected:
     SettingsHost& host_;
     double hoverX_ = -1;
     double hoverY_ = -1;
+    Effects fx_;  // for drawColumn()
 
 private:
     struct Geometry {
@@ -258,6 +262,9 @@ private:
     double pointerY_ = -1;
     bool pointerInside_ = false;
     Hit pressed_;
+    double pressX_ = -1;
+    double pressY_ = -1;
+    Effects fx_;
     uint32_t pressedButton_ = 0;
 };
 

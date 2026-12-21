@@ -15,6 +15,17 @@ namespace codenamemeep {
 
 namespace {
 
+enum AnimeFx : unsigned {
+    kFxTag,            // a: response, b: tag
+    kFxNextPage,       // a: response
+    kFxScrollToBottom,
+    kFxImageMenu,      // a: response, b: image
+    kFxMenuItem,       // a: response, b: image * 16 + row
+    kFxSuggestion,     // a: suggestion
+    kFxSend,
+    kFxCommand,        // a: button
+};
+
 void showLayout(cairo_t* cr, PangoLayout* layout, double x, double y, const Color& color) {
     cairo_save(cr);
     setColor(cr, color);
@@ -25,7 +36,8 @@ void showLayout(cairo_t* cr, PangoLayout* layout, double x, double y, const Colo
 
 }  // namespace
 
-void AnimeTab::draw(cairo_t* cr) {
+void AnimeTab::draw(cairo_t* cr, Clock::time_point now) {
+    fx_.begin(now);
     env_.previews.beginFrame();
     requestPreviews();
     drawList(cr);
@@ -33,6 +45,7 @@ void AnimeTab::draw(cairo_t* cr) {
     drawSuggestions(cr);
     drawInput(cr);
     drawTooltip(cr);
+    fx_.end();
     env_.previews.endFrame();
 }
 
@@ -80,8 +93,10 @@ void AnimeTab::drawList(cairo_t* cr) {
         const double w = icon.width + 4 + text.width + 16;
         const double h = std::max(icon.height, text.height) + 8;
         const Rect button{content_.cx() - w / 2, content_.bottom() - 10 - h, w, h};
-        fillRounded(cr, button, theme.rounding.verysmall,
-                    color(hovered(HitKind::ScrollToBottom) ? "colSecondaryHover" : "colSecondary"));
+        const Color rest = color("colSecondary");
+        fx_.rippleButton(cr, fxKey(kFxScrollToBottom), button, theme.rounding.verysmall, rest,
+                         hovered(HitKind::ScrollToBottom) ? color("colSecondaryHover") : rest,
+                         color("colSecondaryActive"), heldOn(HitKind::ScrollToBottom), pressX_, pressY_, theme);
         const Color fg = color("colOnSecondary");
         drawText(cr, "arrow_downward", iconStyle, {button.x + 8, button.y, icon.width, button.h}, fg, HAlign::Left,
                  false);
@@ -103,9 +118,11 @@ void AnimeTab::drawList(cairo_t* cr) {
     cairo_restore(cr);
 }
 
-void AnimeTab::drawCommandButton(cairo_t* cr, const Rect& r, const std::string& text, const Color& bg, bool pressed) {
+void AnimeTab::drawCommandButton(cairo_t* cr, const Rect& r, const std::string& text, const Color& bg) {
     const Theme& theme = env_.theme;
-    fillRounded(cr, r, pressed ? theme.rounding.verysmall : theme.rounding.small, bg);
+    // GroupButton keeps buttonRadiusPressed (small) while down, so
+    // ApiCommandButton's smaller pressed buttonRadius never shows.
+    fillRounded(cr, r, theme.rounding.small, bg);
     drawText(cr, text, styledText(theme, text, theme.pixelSize.small), r, m3("m3onSurface"), HAlign::Center, false);
 }
 
@@ -142,7 +159,9 @@ void AnimeTab::drawCard(cairo_t* cr, size_t index, double top) {
             const bool down = pressedOn(HitKind::TagButton, index, t);
             const Color bg = color(down ? "colLayer2Active" : hovered(HitKind::TagButton, index, t) ? "colLayer2Hover"
                                                                                                      : "colLayer2");
-            drawCommandButton(cr, b, card.tags[t].text, bg, down);
+            drawCommandButton(cr, b, card.tags[t].text,
+                              fx_.color(fxKey(kFxTag, index, t), color("colLayer2"), bg,
+                                        theme.animation.elementMoveFast));
         }
         cairo_restore(cr);
     }
@@ -178,9 +197,11 @@ void AnimeTab::drawCard(cairo_t* cr, size_t index, double top) {
     // Next page.
     if (card.hasPage) {
         const Rect b = at(card.nextPage);
-        fillRounded(cr, b, theme.rounding.small,
-                    color(hovered(HitKind::NextPage, index) ? "colSurfaceContainerHighestHover"
-                                                            : "colSurfaceContainerHighest"));
+        const Color rest = color("colSurfaceContainerHighest");
+        fx_.rippleButton(cr, fxKey(kFxNextPage, index), b, theme.rounding.small, rest,
+                         hovered(HitKind::NextPage, index) ? color("colSurfaceContainerHighestHover") : rest,
+                         color("colSurfaceContainerHighestActive"), heldOn(HitKind::NextPage, index), pressX_,
+                         pressY_, theme);
         const TextStyle textStyle = styledText(theme, "Next page", theme.pixelSize.small);
         const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
         const TextSize text = measure("Next page", textStyle);
@@ -226,10 +247,13 @@ void AnimeTab::drawImage(cairo_t* cr, size_t response, size_t image, const Rect&
     const Rect button{rect.right() - margin - 30, rect.y + margin, 30, 30};
     const Color surface = m3("m3surface");
     const Color onSurface = m3("m3onSurface");
-    const Color bg = hovered(HitKind::ImageMenuButton, response, image)
-                       ? Color::transparentize(Color::mix(surface, onSurface, 0.8), 0.2)
-                       : Color::transparentize(surface, 0.3);
-    fillRounded(cr, button, 15, bg);
+    const Color rest = Color::transparentize(surface, 0.3);
+    fx_.rippleButton(cr, fxKey(kFxImageMenu, response, image), button, 15, rest,
+                     hovered(HitKind::ImageMenuButton, response, image)
+                         ? Color::transparentize(Color::mix(surface, onSurface, 0.8), 0.2)
+                         : rest,
+                     Color::transparentize(Color::mix(surface, onSurface, 0.6), 0.1),
+                     heldOn(HitKind::ImageMenuButton, response, image), pressX_, pressY_, theme);
     drawText(cr, "more_vert", materialSymbol(theme, theme.pixelSize.large, 0), button, onSurface, HAlign::Center,
              false);
 }
@@ -244,14 +268,13 @@ void AnimeTab::drawMenus(cairo_t* cr) {
         fillRounded(cr, m, theme.rounding.small, m3("m3surfaceContainer"));
         for (size_t k = 0; k < menu->items.size(); ++k) {
             const Rect row{m.x, m.y + theme.rounding.small + static_cast<double>(k) * 36, m.w, 36};
-            if (hover_.kind == HitKind::MenuItem && hover_.response == r && hover_.index == i
-                && hover_.sub == static_cast<size_t>(menu->actions[k]) && pointerInside_) {
-                cairo_save(cr);
-                cairo_rectangle(cr, row.x, row.y, row.w, row.h);
-                setColor(cr, color("colLayer1Hover"));
-                cairo_fill(cr);
-                cairo_restore(cr);
-            }
+            const size_t action = static_cast<size_t>(menu->actions[k]);
+            const Color hover = color("colLayer1Hover");
+            const Color rest = Color::transparentize(hover, 1);
+            fx_.rippleButton(cr, fxKey(kFxMenuItem, r, i * 16 + k), row, 0, rest,
+                             hovered(HitKind::MenuItem, r, i) && hover_.sub == action ? hover : rest,
+                             color("colLayer1Active"), heldOn(HitKind::MenuItem, r, i) && pressed_.sub == action,
+                             pressX_, pressY_, theme);
             drawText(cr, menu->items[k], styledText(theme, menu->items[k], theme.pixelSize.small),
                      {row.x + 14, row.y, row.w - 28, row.h}, m3("m3onSurface"), HAlign::Left, false);
         }
@@ -355,7 +378,7 @@ void AnimeTab::drawSuggestions(cairo_t* cr) {
                            ? color("colLayer2Hover")
                            : color(selectedSuggestion_ == static_cast<int>(i) ? "colSecondaryContainerHover"
                                                                               : "colSecondaryContainer");
-        fillRounded(cr, r, down ? theme.rounding.verysmall : theme.rounding.small, bg);
+        fillRounded(cr, r, theme.rounding.small, fx_.color(fxKey(kFxSuggestion, i), bg, theme.animation.elementMoveFast));
         const std::string& label = s.displayName.empty() ? s.name : s.displayName;
         const TextStyle nameStyle = styledText(theme, label, theme.pixelSize.small);
         const TextSize name = measure(label, nameStyle);
@@ -409,12 +432,14 @@ void AnimeTab::drawInput(cairo_t* cr) {
     }
     g_object_unref(layout);
 
-    // Send button (RippleButton, toggled while enabled; disabled at 0.4 opacity).
+    // Send button (RippleButton, toggled while enabled; disabled at 0.4
+    // opacity). Its own MouseArea takes the presses, so it never ripples.
     const bool enabled = !input_.empty();
-    if (enabled) {
-        fillRounded(cr, sendButton_, theme.rounding.small,
-                    color(hovered(HitKind::SendButton) ? "colPrimaryHover" : "colPrimary"));
-    }
+    const Color send = !enabled                        ? Color::transparentize(color("colLayer1Hover"), 1)
+                       : hovered(HitKind::SendButton) ? color("colPrimaryHover")
+                                                      : color("colPrimary");
+    fillRounded(cr, sendButton_, theme.rounding.small,
+                fx_.color(fxKey(kFxSend), send, theme.animation.elementMoveFast));
     drawText(cr, "arrow_upward", materialSymbol(theme, 22, 0), sendButton_,
              enabled ? m3("m3onPrimary") : withAlpha(color("colOnLayer2Disabled"), 0.4), HAlign::Center, false);
 
@@ -456,7 +481,8 @@ void AnimeTab::drawInput(cairo_t* cr) {
         const bool down = pressedOn(HitKind::CommandButton, 0, i);
         const Color bg = color(down ? "colLayer2Active" : hovered(HitKind::CommandButton, 0, i) ? "colLayer2Hover"
                                                                                                  : "colLayer2");
-        drawCommandButton(cr, commandButtons_[i], commands[i], bg, down);
+        drawCommandButton(cr, commandButtons_[i], commands[i],
+                          fx_.color(fxKey(kFxCommand, i), color("colLayer2"), bg, theme.animation.elementMoveFast));
     }
 }
 

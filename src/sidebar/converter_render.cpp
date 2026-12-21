@@ -1,6 +1,6 @@
 // Drawing for the Converter page (see converter.h). Colours, radii and text
 // follow AudioConverter.qml and SelectionGroupButton/GroupButton.qml; the
-// QML colour/radius Behaviors are not animated.
+// colour/radius Behaviors run through Effects.
 #include <pango/pangocairo.h>
 
 #include <algorithm>
@@ -23,7 +23,7 @@ std::string upper(std::string s) {
 
 }  // namespace
 
-void ConverterTab::draw(cairo_t* cr) {
+void ConverterTab::draw(cairo_t* cr, Clock::time_point now) {
     const ConverterLayout l = layout();
     cairo_save(cr);
     // SwipeView { clip: true } inside the rounded colLayer1 page.
@@ -32,9 +32,11 @@ void ConverterTab::draw(cairo_t* cr) {
     cairo_clip(cr);
     const Color line = env_.theme.color("colOutlineVariant");
     for (const Rect& r : l.lines) fillRounded(cr, r, 0, line);
+    fx_.begin(now);
     drawAudio(cr, l);
-    image_->draw(cr);
-    video_->draw(cr);
+    fx_.end();
+    image_->draw(cr, now);
+    video_->draw(cr, now);
     image_->drawPopup(cr);
     cairo_restore(cr);
 }
@@ -68,7 +70,7 @@ void ConverterTab::drawAudio(cairo_t* cr, const ConverterLayout& l) {
             look.text = audio.statusMessage();
             break;
     }
-    drawConverterDropZone(cr, theme, env_.measurer, l.dropZone, look);
+    drawConverterDropZone(cr, theme, fx_, fxKey(1), env_.measurer, l.dropZone, look);
 
     // "Convert to:"
     drawText(cr, "Convert to:", styledText(theme, "Convert to:", theme.pixelSize.small), l.convertLabel,
@@ -76,23 +78,11 @@ void ConverterTab::drawAudio(cairo_t* cr, const ConverterLayout& l) {
 
     // Format buttons.
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
-    const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
     for (size_t i = 0; i < l.buttons.size(); ++i) {
-        const ConverterFormatButton& b = l.buttons[i];
-        const bool toggled = audio.selectedFormat() == b.value;
         const bool down = pressed_.kind == HitKind::FormatButton && pressed_.index == i;
         const bool hovered = hover.kind == HitKind::FormatButton && hover.index == i;
-        const Color fill = toggled ? col(down ? "colPrimaryActive" : hovered ? "colPrimaryHover" : "colPrimary")
-                                   : col(down      ? "colSecondaryContainerActive"
-                                         : hovered ? "colSecondaryContainerHover"
-                                                   : "colSecondaryContainer");
-        const double full = b.rect.h / 2;
-        const double left = (toggled || b.leftmost) ? full : theme.rounding.unsharpenmore;
-        const double right = (toggled || b.rightmost) ? full : theme.rounding.unsharpenmore;
-        fillRounded(cr, b.rect, CornerRadii{left, right, right, left}, fill);
-        const Color fg = col(toggled ? "colOnPrimary" : "colOnSecondaryContainer");
-        drawText(cr, b.icon, iconStyle, b.iconBox, fg, HAlign::Left, false);
-        drawText(cr, b.text, styledText(theme, b.text, theme.pixelSize.small), b.textBox, fg, HAlign::Left, false);
+        drawGroupButton(cr, theme, fx_, fxKey(0, i), l.buttons[i], audio.selectedFormat() == l.buttons[i].value,
+                        hovered, down);
     }
 }
 

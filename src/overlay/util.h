@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "foundation/theme.h"
+#include "ui/anim.h"
+#include "ui/effects.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
@@ -57,9 +59,11 @@ struct SecondaryTabLayout {
 };
 SecondaryTabLayout layoutSecondaryTabBar(const Theme& theme, const TextMeasurer& m, const Rect& bar,
                                          const std::vector<SecondaryTab>& tabs);
-// `hovered`/`pressed`: button index or -1.
+// `hovered`/`pressed`: button index or -1; the press was at (pressX, pressY).
+// Between fx.begin() and fx.end().
 void drawSecondaryTabBar(cairo_t* cr, const Theme& theme, const SecondaryTabLayout& layout,
-                         const std::vector<SecondaryTab>& tabs, int current, int hovered, int pressed);
+                         const std::vector<SecondaryTab>& tabs, int current, int hovered, int pressed,
+                         Effects& fx, TabIndexPair& indicator, double pressX, double pressY);
 // The button under (x, y), or -1.
 int secondaryTabAt(const SecondaryTabLayout& layout, double x, double y);
 // The WheelHandler: incrementCurrentIndex on a downward wheel, decrement upward.

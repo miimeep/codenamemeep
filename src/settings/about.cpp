@@ -219,10 +219,10 @@ void AboutPage::drawColumn(cairo_t* cr, int scale) {
             const AboutButton& button = section.buttons[b];
             const bool hovered = hovered_.section == static_cast<int>(s) && hovered_.button == static_cast<int>(b);
             const bool down = pressed_.section == static_cast<int>(s) && pressed_.button == static_cast<int>(b);
-            const Color bg = down      ? theme.color("colLayer1Active")
-                             : hovered ? theme.color("colLayer1Hover")
-                                       : theme.color("colLayer2");
-            fillRounded(cr, button.rect, theme.rounding.small, bg);
+            const Color rest = theme.color("colLayer2");
+            fx_.rippleButton(cr, fxKey(0, s, b), button.rect, theme.rounding.small, rest,
+                             hovered ? theme.color("colLayer1Hover") : rest, theme.color("colLayer1Active"), down,
+                             pressX_, pressY_, theme);
             drawText(cr, button.symbol, materialSymbol(theme, theme.pixelSize.larger, button.fill ? 1 : 0),
                      button.icon, onSecondary, HAlign::Left, false);
             drawText(cr, button.label, styledText(theme, button.label, theme.pixelSize.small), button.text,
@@ -238,6 +238,8 @@ void AboutPage::columnHover(double x, double y) {
 void AboutPage::columnPress(double x, double y, uint32_t button) {
     if (button != kSettingsLeftButton) return;
     pressed_ = targetAt(x, y);
+    pressX_ = x;
+    pressY_ = y;
 }
 
 void AboutPage::columnRelease(double x, double y, uint32_t button) {

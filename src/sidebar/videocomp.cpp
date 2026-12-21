@@ -288,7 +288,7 @@ void VideoCompressorView::drop(const std::vector<std::string>& urls) {
 
 bool VideoCompressorView::animating() const {
     const VideoCompressorService& s = env_.service;
-    return s.status() == Status::Converting && s.progressFraction() <= 0;
+    return (s.status() == Status::Converting && s.progressFraction() <= 0) || fx_.running();
 }
 
 int VideoCompressorView::timeoutMs(Clock::time_point now) const {

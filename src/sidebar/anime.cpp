@@ -1051,6 +1051,7 @@ void AnimeTab::runningRequestsChanged() {
 // ------------------------------------------------------------------ timers
 
 bool AnimeTab::animating() const {
+    if (fx_.running()) return true;
     if (!loadingActive_) return false;
     const double norm = drag_ == Drag::List ? std::max(0.0, 1 - std::exp(-overshoot_ / 50)) : 0;
     return pullLoading_ || norm > 0;
@@ -1168,6 +1169,11 @@ bool AnimeTab::hovered(HitKind kind, size_t response, size_t index) const {
 bool AnimeTab::pressedOn(HitKind kind, size_t response, size_t index) const {
     return pressActive_ && drag_ == Drag::None && pressed_.kind == kind && pressed_.response == response
         && pressed_.index == index && hover_ == pressed_;
+}
+
+bool AnimeTab::heldOn(HitKind kind, size_t response, size_t index) const {
+    return pressActive_ && drag_ == Drag::None && pressed_.kind == kind && pressed_.response == response
+        && pressed_.index == index;
 }
 
 void AnimeTab::pointerMotion(double x, double y) {

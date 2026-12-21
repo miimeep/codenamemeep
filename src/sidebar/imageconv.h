@@ -116,7 +116,7 @@ public:
 
     void setSlot(const Rect& slot, int scale);
     ImageConvLayout layout() const;
-    void draw(cairo_t* cr);
+    void draw(cairo_t* cr, Clock::time_point now = Clock::now());
     // The ComboBox popup, drawn above the rest of the page.
     void drawPopup(cairo_t* cr);
 
@@ -194,6 +194,7 @@ private:
     void drawCombo(cairo_t* cr, const Rect& r, int combo);
     void drawSwitch(cairo_t* cr, const Rect& r);
     void drawScrollBar(cairo_t* cr, const ImageConvLayout& l);
+    void drawOpenPopup(cairo_t* cr);
     void drawPreviewImage(cairo_t* cr, const Rect& box, double radius);
 
     Env env_;
@@ -202,6 +203,7 @@ private:
     int scale_ = 1;
     double contentY_ = 0;
 
+    Effects fx_;
     bool pointerInside_ = false;
     double pointerX_ = -1;
     double pointerY_ = -1;

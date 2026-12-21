@@ -32,6 +32,9 @@ struct BarInputs {
     double pointerX = -1;
     double pointerY = -1;
     bool pointerPressed = false;
+    // Where the held left button went down (-1: not held).
+    double pressX = -1;
+    double pressY = -1;
 
     int gamma = 100;  // Hyprsunset.gamma (the brightness ScrollHint's icon)
 

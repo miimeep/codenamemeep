@@ -12,16 +12,18 @@ namespace codenamemeep {
 
 namespace {
 
-// RippleButton's background: the toggled/hovered colour, with the ripple
-// (colRipple / colRippleToggled) filling the button while it is held.
-Color rippleButtonColor(const Theme& theme, bool toggled, bool hovered, bool down) {
-    if (toggled) {
-        if (down) return theme.color("colSecondaryContainerActive");
-        return theme.color(hovered ? "colSecondaryContainerHover" : "colSecondaryContainer");
-    }
-    if (down) return theme.color("colLayer1Active");
-    if (hovered) return theme.color("colLayer1Hover");
-    return {0, 0, 0, 0};
+enum FrameFx : unsigned { kFxButton };  // a: button
+
+// The taskbar's and title bar's RippleButton. `toggled` also changes over
+// IPC and from other buttons, so the colour is followed all the time.
+void drawRippleButton(cairo_t* cr, Effects& fx, FxKey key, const Rect& rect, double radius, const Theme& theme,
+                      bool toggled, bool hovered, bool down, double x, double y) {
+    const Color color = toggled   ? theme.color(hovered ? "colSecondaryContainerHover" : "colSecondaryContainer")
+                        : hovered ? theme.color("colLayer1Hover")
+                                  : Color::transparentize(theme.color("colLayer1Hover"), 1);
+    fillRounded(cr, rect, radius, fx.color(key, color, theme.animation.elementMoveFast));
+    fx.ripple(cr, key, rect, radius, theme.color(toggled ? "colSecondaryContainerActive" : "colLayer1Active"), down,
+              x, y, theme);
 }
 
 }  // namespace
@@ -29,7 +31,7 @@ Color rippleButtonColor(const Theme& theme, bool toggled, bool hovered, bool dow
 void Overlay::drawPart(cairo_t* cr, const std::string& key) {
     layoutAll();
     if (key == "taskbar") {
-        if (open_) drawTaskbar(cr);
+        drawTaskbar(cr, Clock::now());
         return;
     }
     if (OverlayWidget* w = widget(key)) drawWidget(cr, *w);
@@ -40,8 +42,11 @@ void Overlay::drawPartContent(cairo_t* cr, const std::string& key) {
     if (OverlayWidget* w = widget(key)) drawWidget(cr, *w, true);
 }
 
-void Overlay::drawTaskbar(cairo_t* cr) {
+void Overlay::drawTaskbar(cairo_t* cr, Clock::time_point now) {
     const Theme& theme = env_.theme;
+    taskbarFx_.begin(now);
+    const double opacity = std::clamp(taskbar_.value(now), 0.0, 1.0);
+    if (opacity < 1) cairo_push_group(cr);
     const TaskbarLayout l = taskbarLayout();
     fillRounded(cr, l.rect, theme.rounding.large, theme.m3("m3surfaceContainer"));
     strokeInside(cr, l.rect, theme.rounding.large, 1, theme.color("colOutlineVariant"));
@@ -53,8 +58,8 @@ void Overlay::drawTaskbar(cairo_t* cr) {
         const bool hovered = hoverTaskbarButton_ == static_cast<int>(i);
         const bool down = pressKind_ == PressKind::TaskbarButton && pressIndex_ == static_cast<int>(i)
                        && pressButton_ == kOverlayLeftButton;
-        const Color bg = rippleButtonColor(theme, toggled, hovered, down);
-        if (bg.a > 0) fillRounded(cr, l.buttons[i], l.buttonRadius, bg);
+        drawRippleButton(cr, taskbarFx_, fxKey(kFxButton, i), l.buttons[i], l.buttonRadius, theme, toggled, hovered,
+                         down, pressX_, pressY_);
         drawText(cr, infos[i].symbol, materialSymbol(theme, 24, 0), l.buttonIcons[i],
                  theme.color(toggled ? "colOnSecondaryContainer" : "colOnSurfaceVariant"), HAlign::Left, false);
     }
@@ -76,6 +81,11 @@ void Overlay::drawTaskbar(cairo_t* cr) {
         drawText(cr, percent, {theme.fontFamily.numbers, 18, theme.variableAxes.numbers}, l.batteryText, text,
                  HAlign::Left, false);
     }
+    if (opacity < 1) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, opacity);
+    }
+    taskbarFx_.end();
 }
 
 void Overlay::drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly) {
@@ -84,6 +94,10 @@ void Overlay::drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly) {
     const OverlayWidget::Traits t = w.traits();
     const double radius = theme.rounding.windowRounding;
     const double opacity = widgetOpacity(w);
+    // A content-only repaint keeps the title bar, whose buttons are at rest.
+    const Clock::time_point now = Clock::now();
+    if (!contentOnly) w.frameFx.begin(now);
+    w.contentFx.begin(now);
 
     cairo_save(cr);
     if (contentOnly) {
@@ -126,8 +140,8 @@ void Overlay::drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly) {
                               && (pressKind_ == PressKind::None || pressIndex_ == static_cast<int>(i));
             const bool down = pressKind_ == PressKind::Widget && pressWidget_ == w.identifier()
                            && pressIndex_ == static_cast<int>(i);
-            const Color bg = rippleButtonColor(theme, b.toggled, hovered, down);
-            if (bg.a > 0) fillRounded(cr, b.rect, b.rect.h / 2, bg);
+            drawRippleButton(cr, w.frameFx, fxKey(kFxButton, static_cast<size_t>(b.kind)), b.rect, b.rect.h / 2,
+                             theme, b.toggled, hovered, down, pressX_, pressY_);
             drawText(cr, b.icon, materialSymbol(theme, 20, b.toggled ? 1 : 0), b.iconBox,
                      b.toggled ? theme.color("colOnSecondaryContainer") : theme.color("colOnSurface"), HAlign::Left,
                      false);
@@ -167,6 +181,8 @@ void Overlay::drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly) {
             drawToolTip(cr, theme, tip->text, tip->anchor, {0, 0, screenW_, screenH_});
         }
     }
+    if (!contentOnly) w.frameFx.end();
+    w.contentFx.end();
 }
 
 }  // namespace codenamemeep

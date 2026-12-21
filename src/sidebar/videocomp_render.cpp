@@ -17,7 +17,8 @@ using Status = ConvertStatus;
 
 }  // namespace
 
-void VideoCompressorView::draw(cairo_t* cr) {
+void VideoCompressorView::draw(cairo_t* cr, Clock::time_point now) {
+    fx_.begin(now);
     const VideoCompLayout l = layout();
     const Theme& theme = env_.theme;
     const TextMeasurer& m = env_.measurer;
@@ -57,7 +58,7 @@ void VideoCompressorView::draw(cairo_t* cr) {
             look.text = s.statusMessage();
             break;
     }
-    drawConverterDropZone(cr, theme, m, l.dropZone, look);
+    drawConverterDropZone(cr, theme, fx_, fxKey(1), m, l.dropZone, look);
 
     if (progress) {
         // StyledProgressBar (not wavy): the fill, the track after a 4 px gap,
@@ -91,12 +92,13 @@ void VideoCompressorView::draw(cairo_t* cr) {
         const GroupButtonGeometry& b = l.presets[i];
         const bool hovered = hover.kind == HitKind::Preset && hover.index == i;
         const bool down = hovered && pressed_.kind == HitKind::Preset && pressed_.index == i;
-        drawGroupButton(cr, theme, b, s.selectedPreset() == b.value, hovered, down);
+        drawGroupButton(cr, theme, fx_, fxKey(0, i), b, s.selectedPreset() == b.value, hovered, down);
     }
     // Cancel: toggled and enabled only while converting, 50 % otherwise.
-    const bool cancelHovered = hover.kind == HitKind::Cancel;
-    drawGroupButton(cr, theme, l.cancel, converting, cancelHovered, cancelHovered && pressed_.kind == HitKind::Cancel,
+    const bool cancelHovered = converting && hover.kind == HitKind::Cancel;
+    drawGroupButton(cr, theme, fx_, fxKey(2), l.cancel, converting, cancelHovered, cancelHovered && pressed_.kind == HitKind::Cancel,
                     converting ? 1.0 : 0.5);
+    fx_.end();
     cairo_restore(cr);
 
     // The slider's ToolTip is a popup above the page's clip.

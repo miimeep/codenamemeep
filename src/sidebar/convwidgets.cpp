@@ -81,16 +81,18 @@ double layoutGroupFlow(const TextMeasurer& m, const Theme& theme, std::vector<Gr
     return height;
 }
 
-void drawGroupButton(cairo_t* cr, const Theme& theme, const GroupButtonGeometry& b, bool toggled, bool hovered,
-                     bool down, double opacity) {
+void drawGroupButton(cairo_t* cr, const Theme& theme, Effects& fx, FxKey key, const GroupButtonGeometry& b,
+                     bool toggled, bool hovered, bool down, double opacity) {
     const auto col = [&theme](const char* name) { return theme.color(name); };
-    const Color fill = toggled ? col(down ? "colPrimaryActive" : hovered ? "colPrimaryHover" : "colPrimary")
+    const Color target = toggled ? col(down ? "colPrimaryActive" : hovered ? "colPrimaryHover" : "colPrimary")
                                : col(down      ? "colSecondaryContainerActive"
                                      : hovered ? "colSecondaryContainerHover"
                                                : "colSecondaryContainer");
+    const AnimationSpec& fast = theme.animation.elementMoveFast;
+    const Color fill = fx.color(key, target, fast);
     const double full = b.rect.h / 2;
-    const double left = (toggled || b.leftmost) ? full : theme.rounding.unsharpenmore;
-    const double right = (toggled || b.rightmost) ? full : theme.rounding.unsharpenmore;
+    const double left = fx.value(key + 1, (toggled || b.leftmost) ? full : theme.rounding.unsharpenmore, fast);
+    const double right = fx.value(key + 2, (toggled || b.rightmost) ? full : theme.rounding.unsharpenmore, fast);
     // Item opacity applies to the composited button.
     if (opacity < 1) cairo_push_group(cr);
     fillRounded(cr, b.rect, CornerRadii{left, right, right, left}, fill);
@@ -175,8 +177,8 @@ void drawXsSliderTooltip(cairo_t* cr, const Theme& theme, const Rect& slider, do
     g_object_unref(layout);
 }
 
-void drawConverterDropZone(cairo_t* cr, const Theme& theme, const TextMeasurer& m, const Rect& zone,
-                           const DropZoneLook& look) {
+void drawConverterDropZone(cairo_t* cr, const Theme& theme, Effects& fx, FxKey key, const TextMeasurer& m,
+                           const Rect& zone, const DropZoneLook& look) {
     using Status = ConvertStatus;
     const auto col = [&theme](const char* name) { return theme.color(name); };
     const Status status = look.status;
@@ -195,8 +197,9 @@ void drawConverterDropZone(cairo_t* cr, const Theme& theme, const TextMeasurer& 
         case Status::Idle: break;
     }
     const double radius = theme.rounding.normal;
-    fillRounded(cr, zone, radius, bg);
-    strokeInside(cr, zone, radius, status == Status::Hover ? 2 : 1, border);
+    const AnimationSpec& fast = theme.animation.elementMoveFast;
+    fillRounded(cr, zone, radius, fx.color(key, bg, fast));
+    strokeInside(cr, zone, radius, status == Status::Hover ? 2 : 1, fx.color(key + 1, border, fast));
 
     Color accent = col("colOnLayer1");
     if (status == Status::Hover) accent = col("colPrimary");

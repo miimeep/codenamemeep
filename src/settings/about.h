@@ -74,6 +74,8 @@ private:
 
     Target hovered_;
     Target pressed_;
+    double pressX_ = -1;
+    double pressY_ = -1;
 };
 
 }  // namespace codenamemeep

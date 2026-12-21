@@ -33,7 +33,8 @@ double sidebarLeftWindowWidth(const Theme& theme, bool extend) {
 
 SidebarLeftLayout computeSidebarLeftLayout(const Theme& theme, const SidebarLeftState& state,
                                            const std::vector<SidebarLeftTab>& tabs, double windowWidth,
-                                           double windowHeight, const TextMeasure& measure) {
+                                           double windowHeight, const TextMeasure& measure,
+                                           const SidebarLeftMotion* motion) {
     SidebarLeftLayout l;
     l.detached = state.detach;
     l.windowHeight = std::max(0.0, windowHeight);
@@ -45,9 +46,10 @@ SidebarLeftLayout computeSidebarLeftLayout(const Theme& theme, const SidebarLeft
         l.windowWidth = std::max(0.0, windowWidth);
         l.background = {0, 0, l.windowWidth, l.windowHeight};
     } else {
-        l.windowWidth = sidebarLeftWindowWidth(theme, state.extend);
+        l.windowWidth = motion ? motion->windowWidth : sidebarLeftWindowWidth(theme, state.extend);
         l.exclusiveZone = state.pin ? static_cast<int>(std::lround(l.sidebarWidth)) : 0;
-        l.background = {gaps, gaps, std::max(0.0, l.sidebarWidth - gaps - theme.sizes.elevationMargin),
+        l.background = {gaps, gaps, std::max(0.0, (motion ? motion->sidebarWidth : l.sidebarWidth) - gaps
+                                              - theme.sizes.elevationMargin),
                         std::max(0.0, l.windowHeight - gaps * 2)};
         l.radius = theme.rounding.screenRounding - gaps + 1;
         l.border = true;
@@ -85,9 +87,11 @@ SidebarLeftLayout computeSidebarLeftLayout(const Theme& theme, const SidebarLeft
         }
         // activeIndicator: baseWidth = tabBar.width / count, without spacing.
         const double base = l.tabBar.w / n;
-        const int index = std::clamp(state.currentTab, 0, static_cast<int>(count) - 1);
-        const double x = index * base + kIndicatorPadding;
-        const double width = ((index + 1) * base - kIndicatorPadding) - x;
+        const double index = std::clamp(state.currentTab, 0, static_cast<int>(count) - 1);
+        const double low = motion ? motion->indicatorLow : index;
+        const double high = motion ? motion->indicatorHigh : index;
+        const double x = low * base + kIndicatorPadding;
+        const double width = ((high + 1) * base - kIndicatorPadding) - x;
         l.indicator = {l.tabBar.x + x, l.tabBar.bottom() - kIndicatorHeight, std::max(0.0, width), kIndicatorHeight};
     }
     l.tabBarBorder = {l.tabBar.x, l.tabBar.bottom() - 1, l.tabBar.w, 1};

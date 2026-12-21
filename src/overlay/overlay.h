@@ -30,6 +30,8 @@
 
 #include "foundation/store.h"
 #include "foundation/theme.h"
+#include "ui/anim.h"
+#include "ui/effects.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
@@ -202,6 +204,13 @@ public:
     // Only the contentItem changed (an animation frame): the frame around
     // it can be kept.
     bool contentRedrawRequested = false;
+    // Button colours, ripples and tab indicators, of the frame and the content.
+    Effects frameFx;
+    Effects contentFx;
+    double pressX = -1;  // the last press (ripples start there)
+    double pressY = -1;
+    // The last draw left something moving (the next frame callback redraws).
+    virtual bool animating() const { return frameFx.running() || contentFx.running(); }
 
 protected:
     OverlayEnv& env_;
@@ -247,9 +256,14 @@ public:
     std::vector<Rect> clickableRegions() const;
     // That region for part `key` (overlay coordinates), if it has one.
     std::optional<Rect> inputRegionFor(const std::string& key) const;
-    Color scrimColor() const;  // transparent unless open and darkenScreen
+    // colScrim (with darkenScreen) at the opacity it has at `now`.
+    Color scrimColor(Clock::time_point now) const;
+    // OverlayContent.qml: a new window zooms from 1.08 to 1 around its centre
+    // (openingZoomAnimation) while the scrim fades in.
+    void windowShown(Clock::time_point now);
+    double zoom(Clock::time_point now) const { return zoom_.value(now); }
 
-    // Parts: the taskbar (while open) and the visible widgets, bottom to top.
+    // Parts: the taskbar (while open or fading out) and the visible widgets, bottom to top.
     struct Part {
         std::string key;  // "taskbar" or the widget identifier
         Rect rect;        // integral bounds of what the part draws
@@ -325,7 +339,7 @@ private:
     void savePosition(OverlayWidget& w, double x, double y, double width, double height);
     void setOpenList(const std::vector<std::string>& list);
     double widgetOpacity(const OverlayWidget& w) const;
-    void drawTaskbar(cairo_t* cr);
+    void drawTaskbar(cairo_t* cr, Clock::time_point now);
     void drawWidget(cairo_t* cr, OverlayWidget& w, bool contentOnly = false);
     void updateHover();
     Rect partRect(const OverlayWidget& w) const;
@@ -351,6 +365,10 @@ private:
     bool batteryCharging_ = false;
     bool batteryLow_ = false;
     bool taskbarDirty_ = true;
+    Effects taskbarFx_;
+    Tween scrim_;    // `bg` opacity
+    Tween taskbar_;  // OverlayTaskbar opacity
+    Tween zoom_;     // OverlayContent.scale
     bool keyboardFocus_ = false;
 
     // Pointer.

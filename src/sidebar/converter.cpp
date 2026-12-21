@@ -301,7 +301,7 @@ void ConverterTab::drop(const std::vector<std::string>& urls) {
 
 bool ConverterTab::animating() const {
     return env_.audio.status() == AudioConverterService::Status::Converting || image_->animating() ||
-           video_->animating();
+           video_->animating() || fx_.running();
 }
 
 void ConverterTab::scroll(double dx, double dy, bool wheel) {

@@ -1,11 +1,20 @@
 #include "sidebar/left_render.h"
 
+#include <algorithm>
+
 #include "ui/paint.h"
 
 namespace codenamemeep {
 
+namespace {
+
+enum SidebarFx : unsigned { kFxTabBackground, kFxTabContent, kFxTabFill };  // a: tab
+
+}  // namespace
+
 void renderSidebarLeft(cairo_t* cr, const SidebarLeftLayout& l, const SidebarLeftState& state,
-                       const std::vector<SidebarLeftTab>& tabs, const SidebarLeftPointer& pointer, const Theme& theme) {
+                       const std::vector<SidebarLeftTab>& tabs, const SidebarLeftPointer& pointer, const Theme& theme,
+                       Effects& fx) {
     cairo_save(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
     cairo_paint(cr);
@@ -26,9 +35,24 @@ void renderSidebarLeft(cairo_t* cr, const SidebarLeftLayout& l, const SidebarLef
         const bool hovered = pointer.inside && !state.editingCustomSize && tab.cell.contains(pointer.x, pointer.y);
         // colBackground is fully transparent; colBackgroundHover is
         // transparentize(colOnSurface, checked ? 1 : 0.95).
-        if (hovered && !checked) fillRounded(cr, tab.background, theme.rounding.normal, withAlpha(colOnSurface, 0.05));
-        const Color content = checked ? colPrimary : colOnLayer1;
-        drawText(cr, tabs[i].icon, tab.iconStyle, tab.icon, content, HAlign::Left, false);
+        const AnimationSpec& fast = theme.animation.elementMoveFast;
+        const Color clear = withAlpha(colOnSurface, 0);
+        const Color hover = withAlpha(colOnSurface, 0.05);
+        fx.rippleButton(cr, fxKey(kFxTabBackground, i), tab.background, theme.rounding.normal, clear,
+                        hovered && !checked ? hover : clear, hover, pointer.pressedTab == static_cast<int>(i),
+                        pointer.pressX, pointer.pressY, theme);
+        const Color content = fx.color(fxKey(kFxTabContent, i), checked ? colPrimary : colOnLayer1, fast);
+        // MaterialSymbol's `Behavior on fill`: the filled glyph fades in over
+        // the outline, instead of one font instance per FILL step.
+        const double fill = std::clamp(fx.value(fxKey(kFxTabFill, i), checked ? 1 : 0, fast), 0.0, 1.0);
+        if (fill < 1) {
+            drawText(cr, tabs[i].icon, materialSymbol(theme, theme.pixelSize.huge, 0), tab.icon, content,
+                     HAlign::Left, false);
+        }
+        if (fill > 0) {
+            drawText(cr, tabs[i].icon, materialSymbol(theme, theme.pixelSize.huge, 1), tab.icon,
+                     withAlpha(content, fill), HAlign::Left, false);
+        }
         drawText(cr, tabs[i].name, tab.textStyle, tab.text, content, HAlign::Left, false);
     }
     fillRounded(cr, l.tabBarBorder, 0, theme.color("colOutlineVariant"));

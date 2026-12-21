@@ -331,7 +331,16 @@ void testClosedAndPinned() {
     // Only the pinned widget survives the close; the window stays.
     CHECK(o.widgets().size() == 1 && o.widget("floatingImage"));
     CHECK(o.wantsWindow());
-    CHECK(o.scrimColor().a == 0);
+    // The scrim and taskbar fade out over 200 ms, then the taskbar part goes.
+    CHECK(o.scrimColor(Overlay::Clock::now()).a > 0);
+    CHECK(o.scrimColor(Overlay::Clock::now() + std::chrono::milliseconds(250)).a == 0);
+    // A new window zooms from 1.08 to 1 (elementMoveEnter, 400 ms).
+    const auto shown = Overlay::Clock::now();
+    o.windowShown(shown);
+    CHECK(o.zoom(shown) == 1.08);
+    CHECK(o.zoom(shown + std::chrono::milliseconds(200)) < 1.08);
+    CHECK(o.zoom(shown + std::chrono::milliseconds(400)) == 1);
+    CHECK(o.scrimColor(shown + std::chrono::milliseconds(250)).a == 0);  // opened by a pin: no scrim
     // Closed: no slider row, so a 30 px title row.
     const OverlayFrame fc = o.frameFor(*o.widget("floatingImage"));
     CHECK(!fc.sliderShown);

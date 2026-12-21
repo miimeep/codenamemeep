@@ -1,6 +1,8 @@
 #include "ui/anim.h"
 
 #include <algorithm>
+#include <cmath>
+#include <numbers>
 
 namespace codenamemeep {
 
@@ -45,24 +47,61 @@ void Tween::jump(double value) {
     durationMs = 0;
 }
 
-void Tween::animateTo(double target, int duration, const std::vector<double>& easing, Clock::time_point now) {
-    if (target == to) return;
+bool Tween::retarget(double target, int duration, Clock::time_point now) {
+    if (target == to) return false;
     from = value(now);
     to = target;
     start = now;
     durationMs = std::max(0, duration);
-    curve = easing;
+    return true;
+}
+
+void Tween::animateTo(double target, int duration, const std::vector<double>& bezier, Clock::time_point now) {
+    if (!retarget(target, duration, now)) return;
+    easing = Easing::Spline;
+    curve = bezier;
+}
+
+void Tween::animateTo(double target, int duration, Easing named, Clock::time_point now) {
+    if (!retarget(target, duration, now)) return;
+    easing = named;
 }
 
 double Tween::value(Clock::time_point now) const {
     if (durationMs <= 0) return to;
     const double elapsed = std::chrono::duration<double, std::milli>(now - start).count();
     if (elapsed >= durationMs) return to;
-    return from + (to - from) * splineEase(curve, std::max(0.0, elapsed) / durationMs);
+    const double t = std::max(0.0, elapsed) / durationMs;
+    double eased = t;
+    switch (easing) {
+        case Easing::Spline: eased = splineEase(curve, t); break;
+        case Easing::OutSine: eased = std::sin(t * std::numbers::pi / 2); break;
+        case Easing::InOutQuad: eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t); break;
+    }
+    return from + (to - from) * eased;
 }
 
 bool Tween::running(Clock::time_point now) const {
     return durationMs > 0 && now - start < std::chrono::milliseconds(durationMs);
+}
+
+void TabIndexPair::moveTo(double index, Clock::time_point now) {
+    if (!placed) {
+        lead.jump(index);
+        trail.jump(index);
+        placed = true;
+        return;
+    }
+    lead.animateTo(index, 100, Easing::OutSine, now);
+    trail.animateTo(index, 300, Easing::OutSine, now);
+}
+
+double TabIndexPair::low(Clock::time_point now) const {
+    return std::min(lead.value(now), trail.value(now));
+}
+
+double TabIndexPair::high(Clock::time_point now) const {
+    return std::max(lead.value(now), trail.value(now));
 }
 
 }  // namespace codenamemeep

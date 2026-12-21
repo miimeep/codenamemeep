@@ -65,15 +65,28 @@ struct SidebarLeftLayout {
     double pageRadius = 0;
 };
 
+// Where the moving parts are; without one, everything is at its target.
+struct SidebarLeftMotion {
+    double indicatorLow = 0;   // SecondaryTabBar's AnimatedTabIndexPair
+    double indicatorHigh = 0;
+    double sidebarWidth = 0;   // the background's `Behavior on width`
+    double windowWidth = 0;    // attached: wide enough for the whole move
+};
+
 // Attached windows ignore `windowWidth`; it is derived from the theme.
 SidebarLeftLayout computeSidebarLeftLayout(const Theme& theme, const SidebarLeftState& state,
                                            const std::vector<SidebarLeftTab>& tabs, double windowWidth,
-                                           double windowHeight, const TextMeasure& measure);
+                                           double windowHeight, const TextMeasure& measure,
+                                           const SidebarLeftMotion* motion = nullptr);
 
 // PanelWindow implicitWidth. QML always uses the extended width; only the
 // background is visible, so the surface follows `extend` to keep the buffer
 // small (see PLAN.md, Module 3 memory notes).
 double sidebarLeftWindowWidth(const Theme& theme, bool extend);
+
+// SwipeView's ListView: spacing 10, highlightMoveDuration 250 (InOutQuad).
+inline constexpr double kSidebarPageSpacing = 10;
+inline constexpr int kSidebarPageMoveMs = 250;
 
 enum class SidebarLeftRegion { Outside, Overlay, TabButton, TabBar, Page, Background };
 

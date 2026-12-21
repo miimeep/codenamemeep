@@ -12,6 +12,7 @@
 
 #include "foundation/theme.h"
 #include "services/audioconvert.h"
+#include "ui/effects.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
@@ -46,8 +47,10 @@ double layoutGroupFlow(const TextMeasurer& m, const Theme& theme, std::vector<Gr
 // colPrimary when toggled, colSecondaryContainer otherwise (Hover/Active
 // variants), full radius when toggled or at a row end, unsharpenmore
 // elsewhere. `opacity` is the button's own (0.5 for a disabled Cancel).
-void drawGroupButton(cairo_t* cr, const Theme& theme, const GroupButtonGeometry& b, bool toggled, bool hovered,
-                     bool down, double opacity = 1);
+// GroupButton.qml's Behaviors: colour and radii move with elementMoveFast,
+// kept in `fx` under `key` (its `b` part is taken).
+void drawGroupButton(cairo_t* cr, const Theme& theme, Effects& fx, FxKey key, const GroupButtonGeometry& b,
+                     bool toggled, bool hovered, bool down, double opacity = 1);
 
 // Rectangle { border.width: w }: the border is drawn inside the item.
 void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const Color& c);
@@ -76,7 +79,8 @@ struct DropZoneLook {
     bool spinner = true;  // the loading indicator while converting
     double spinnerElapsedMs = 0;
 };
-void drawConverterDropZone(cairo_t* cr, const Theme& theme, const TextMeasurer& m, const Rect& zone,
-                           const DropZoneLook& look);
+// Its background and border colours move with elementMoveFast.
+void drawConverterDropZone(cairo_t* cr, const Theme& theme, Effects& fx, FxKey key, const TextMeasurer& m,
+                           const Rect& zone, const DropZoneLook& look);
 
 }  // namespace codenamemeep

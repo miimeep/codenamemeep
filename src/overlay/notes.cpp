@@ -1144,10 +1144,11 @@ void NotesWidget::drawContent(cairo_t* cr, const OverlayFrame& f, bool) {
         const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.normal, 0);
         for (size_t i = 0; i < l.copyButtons.size(); ++i) {
             const Rect& b = l.copyButtons[i].rect;
-            const bool down = pressedCopy_ == static_cast<int>(i) && hoveredCopy_ == static_cast<int>(i);
-            const bool hovered = hoveredCopy_ == static_cast<int>(i);
-            if (down) fillRounded(cr, b, b.h / 2, theme.color("colLayer1Active"));
-            else if (hovered) fillRounded(cr, b, b.h / 2, theme.color("colLayer1Hover"));
+            const Color hover = theme.color("colLayer1Hover");
+            const Color rest = Color::transparentize(hover, 1);
+            contentFx.rippleButton(cr, fxKey(0, i), b, b.h / 2, rest,
+                                   hoveredCopy_ == static_cast<int>(i) ? hover : rest, theme.color("colLayer1Active"),
+                                   pressedCopy_ == static_cast<int>(i), pressX, pressY, theme);
             const bool copied = justCopiedUntil_ && justCopiedIndex_ == i && justCopied_ == l.copyButtons[i].content;
             const char* icon = copied ? "check" : "content_copy";
             const double iw = qtSymbolWidth(env_.measurer, icon, iconStyle);

@@ -155,17 +155,19 @@ void RecorderWidget::drawContent(cairo_t* cr, const OverlayFrame& frame, bool) {
     // OverlayBackground
     fillRounded(cr, l.background, theme.rounding.windowRounding - kOverlayPadding, theme.m3("m3surfaceContainer"));
 
-    const auto buttonColor = [&](int index) {
-        if (pressed_ == index) return theme.color("colLayer3Active");
-        return theme.color(hovered_ == index ? "colLayer3Hover" : "colLayer3");
+    const auto drawButton = [&](int index, const Rect& rect) {
+        const Color rest = theme.color("colLayer3");
+        contentFx.rippleButton(cr, fxKey(0, static_cast<size_t>(index)), rect, rect.h / 2, rest,
+                               hovered_ == index ? theme.color("colLayer3Hover") : rest,
+                               theme.color("colLayer3Active"), pressed_ == index, pressX, pressY, theme);
     };
     const Color fg = theme.m3("m3onBackground");
     const TextStyle bigIcon = materialSymbol(theme, 28, 0);
     for (int i = 0; i < 4; ++i) {
-        fillRounded(cr, l.buttons[i], kBigButton / 2, buttonColor(i));
+        drawButton(i, l.buttons[i]);
         drawText(cr, kButtons[i].symbol, bigIcon, l.buttonIcons[i], fg, HAlign::Center, false);
     }
-    fillRounded(cr, l.folderButton, l.folderButton.h / 2, buttonColor(4));
+    drawButton(4, l.folderButton);
     drawText(cr, "animated_images", materialSymbol(theme, kFolderIconSize, 0), l.folderIcon, fg, HAlign::Left, false);
     const std::string text = folderText(env_);
     drawText(cr, text, styledText(theme, text, theme.pixelSize.small), l.folderText, fg, HAlign::Left, false);

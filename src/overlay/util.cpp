@@ -6,6 +6,13 @@
 
 namespace codenamemeep {
 
+namespace {
+
+// drawSecondaryTabBar's effect keys, away from the widgets' own.
+enum TabBarFx : unsigned { kTabBackgroundFx = 0x100, kTabContentFx, kTabFillFx };
+
+}  // namespace
+
 TextStyle toolTipTextStyle(const Theme& theme) {
     return {theme.fontFamily.main, static_cast<double>(theme.pixelSize.smaller), theme.variableAxes.main};
 }
@@ -74,7 +81,8 @@ SecondaryTabLayout layoutSecondaryTabBar(const Theme& theme, const TextMeasurer&
 }
 
 void drawSecondaryTabBar(cairo_t* cr, const Theme& theme, const SecondaryTabLayout& l,
-                         const std::vector<SecondaryTab>& tabs, int current, int hovered, int pressed) {
+                         const std::vector<SecondaryTab>& tabs, int current, int hovered, int pressed,
+                         Effects& fx, TabIndexPair& indicator, double pressX, double pressY) {
     const Rect& bar = l.bar;
     // Bottom border, then the active indicator (top corners rounded).
     setColor(cr, theme.color("colOutlineVariant"));
@@ -82,24 +90,34 @@ void drawSecondaryTabBar(cairo_t* cr, const Theme& theme, const SecondaryTabLayo
     cairo_fill(cr);
     if (!tabs.empty() && current >= 0 && current < static_cast<int>(tabs.size())) {
         const double base = bar.w / static_cast<double>(tabs.size());
-        const double x = current * base + 8;
-        const double w = (current + 1) * base - 8 - x;
+        indicator.moveTo(current, fx.now());
+        const double x = indicator.low(fx.now()) * base + 8;
+        const double w = (indicator.high(fx.now()) + 1) * base - 8 - x;
         fillRounded(cr, {bar.x + x, bar.bottom() - 3, w, 3}, CornerRadii{3, 3, 0, 0}, theme.color("colPrimary"));
     }
-    Color onSurface = theme.color("colOnSurface");
+    const Color onSurface = theme.color("colOnSurface");
     for (size_t i = 0; i < l.buttons.size() && i < tabs.size(); ++i) {
         const auto& b = l.buttons[i];
         const bool checked = static_cast<int>(i) == current;
-        // colBackgroundHover: colOnSurface at 5 % unless checked; the ripple
-        // (colOnSurface at 5 %) shows while pressed.
-        double alpha = 0;
-        if (hovered == static_cast<int>(i) && !checked) alpha += 0.05;
-        if (pressed == static_cast<int>(i)) alpha = 1 - (1 - alpha) * 0.95;
-        if (alpha > 0) fillRounded(cr, b.background, theme.rounding.normal, withAlpha(onSurface, alpha));
-        const Color fg = theme.color(checked ? "colPrimary" : "colOnLayer1");
+        // colBackgroundHover: colOnSurface at 5 % unless checked; so is colRipple.
+        const AnimationSpec& fast = theme.animation.elementMoveFast;
+        const Color clear = withAlpha(onSurface, 0);
+        const Color tint = withAlpha(onSurface, 0.05);
+        fx.rippleButton(cr, fxKey(kTabBackgroundFx, i), b.background, theme.rounding.normal, clear,
+                        hovered == static_cast<int>(i) && !checked ? tint : clear, tint,
+                        pressed == static_cast<int>(i), pressX, pressY, theme);
+        const Color fg = fx.color(fxKey(kTabContentFx, i), theme.color(checked ? "colPrimary" : "colOnLayer1"), fast);
         if (!tabs[i].icon.empty()) {
-            drawText(cr, tabs[i].icon, materialSymbol(theme, theme.pixelSize.huge, checked ? 1 : 0), b.icon, fg,
-                     HAlign::Left, false);
+            // `Behavior on fill`: the filled glyph fades in over the outline.
+            const double fill = std::clamp(fx.value(fxKey(kTabFillFx, i), checked ? 1 : 0, fast), 0.0, 1.0);
+            if (fill < 1) {
+                drawText(cr, tabs[i].icon, materialSymbol(theme, theme.pixelSize.huge, 0), b.icon, fg, HAlign::Left,
+                         false);
+            }
+            if (fill > 0) {
+                drawText(cr, tabs[i].icon, materialSymbol(theme, theme.pixelSize.huge, 1), b.icon,
+                         withAlpha(fg, fill), HAlign::Left, false);
+            }
         }
         if (!tabs[i].text.empty()) {
             drawText(cr, tabs[i].text, styledText(theme, tabs[i].text, theme.pixelSize.small), b.text, fg,

@@ -176,6 +176,9 @@ struct BarWindow : Surface {
     int appliedMarginBottom = 0;
 
     BarHit pressedHit;
+    double pressX = -1;  // where the held left button went down
+    double pressY = -1;
+    BarAnimations anim;
 };
 
 // SidebarLeft.qml: the PanelWindow (attached) or the FloatingWindow
@@ -192,6 +195,15 @@ struct SidebarLeftWindow : Surface {
     bool mapped = false;
     bool keyboardFocus = false;
     int hoveredTab = -1;
+    int pressedTab = -1;  // TabButton holding the left button (its ripple)
+    double pressX = -1;
+    double pressY = -1;
+    // Moving parts; targets are set at draw time, so the first draw is still.
+    TabIndexPair tabIndicator;
+    Tween pageIndex;     // SwipeView contentX in pages
+    Tween sidebarWidth;  // sidebarLeftBackground `Behavior on width`
+    bool placed = false;
+    Effects fx;
     hyprland_focus_grab_v1* grab = nullptr;
     std::vector<wl_surface*> grabSurfaces;
 };
@@ -218,6 +230,11 @@ struct OverlayPartSurface {
     std::string key;
     wl_surface* surface = nullptr;
     wl_subsurface* subsurface = nullptr;
+    wp_viewport* viewport = nullptr;  // only while the opening zoom runs
+    int32_t zoomedW = 0;              // its destination
+    int32_t zoomedH = 0;
+    int32_t x = 0;  // applied position
+    int32_t y = 0;
     wl_callback* frame = nullptr;
     ShmBufferSet buffers;
     Rect rect{0, 0, 0, 0};  // drawn bounds, overlay coordinates
@@ -239,6 +256,7 @@ struct OverlayWindow : Surface {
     int32_t outputScale = 1;
     std::vector<std::unique_ptr<OverlayPartSurface>> parts;
     bool rootDrawn = false;
+    double zoom = 1;  // OverlayContent.scale as applied
     Color appliedScrim;
     uint32_t rootWidth = 0;
     uint32_t rootHeight = 0;
@@ -460,6 +478,8 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
     in.pointerX = bar.pointerX;
     in.pointerY = bar.pointerY;
     in.pointerPressed = bar.pointerPressed;
+    in.pressX = bar.pressX;
+    in.pressY = bar.pressY;
     in.gamma = app.nightLight ? app.nightLight->gamma() : 100;
     const std::string monitorName = bar.output ? bar.output->name : std::string{};
     in.workspaces = computeWorkspaceView(app.hypr, monitorName, app.config.getInt("bar.workspaces.shown", 10));
@@ -543,8 +563,10 @@ void drawBar(App& app, BarWindow& bar) {
 
     cairo_t* cr = cairo_create(buffer->surface);
     cairo_scale(cr, scale, scale);
+    const Clock::time_point now = Clock::now();
     app.renderer->render(cr, layout, in,
-                         RenderContext{app.theme, app.translation, app.config, app.now, leftIconName(app)});
+                         RenderContext{app.theme, app.translation, app.config, app.now, leftIconName(app)}, bar.anim,
+                         now);
     cairo_destroy(cr);
     cairo_surface_flush(buffer->surface);
 
@@ -566,7 +588,7 @@ void drawBar(App& app, BarWindow& bar) {
     wl_surface_damage_buffer(bar.surface, 0, 0, width, height);
     wl_surface_commit(bar.surface);
     buffer->busy = true;
-    bar.needsDraw = false;
+    bar.needsDraw = bar.anim.running(now);  // the next frame callback draws the next step
 }
 
 void layerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
@@ -906,14 +928,89 @@ void syncSidebarLeft(App& app) {
     syncKeyboards(app);
 }
 
+double sidebarWidthFor(const App& app, bool extend) {
+    return extend ? app.theme.sizes.sidebarWidthExtended : app.theme.sizes.sidebarWidth;
+}
+
+SidebarLeftLayout sidebarLayoutAt(const App& app, const SidebarLeftWindow& win, Clock::time_point now) {
+    const SidebarLeftState& state = app.sidebarLeftState;
+    if (!win.placed) {
+        return computeSidebarLeftLayout(app.theme, state, app.sidebarLeftTabList, win.width, win.height,
+                                        app.renderer->measurer());
+    }
+    SidebarLeftMotion motion;
+    motion.indicatorLow = win.tabIndicator.low(now);
+    motion.indicatorHigh = win.tabIndicator.high(now);
+    motion.sidebarWidth = win.sidebarWidth.value(now);
+    // The surface is as wide as the widest point of the move: it grows
+    // before the background does and shrinks once the background is there.
+    const bool wide = state.extend || win.sidebarWidth.to > app.theme.sizes.sidebarWidth || win.sidebarWidth.running(now);
+    motion.windowWidth = sidebarLeftWindowWidth(app.theme, wide);
+    return computeSidebarLeftLayout(app.theme, state, app.sidebarLeftTabList, win.width, win.height,
+                                    app.renderer->measurer(), &motion);
+}
+
 SidebarLeftLayout sidebarLayoutFor(const App& app, const SidebarLeftWindow& win) {
-    return computeSidebarLeftLayout(app.theme, app.sidebarLeftState, app.sidebarLeftTabList, win.width, win.height,
-                                    app.renderer->measurer());
+    return sidebarLayoutAt(app, win, Clock::now());
+}
+
+// The tab pages in the SwipeView: the current one, or both side by side
+// while they slide. A page that slid out frees what it can.
+void drawSidebarPages(App& app, SidebarLeftWindow& win, cairo_t* cr, const Rect& page, int32_t scale,
+                      Clock::time_point now) {
+    const int current = app.sidebarLeftState.currentTab;
+    const bool sliding = win.pageIndex.running(now);
+    const double position = win.pageIndex.value(now);
+    if (sliding) {
+        // SwipeView { clip: true } under the page's rounded OpacityMask.
+        cairo_save(cr);
+        cairo_new_path(cr);
+        roundedRect(cr, page, app.theme.rounding.normal);
+        cairo_clip(cr);
+    }
+    for (int tab = 0; tab < 2; ++tab) {
+        if (!sliding && tab != current) continue;
+        Rect r = page;
+        if (sliding) {
+            r.x += std::round((tab - position) * (page.w + kSidebarPageSpacing) * scale) / scale;
+            if (r.x >= page.right() || r.right() <= page.x) continue;
+        }
+        if (tab == 0 && app.anime) {
+            app.anime->setPage(r, {0, 0, static_cast<double>(win.width), static_cast<double>(win.height)}, scale);
+            app.anime->setFocused(win.keyboardFocus && tab == current);
+            app.anime->draw(cr, now);
+        } else if (tab == 1) {
+            ConverterTab& converter = ensureConverterTab(app);
+            converter.setPage(r, scale);
+            converter.setWindowFocused(win.keyboardFocus && tab == current);
+            converter.draw(cr, now);
+        }
+    }
+    if (sliding) cairo_restore(cr);
+    // Leaving the Anime tab frees its bitmaps, once it is out of sight.
+    else if (current != 0 && app.previews && app.previews->decodedCount() > 0) app.previews->dropDecoded();
 }
 
 void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     if (!win.configured || win.frame || win.width == 0 || win.height == 0) return;
-    const SidebarLeftLayout layout = sidebarLayoutFor(app, win);
+    const SidebarLeftState& state = app.sidebarLeftState;
+    if (state.currentTab == 1) ensureConverterTab(app);  // before `now`: its first use takes a moment
+    const Clock::time_point now = Clock::now();
+    const double targetWidth = sidebarWidthFor(app, state.extend);
+    if (!win.placed) {
+        win.pageIndex.jump(state.currentTab);
+        win.sidebarWidth.jump(targetWidth);
+        win.placed = true;
+    }
+    win.tabIndicator.moveTo(state.currentTab, now);
+    win.pageIndex.animateTo(state.currentTab, kSidebarPageMoveMs, Easing::InOutQuad, now);
+    if (targetWidth <= win.sidebarWidth.to || win.detached) {
+        win.sidebarWidth.animateTo(targetWidth, app.theme.animation.elementMove, now);
+    } else if (win.width >= std::lround(sidebarLeftWindowWidth(app.theme, true))) {
+        // Growing starts once the surface is wide enough.
+        win.sidebarWidth.animateTo(targetWidth, app.theme.animation.elementMove, now);
+    }
+    const SidebarLeftLayout layout = sidebarLayoutAt(app, win, now);
     if (!win.detached) {
         if (layout.windowWidth != win.appliedWidth) {
             zwlr_layer_surface_v1_set_size(win.layer, static_cast<uint32_t>(std::lround(layout.windowWidth)), 0);
@@ -937,20 +1034,13 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     if (!buffer) return;
     cairo_t* cr = cairo_create(buffer->surface);
     cairo_scale(cr, scale, scale);
-    renderSidebarLeft(cr, layout, app.sidebarLeftState, app.sidebarLeftTabList,
-                      SidebarLeftPointer{win.pointerInside, win.pointerX, win.pointerY}, app.theme);
-    if (app.anime && app.sidebarLeftState.currentTab == 0) {
-        app.anime->setPage(layout.page, {0, 0, static_cast<double>(win.width), static_cast<double>(win.height)},
-                           scale);
-        app.anime->setFocused(win.keyboardFocus);
-        app.anime->draw(cr);
-    }
-    if (app.sidebarLeftState.currentTab == 1) {
-        ConverterTab& converter = ensureConverterTab(app);
-        converter.setPage(layout.page, scale);
-        converter.setWindowFocused(win.keyboardFocus);
-        converter.draw(cr);
-    }
+    win.fx.begin(now);
+    renderSidebarLeft(cr, layout, state, app.sidebarLeftTabList,
+                      SidebarLeftPointer{win.pointerInside, win.pointerX, win.pointerY, win.pressedTab, win.pressX,
+                                         win.pressY},
+                      app.theme, win.fx);
+    win.fx.end();
+    drawSidebarPages(app, win, cr, layout.page, scale, now);
     cairo_destroy(cr);
     cairo_surface_flush(buffer->surface);
 
@@ -973,7 +1063,10 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     wl_surface_damage_buffer(win.surface, 0, 0, width, height);
     wl_surface_commit(win.surface);
     buffer->busy = true;
-    win.needsDraw = false;
+    // Keep going while something moves (paced by the frame callback).
+    win.needsDraw = win.tabIndicator.running(now) || win.pageIndex.running(now) || win.sidebarWidth.running(now)
+                 || win.fx.running() || (state.currentTab == 0 && app.anime && app.anime->animating())
+                 || (state.currentTab == 1 && app.converter && app.converter->animating());
     win.mapped = true;
 }
 
@@ -1058,7 +1151,6 @@ void stepSidebarTab(App& app, int step) {
     if (next != state.currentTab) {
         if (app.converter) app.converter->loseFocus();  // the tab's fields lose activeFocus
         state.currentTab = next;
-        if (app.previews) app.previews->dropDecoded();  // leaving the Anime tab frees its bitmaps
         markRedraw(app);
     }
 }
@@ -1122,12 +1214,17 @@ void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
         }
         return;
     }
+    if (hit.region == SidebarLeftRegion::TabButton && button == BTN_LEFT) {
+        win.pressedTab = hit.index;
+        win.pressX = win.pointerX;
+        win.pressY = win.pointerY;
+        win.needsDraw = true;
+    }
     if (hit.region == SidebarLeftRegion::TabButton && button == BTN_LEFT
         && hit.index != app.sidebarLeftState.currentTab) {
         // The TabButton takes focus from a Converter size field (onEditingFinished).
         if (app.converter) app.converter->loseFocus();
         app.sidebarLeftState.currentTab = hit.index;  // TabButton clicks on press
-        if (app.previews) app.previews->dropDecoded();
         markRedraw(app);
         return;
     }
@@ -1140,6 +1237,10 @@ void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
 }
 
 void handleSidebarRelease(App& app, SidebarLeftWindow& win, uint32_t button) {
+    if (button == BTN_LEFT && win.pressedTab >= 0) {
+        win.pressedTab = -1;
+        win.needsDraw = true;
+    }
     if (app.anime && app.sidebarLeftState.currentTab == 0) {
         app.anime->pointerButton(win.pointerX, win.pointerY, button, false);
     }
@@ -1346,6 +1447,8 @@ const wl_callback_listener kOverlayPartFrameListener = {overlayPartFrameDone};
 void destroyOverlayPart(OverlayPartSurface& part) {
     if (part.frame) wl_callback_destroy(part.frame);
     part.frame = nullptr;
+    if (part.viewport) wp_viewport_destroy(part.viewport);
+    part.viewport = nullptr;
     if (part.subsurface) wl_subsurface_destroy(part.subsurface);
     part.subsurface = nullptr;
     part.buffers.clear();
@@ -1698,11 +1801,18 @@ void drawOverlay(App& app) {
     bool commitRoot = false;
 
     // Root: the scrim (colScrim while open and darkenScreen).
-    const Color scrim = overlay.scrimColor();
+    // It paces the opening zoom and the scrim's fade: one step per frame
+    // callback of the root, so nothing happens in between or while hidden.
+    const Clock::time_point now = Clock::now();
+    if (!win.rootDrawn) overlay.windowShown(now);
+    const Color scrim = win.frame ? win.appliedScrim : overlay.scrimColor(now);
+    const double zoom = win.frame || !win.viewport ? win.zoom : overlay.zoom(now);
+    const bool zoomChanged = zoom != win.zoom;
+    win.zoom = zoom;
     const bool scrimChanged = !win.rootDrawn || scrim.r != win.appliedScrim.r || scrim.g != win.appliedScrim.g
                            || scrim.b != win.appliedScrim.b || scrim.a != win.appliedScrim.a;
     const bool sizeChanged = win.rootWidth != win.width || win.rootHeight != win.height;
-    if ((scrimChanged || sizeChanged || (!win.viewport && win.rootScale != scale)) && !win.frame) {
+    if ((scrimChanged || sizeChanged || zoomChanged || (!win.viewport && win.rootScale != scale)) && !win.frame) {
         const int bw = win.viewport ? 1 : static_cast<int>(win.width) * scale;
         const int bh = win.viewport ? 1 : static_cast<int>(win.height) * scale;
         if (ShmBuffer* buffer = win.buffers.acquire(app.shm, bw, bh)) {
@@ -1789,11 +1899,36 @@ void drawOverlay(App& app) {
     for (size_t i = 0; i < parts.size() && i < win.parts.size(); ++i) {
         const Overlay::Part& part = parts[i];
         OverlayPartSurface& ps = *win.parts[i];
-        if (!ps.positioned || part.rect.x != ps.rect.x || part.rect.y != ps.rect.y) {
-            wl_subsurface_set_position(ps.subsurface, static_cast<int32_t>(part.rect.x),
-                                       static_cast<int32_t>(part.rect.y));
+        // OverlayContent.scale, about the window's centre: the compositor
+        // scales the parts, whose buffers stay as they are.
+        const auto zoomed = [zoom](double v, double size) { return size / 2 + (v - size / 2) * zoom; };
+        const auto px = static_cast<int32_t>(std::lround(zoomed(part.rect.x, win.width)));
+        const auto py = static_cast<int32_t>(std::lround(zoomed(part.rect.y, win.height)));
+        if (!ps.positioned || px != ps.x || py != ps.y) {
+            wl_subsurface_set_position(ps.subsurface, px, py);
             ps.positioned = true;
+            ps.x = px;
+            ps.y = py;
             commitRoot = true;
+        }
+        bool commitZoom = false;
+        if (zoom != 1) {
+            const auto zw = std::max(1, static_cast<int32_t>(std::lround(part.rect.w * zoom)));
+            const auto zh = std::max(1, static_cast<int32_t>(std::lround(part.rect.h * zoom)));
+            if (!ps.viewport) ps.viewport = wp_viewporter_get_viewport(app.viewporter, ps.surface);
+            if (zw != ps.zoomedW || zh != ps.zoomedH) {
+                wp_viewport_set_destination(ps.viewport, zw, zh);
+                ps.zoomedW = zw;
+                ps.zoomedH = zh;
+                commitZoom = true;
+            }
+        } else if (ps.viewport && !ps.frame) {
+            // Back to the buffer's own size, along with a repaint: without new
+            // damage Hyprland leaves a strip of the scaled edge behind.
+            wp_viewport_destroy(ps.viewport);
+            ps.viewport = nullptr;
+            ps.zoomedW = ps.zoomedH = 0;
+            ps.drawn = false;
         }
         const std::optional<Rect> input = overlay.inputRegionFor(part.key);
         const bool inputChanged = !ps.inputApplied || input.has_value() != ps.input.has_value()
@@ -1850,6 +1985,7 @@ void drawOverlay(App& app) {
                 wl_surface_damage_buffer(ps.surface, 0, 0, bw, bh);
             }
             wl_surface_commit(ps.surface);
+            commitZoom = false;
             buffer->busy = true;
             ps.rect = part.rect;
             ps.drawn = true;
@@ -1859,7 +1995,9 @@ void drawOverlay(App& app) {
             ps.input = input;
             ps.inputApplied = true;
             wl_surface_commit(ps.surface);
+            commitZoom = false;
         }
+        if (commitZoom && ps.drawn) wl_surface_commit(ps.surface);
     }
     if (commitRoot) wl_surface_commit(win.surface);
     win.needsDraw = false;
@@ -1989,6 +2127,10 @@ void pointerLeave(void* data, wl_pointer*, uint32_t, wl_surface*) {
         seat.focus->pointerInside = false;
         seat.focus->pointerPressed = false;
         seat.focus->pointerX = seat.focus->pointerY = -1;
+        if (seat.focus->kind == SurfaceKind::Bar) {
+            auto& bar = static_cast<BarWindow&>(*seat.focus);
+            bar.pressX = bar.pressY = -1;
+        }
         pointerMoved(*seat.app, *seat.focus);
     }
     seat.focus = nullptr;
@@ -2010,6 +2152,10 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
     target.pointerPressed = pressed;
     if (target.kind == SurfaceKind::Bar) {
         auto& bar = static_cast<BarWindow&>(target);
+        if (button == BTN_LEFT) {
+            bar.pressX = pressed ? bar.pointerX : -1;
+            bar.pressY = pressed ? bar.pointerY : -1;
+        }
         if (pressed) handlePress(*seat.app, bar, button);
         else handleRelease(*seat.app, bar, button);
         markRedraw(*seat.app);

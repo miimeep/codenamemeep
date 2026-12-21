@@ -74,7 +74,7 @@ public:
 
     void setSlot(const Rect& slot, int scale);
     VideoCompLayout layout() const;
-    void draw(cairo_t* cr);
+    void draw(cairo_t* cr, Clock::time_point now = Clock::now());
 
     // Pointer, in page coordinates. pointerButton() returns whether the
     // press landed on one of the compressor's items.
@@ -119,6 +119,7 @@ private:
     Rect slot_;
     int scale_ = 1;
 
+    Effects fx_;
     bool pointerInside_ = false;
     double pointerX_ = -1;
     double pointerY_ = -1;

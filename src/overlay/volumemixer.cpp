@@ -17,6 +17,8 @@ namespace codenamemeep {
 
 namespace {
 
+enum MixerFx : unsigned { kFxCombo, kFxPopupItem };  // a: item
+
 using nlohmann::json;
 
 constexpr double kPadding = 6;        // OverlayBackground padding
@@ -380,7 +382,9 @@ void VolumeMixerWidget::drawCombo(cairo_t* cr, const Rect& r) {
     const Color bg = theme.color((down && !popupOpen_) ? "colSecondaryContainerActive"
                                  : hovered            ? "colSecondaryContainerHover"
                                                       : "colSecondaryContainer");
-    fillRounded(cr, r, r.h / 2, bg);
+    fillRounded(cr, r, r.h / 2,
+                contentFx.color(fxKey(kFxCombo), theme.color("colSecondaryContainer"), bg,
+                                theme.animation.elementMoveFast));
     const Color fg = theme.color("colOnSecondaryContainer");
     const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
     const double iconW = qtSymbolWidth(env_.measurer, "keyboard_arrow_down", iconStyle);
@@ -412,7 +416,7 @@ void VolumeMixerWidget::drawContent(cairo_t* cr, const OverlayFrame& f, bool) {
     fillRounded(cr, l.background, theme.rounding.windowRounding - kOverlayPadding, theme.m3("m3surfaceContainer"));
     const HitResult hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : HitResult{};
     drawSecondaryTabBar(cr, theme, l.tabs, tabs(), tabIndex(), hover.kind == Hit::Tab ? hover.index : -1,
-                        pressed_.kind == Hit::Tab ? pressed_.index : -1);
+                        pressed_.kind == Hit::Tab ? pressed_.index : -1, contentFx, tabIndicator_, pressX, pressY);
 
     // SwipeView { clip: true } and the ListView's own clip.
     const auto& streams = data_.streams[tabIndex()];
@@ -473,7 +477,8 @@ void VolumeMixerWidget::drawPopup(cairo_t* cr) {
         } else {
             bg = withAlpha(theme.color("colLayer3"), 0);
         }
-        fillRounded(cr, item, theme.rounding.small, bg);
+        fillRounded(cr, item, theme.rounding.small,
+                    contentFx.color(fxKey(kFxPopupItem, i), bg, theme.animation.elementMoveFast));
         const Color fg = theme.color(isCurrent ? "colOnSecondaryContainer" : "colOnLayer3");
         const TextStyle style = styledText(theme, devices[i].friendly, theme.pixelSize.small);
         drawText(cr, devices[i].friendly, style, {item.x + 12, item.y + 12, item.w - 24, 19}, fg, HAlign::Left, true);

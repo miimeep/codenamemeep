@@ -4,12 +4,17 @@
 
 #include <cairo/cairo.h>
 
+#include <array>
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "bar/layout.h"
 #include "bar/svgicon.h"
+#include "ui/anim.h"
+#include "ui/effects.h"
 #include "ui/paint.h"
 #include "foundation/i18n.h"
 #include "foundation/store.h"
@@ -25,6 +30,22 @@ struct RenderContext {
     std::string leftIconName;  // e.g. "gentoo-symbolic"
 };
 
+// What moves in one bar window; lives and dies with it.
+struct BarAnimations {
+    using Clock = std::chrono::steady_clock;
+
+    TabIndexPair active;       // Workspaces.qml activeIndicator
+    TabIndexPair interaction;  // interactionIndicator (hovered or active cell)
+    // Occupied pills: undirectionalWidth, undirectionalLength, undirectionalOffset.
+    std::vector<std::array<Tween, 3>> occupied;
+    Tween specialBlur;
+    Tween specialLength;
+    bool placed = false;
+    Effects fx;
+
+    bool running(Clock::time_point now) const;
+};
+
 class BarRenderer {
 public:
     explicit BarRenderer(std::filesystem::path iconsDir);
@@ -35,7 +56,8 @@ public:
     TextMeasure measurer() const;
     const TextMeasurer& textMeasurer() const { return textMeasurer_; }
 
-    void render(cairo_t* cr, const BarLayout& layout, const BarInputs& inputs, const RenderContext& ctx);
+    void render(cairo_t* cr, const BarLayout& layout, const BarInputs& inputs, const RenderContext& ctx,
+                BarAnimations& anim, BarAnimations::Clock::time_point now);
 
 private:
     std::filesystem::path iconsDir_;
@@ -44,6 +66,8 @@ private:
     std::string iconName_;
     SvgIcon icon_;
 
+    void drawWorkspaces(cairo_t* cr, const BarLayout& layout, const BarInputs& inputs, const RenderContext& ctx,
+                        BarAnimations& anim, BarAnimations::Clock::time_point now);
     const SvgIcon& icon(const std::string& name);
     void drawIcon(cairo_t* cr, const std::string& name, const Rect& rect, const Color& color);
 };

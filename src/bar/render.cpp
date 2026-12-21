@@ -14,6 +14,16 @@ namespace {
 
 constexpr double kPi = std::numbers::pi;
 
+enum BarFx : unsigned {
+    kFxUtilButton,
+    kFxSidebarButton,  // a: 0 left, 1 right
+    kFxSidebarText,
+    kFxScrollHint,     // a: 0 left, 1 right
+    kFxWorkspaceHover,
+    kFxWorkspacePress,
+    kFxNumbers,        // a: cell
+};
+
 // ClippedFilledCircularProgress with an inverted icon mask.
 void drawClippedCircularProgress(cairo_t* cr, const Rect& r, double value, const Color& primary,
                                  bool lightBleeding, const std::string& icon, const TextStyle& iconStyle) {
@@ -120,14 +130,212 @@ void BarRenderer::drawIcon(cairo_t* cr, const std::string& name, const Rect& rec
     svg.render(cr, rect.x, rect.y, rect.w, rect.h);
 }
 
-void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, const RenderContext& ctx) {
+bool BarAnimations::running(Clock::time_point now) const {
+    for (const auto& cell : occupied) {
+        for (const Tween& t : cell) {
+            if (t.running(now)) return true;
+        }
+    }
+    return active.running(now) || interaction.running(now) || specialBlur.running(now) ||
+           specialLength.running(now) || fx.running();
+}
+
+void BarRenderer::drawWorkspaces(cairo_t* cr, const BarLayout& l, const BarInputs& in, const RenderContext& ctx,
+                                 BarAnimations& anim, BarAnimations::Clock::time_point now) {
     const Theme& theme = ctx.theme;
+    const WorkspaceView& ws = in.workspaces;
+    const double bw = l.workspaceButtonWidth;
+    const double cy = l.workspaces.cy();
+    const int shown = static_cast<int>(l.workspaceCells.size());
+    const double activeSize = bw - l.activeWorkspaceMargin * 2;
+    const AnimationSpec& small = theme.animation.elementMoveSmall;
+    const AnimationSpec& fast = theme.animation.elementMoveFast;
+    const bool wsHovered = in.pointerInside && l.workspaces.contains(in.pointerX, in.pointerY) &&
+                           l.middleCenterGroup.contains(in.pointerX, in.pointerY);
+
+    // ---- Targets
+    const bool activeInRange = ws.activeIndex >= 0 && ws.activeIndex < shown;
+    if (activeInRange) anim.active.moveTo(ws.activeIndex, now);
+    else anim.active.reset();
+    const int interactionIndex = wsHovered ? workspaceHoverIndex(l, in.pointerX) : ws.activeIndex;
+    const bool interactionInRange = interactionIndex >= 0 && interactionIndex < shown;
+    if (interactionInRange) anim.interaction.moveTo(interactionIndex, now);
+    else anim.interaction.reset();
+
+    const auto occupiedAt = [&ws, shown](int i) {
+        return i >= 0 && i < shown && i < static_cast<int>(ws.occupied.size()) && ws.occupied[static_cast<size_t>(i)];
+    };
+    if (anim.occupied.size() != static_cast<size_t>(shown)) {
+        anim.occupied.assign(static_cast<size_t>(shown), {});
+        anim.placed = false;
+    }
+    const auto follow = [&](Tween& t, double target, const AnimationSpec& spec) {
+        if (anim.placed) t.animateTo(target, spec, now);
+        else t.jump(target);
+    };
+    for (int i = 0; i < shown; ++i) {
+        // Over-stretched towards occupied neighbours, so runs join up.
+        const double here = occupiedAt(i);
+        const double before = occupiedAt(i - 1);
+        const double after = occupiedAt(i + 1);
+        auto& [width, length, offset] = anim.occupied[static_cast<size_t>(i)];
+        follow(width, bw * here, small);
+        follow(length, bw * (1 + 0.5 * before + 0.5 * after) * here, small);
+        follow(offset, (here > 0 ? -0.5 * before : 0.5) * bw, small);
+    }
+    follow(anim.specialBlur, ws.specialActive && !wsHovered ? 1 : 0, small);
+    anim.placed = true;
+    // elementMoveSmall overshoots: the scale follows, opacities clamp.
+    const double blur = anim.specialBlur.value(now);
+    const double blurOpacity = std::clamp(blur, 0.0, 1.0);
+
+    // ---- regularWorkspaces
+    cairo_save(cr);
+    if (blurOpacity > 0) {
+        // scale: 1 - 0.08 * specialBlur, blurred and dimmed (approximated by opacity).
+        const double scale = 1 - 0.08 * blur;
+        cairo_rectangle(cr, l.workspaces.x - bw, l.workspaces.y, l.workspaces.w + bw * 2, l.workspaces.h);
+        cairo_clip(cr);  // keeps the group small
+        cairo_translate(cr, l.workspaces.cx(), cy);
+        cairo_scale(cr, scale, scale);
+        cairo_translate(cr, -l.workspaces.cx(), -cy);
+        cairo_push_group(cr);
+    }
+
+    // Occupied pills: one path, so overlapping cells do not add up (the QML
+    // masks one coloured layer with them).
+    bool anyOccupied = false;
+    cairo_save(cr);
+    cairo_rectangle(cr, l.workspaces.x, cy - bw / 2, shown * bw, bw);
+    cairo_clip(cr);
+    cairo_new_path(cr);
+    for (int i = 0; i < shown; ++i) {
+        const auto& [width, length, offset] = anim.occupied[static_cast<size_t>(i)];
+        const double thickness = width.value(now);
+        const double extent = length.value(now);
+        if (thickness <= 0 || extent <= 0) continue;
+        roundedRect(cr, {l.workspaces.x + i * bw + offset.value(now), cy - thickness / 2, extent, thickness},
+                    std::min(thickness, extent) / 2);
+        anyOccupied = true;
+    }
+    if (anyOccupied) {
+        setColor(cr, Color::transparentize(theme.m3("m3secondaryContainer"), 0.4));
+        cairo_fill(cr);
+    }
+    cairo_restore(cr);
+
+    // TrailingIndicator
+    const auto indicatorRect = [&](const TabIndexPair& pair) {
+        const double low = pair.low(now);
+        return Rect{l.workspaces.x + low * bw + l.activeWorkspaceMargin, cy - activeSize / 2,
+                    (pair.high(now) - low) * bw + activeSize, activeSize};
+    };
+    const Color primary = theme.color("colPrimary");
+    const Rect activePill = activeInRange ? indicatorRect(anim.active) : Rect{};
+    if (activeInRange) fillRounded(cr, activePill, activeSize / 2, primary);
+
+    // Interaction indicator: StateOverlay with drag (0.16, always on), hover
+    // (0.08) and press (0.1) layers of colPrimary, each behind a FadeLoader.
+    const double hover = anim.fx.value(fxKey(kFxWorkspaceHover), 0, wsHovered ? 1 : 0, fast);
+    const double press = anim.fx.value(fxKey(kFxWorkspacePress), 0, wsHovered && in.pointerPressed ? 1 : 0, fast);
+    if (interactionInRange) {
+        const Rect r = indicatorRect(anim.interaction);
+        fillRounded(cr, r, activeSize / 2, withAlpha(primary, 0.16));
+        if (hover > 0) fillRounded(cr, r, activeSize / 2, withAlpha(primary, 0.08 * hover));
+        if (press > 0) fillRounded(cr, r, activeSize / 2, withAlpha(primary, 0.1 * press));
+    }
+
+    // Numbers and dots, crossfading.
+    const bool alwaysShowNumbers = ctx.config.getBool("bar.workspaces.alwaysShowNumbers", false);
+    const bool showAppIcons = ctx.config.getBool("bar.workspaces.showAppIcons", true);
+    const bool useNerdFont = ctx.config.getBool("bar.workspaces.useNerdFont", false);
+    const auto drawCell = [&](int i, double numberOpacity, const Color& content) {
+        const size_t idx = static_cast<size_t>(i);
+        const Rect cell = l.workspaceCells[idx];
+        if (numberOpacity > 0) {
+            const std::string& label = l.workspaceLabels[idx];
+            const double px = theme.pixelSize.small - ((static_cast<double>(label.size()) - 1) * (label != "10") * 2);
+            TextStyle style = styledText(theme, label, px);
+            if (useNerdFont) style = {theme.fontFamily.iconNerd, px, ""};
+            drawText(cr, label, style, {cell.x, cy - bw / 2, bw, bw}, withAlpha(content, numberOpacity),
+                     HAlign::Center, false);
+        }
+        if (numberOpacity < 1) {
+            const double d = bw * 0.18;
+            cairo_new_path(cr);
+            cairo_arc(cr, cell.cx(), cy, d / 2, 0, 2 * kPi);
+            setColor(cr, withAlpha(content, 1 - numberOpacity));
+            cairo_fill(cr);
+        }
+    };
+    const Color onPrimary = theme.color("colOnPrimary");
+    for (int i = 0; i < shown; ++i) {
+        const size_t idx = static_cast<size_t>(i);
+        const bool hasWindow = idx < in.workspaceHasWindow.size() && in.workspaceHasWindow[idx];
+        bool showingNumbers = false;
+        if (in.superHeld) showingNumbers = true;
+        else if (in.screenLocked) showingNumbers = false;
+        else if (alwaysShowNumbers && (!showAppIcons || !hasWindow)) showingNumbers = true;
+        const double numbers = std::clamp(
+            anim.fx.value(fxKey(kFxNumbers, idx), 0, showingNumbers ? 1 : 0, fast), 0.0, 1.0);
+        // Colorizer: colOnPrimary wherever the (moving) active indicator is.
+        const double left = l.workspaceCells[idx].x + l.activeWorkspaceMargin;
+        const double right = left + activeSize;
+        const bool covered = activeInRange && activePill.x <= left + 0.01 && activePill.right() >= right - 0.01;
+        const bool touched = activeInRange && activePill.x < right && activePill.right() > left;
+        if (!covered) {
+            drawCell(i, numbers, theme.color(occupiedAt(i) ? "colOnSecondaryContainer" : "colOnLayer1Inactive"));
+        }
+        if (covered) {
+            drawCell(i, numbers, onPrimary);
+        } else if (touched) {
+            cairo_save(cr);
+            cairo_new_path(cr);
+            roundedRect(cr, activePill, activeSize / 2);
+            cairo_clip(cr);
+            drawCell(i, numbers, onPrimary);
+            cairo_restore(cr);
+        }
+    }
+
+    if (blurOpacity > 0) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, 1 - 0.55 * blurOpacity);
+    }
+    cairo_restore(cr);
+
+    // ---- Special workspace pill (a FadeLoader: scale 0.8 + 0.2 * specialBlur)
+    if (blurOpacity > 0) {
+        const TextStyle style = styledText(theme, ws.specialName, bw * 0.5);
+        const double length = measure(ws.specialName, style).width + activeSize;
+        if (anim.specialLength.to <= 0) anim.specialLength.jump(length);
+        else anim.specialLength.animateTo(length, theme.animation.elementMoveEnter, now);
+        const double scale = 0.8 + 0.2 * blur;
+        const Rect pill = centeredIn(l.workspaces, anim.specialLength.value(now), activeSize);
+        cairo_save(cr);
+        cairo_translate(cr, pill.cx(), pill.cy());
+        cairo_scale(cr, scale, scale);
+        cairo_translate(cr, -pill.cx(), -pill.cy());
+        fillRounded(cr, pill, activeSize / 2, withAlpha(primary, blurOpacity));
+        drawText(cr, ws.specialName, style, pill, withAlpha(onPrimary, blurOpacity), HAlign::Center, false);
+        cairo_restore(cr);
+    } else if (!anim.specialBlur.running(now)) {
+        anim.specialLength.jump(0);  // unloaded
+    }
+}
+
+void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, const RenderContext& ctx,
+                         BarAnimations& anim, BarAnimations::Clock::time_point now) {
+    const Theme& theme = ctx.theme;
+    Effects& fx = anim.fx;
+    fx.begin(now);
     cairo_save(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     if (!l.visible) {
+        fx.end();
         cairo_restore(cr);
         return;
     }
@@ -185,99 +393,7 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
         }
     }
 
-    // ---- Workspaces
-    {
-        const WorkspaceView& ws = in.workspaces;
-        const double bw = l.workspaceButtonWidth;
-        const double cy = l.workspaces.cy();
-        const bool wsHovered = hovered(l.workspaces) && hovered(l.middleCenterGroup);
-        const double specialBlur = (ws.specialActive && !wsHovered) ? 1 : 0;
-        const int shown = static_cast<int>(l.workspaceCells.size());
-
-        cairo_save(cr);
-        if (specialBlur > 0) {
-            // scale: 1 - 0.08 * specialBlur, blurred and dimmed (approximated by opacity).
-            cairo_translate(cr, l.workspaces.cx(), cy);
-            cairo_scale(cr, 0.92, 0.92);
-            cairo_translate(cr, -l.workspaces.cx(), -cy);
-            cairo_push_group(cr);
-        }
-
-        // Occupied pills: neighbouring occupied cells merge into one pill.
-        const Color occupiedColor = Color::transparentize(theme.m3("m3secondaryContainer"), 0.4);
-        for (int i = 0; i < shown;) {
-            if (i >= static_cast<int>(ws.occupied.size()) || !ws.occupied[static_cast<size_t>(i)]) {
-                ++i;
-                continue;
-            }
-            int j = i;
-            while (j + 1 < shown && j + 1 < static_cast<int>(ws.occupied.size()) && ws.occupied[static_cast<size_t>(j + 1)]) ++j;
-            const Rect pill{l.workspaces.x + i * bw, cy - bw / 2, (j - i + 1) * bw, bw};
-            fillRounded(cr, pill, bw / 2, occupiedColor);
-            i = j + 1;
-        }
-
-        const double activeSize = bw - l.activeWorkspaceMargin * 2;
-        const auto indicatorRect = [&](int index) {
-            return Rect{l.workspaces.x + index * bw + l.activeWorkspaceMargin, cy - activeSize / 2, activeSize, activeSize};
-        };
-        const bool activeInRange = ws.activeIndex >= 0 && ws.activeIndex < shown;
-        if (activeInRange) fillRounded(cr, indicatorRect(ws.activeIndex), activeSize / 2, theme.color("colPrimary"));
-
-        // Interaction indicator: StateOverlay with drag (0.16, always on),
-        // hover (0.08) and press (0.1) layers of colPrimary.
-        const int interactionIndex = wsHovered ? workspaceHoverIndex(l, in.pointerX) : ws.activeIndex;
-        if (interactionIndex >= 0 && interactionIndex < shown) {
-            const Rect r = indicatorRect(interactionIndex);
-            const Color primary = theme.color("colPrimary");
-            fillRounded(cr, r, activeSize / 2, withAlpha(primary, 0.16));
-            if (wsHovered) fillRounded(cr, r, activeSize / 2, withAlpha(primary, 0.08));
-            if (wsHovered && in.pointerPressed) fillRounded(cr, r, activeSize / 2, withAlpha(primary, 0.1));
-        }
-
-        const bool alwaysShowNumbers = ctx.config.getBool("bar.workspaces.alwaysShowNumbers", false);
-        const bool showAppIcons = ctx.config.getBool("bar.workspaces.showAppIcons", true);
-        const bool useNerdFont = ctx.config.getBool("bar.workspaces.useNerdFont", false);
-        for (int i = 0; i < shown; ++i) {
-            const size_t idx = static_cast<size_t>(i);
-            const bool occupied = idx < ws.occupied.size() && ws.occupied[idx];
-            const bool hasWindow = idx < in.workspaceHasWindow.size() && in.workspaceHasWindow[idx];
-            Color content = theme.color(occupied ? "colOnSecondaryContainer" : "colOnLayer1Inactive");
-            if (activeInRange && i == ws.activeIndex) content = theme.color("colOnPrimary");  // Colorizer
-            const Rect cell = l.workspaceCells[idx];
-            bool showingNumbers = false;
-            if (in.superHeld) showingNumbers = true;
-            else if (in.screenLocked) showingNumbers = false;
-            else if (alwaysShowNumbers && (!showAppIcons || !hasWindow)) showingNumbers = true;
-            if (showingNumbers) {
-                const std::string& label = l.workspaceLabels[idx];
-                const double px = theme.pixelSize.small - ((static_cast<double>(label.size()) - 1) * (label != "10") * 2);
-                TextStyle style = styledText(theme, label, px);
-                if (useNerdFont) style = {theme.fontFamily.iconNerd, px, ""};
-                drawText(cr, label, style, {cell.x, cy - bw / 2, bw, bw}, content, HAlign::Center, false);
-            } else {
-                const double d = bw * 0.18;
-                cairo_new_path(cr);
-                cairo_arc(cr, cell.cx(), cy, d / 2, 0, 2 * kPi);
-                setColor(cr, content);
-                cairo_fill(cr);
-            }
-        }
-
-        if (specialBlur > 0) {
-            cairo_pop_group_to_source(cr);
-            cairo_paint_with_alpha(cr, 0.45);
-        }
-        cairo_restore(cr);
-
-        if (specialBlur > 0) {
-            const TextStyle style = styledText(theme, ws.specialName, bw * 0.5);
-            const double tw = measure(ws.specialName, style).width;
-            const Rect pill = centeredIn(l.workspaces, tw + activeSize, activeSize);
-            fillRounded(cr, pill, activeSize / 2, theme.color("colPrimary"));
-            drawText(cr, ws.specialName, style, pill, theme.color("colOnPrimary"), HAlign::Center, false);
-        }
-    }
+    drawWorkspaces(cr, l, in, ctx, anim, now);
 
     // ---- Clock (RowLayout centred, spacing 4)
     {
@@ -303,10 +419,12 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
     // ---- UtilButtons (CircleUtilButton = RippleButton, radius rounding.small)
     if (l.utilVisible) {
         for (const UtilButton& button : l.utilButtonList) {
-            if (hovered(button.rect)) {
-                fillRounded(cr, button.rect, theme.rounding.small,
-                            theme.color(in.pointerPressed ? "colLayer1Active" : "colLayer1Hover"));
-            }
+            const Color hover = theme.color("colLayer1Hover");
+            const Color rest = Color::transparentize(hover, 1);
+            fx.rippleButton(cr, fxKey(kFxUtilButton, static_cast<size_t>(button.kind)), button.rect,
+                            theme.rounding.small, rest, hovered(button.rect) ? hover : rest,
+                            theme.color("colLayer1Active"), button.rect.contains(in.pressX, in.pressY), in.pressX,
+                            in.pressY, theme);
             const std::string symbol = utilSymbol(button.kind, in, theme.m3colors.darkmode);
             drawText(cr, symbol, materialSymbol(theme, theme.pixelSize.large, utilFill(button.kind)), button.rect,
                      theme.color("colOnLayer2"), HAlign::Center, false);
@@ -340,29 +458,50 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
         cairo_paint(cr);
     }
 
-    // ---- ScrollHints (revealed while the side's mouse area is hovered;
+    // ---- ScrollHints (Revealers, open while the side's mouse area is hovered;
     // below the side's row). Column of three 14 px symbols, spacing -5.
     const auto scrollHint = [&](const Rect& side, bool left, const std::string& icon) {
-        if (!hovered(side)) return;
-        const TextStyle style = materialSymbol(theme, 14, 0);
         const double w = 14;
+        const double shown = std::min(
+            w, fx.value(fxKey(kFxScrollHint, left ? 0 : 1), 0, hovered(side) ? w : 0, theme.animation.elementMoveEnter));
+        if (shown <= 0) return;
+        const TextStyle style = materialSymbol(theme, 14, 0);
         const double symbolH = textMeasurer_.lineHeight(style);  // Qt: 17 at 14 px
         const double h = symbolH * 3 - 10;
-        const double x = left ? side.x : side.right() - w;
+        // The column keeps to the Revealer's inner edge and is clipped by it.
+        const double clipX = left ? side.x : side.right() - shown;
+        const double x = left ? side.x + shown - w : clipX;
         const double y = side.y + side.h / 2 - h / 2;
         const Color c = theme.color("colSubtext");
         const char* names[3] = {"keyboard_arrow_up", icon.c_str(), "keyboard_arrow_down"};
+        cairo_save(cr);
+        if (shown < w) {
+            cairo_rectangle(cr, clipX, side.y, shown, side.h);
+            cairo_clip(cr);
+        }
         for (int i = 0; i < 3; ++i) {
             drawText(cr, names[i], style, {x, y + i * (symbolH - 5), w, symbolH}, c, HAlign::Left, false);
         }
+        cairo_restore(cr);
     };
     scrollHint(l.leftSide, true, in.gamma == 100 ? "light_mode" : "wb_twilight");
     scrollHint(l.rightSide, false, "volume_up");
 
+    // The two sidebar RippleButtons; `toggled` also changes over IPC, so their
+    // colour is followed all the time.
+    const auto sidebarButton = [&](const Rect& button, const Rect& side, bool toggled, size_t index) {
+        fillRounded(cr, button, theme.rounding.full,
+                    fx.color(fxKey(kFxSidebarButton, index),
+                             sidebarButtonColor(theme, toggled, hovered(button), hovered(side)),
+                             theme.animation.elementMoveFast));
+        fx.ripple(cr, fxKey(kFxSidebarButton, index), button, theme.rounding.full,
+                  theme.color(toggled ? "colSecondaryContainerActive" : "colLayer1Active"),
+                  button.contains(in.pressX, in.pressY), in.pressX, in.pressY, theme);
+    };
+
     // ---- Left side: sidebar button + active window
     if (l.leftButtonVisible) {
-        fillRounded(cr, l.leftButton, theme.rounding.full,
-                    sidebarButtonColor(theme, in.sidebarLeftOpen, hovered(l.leftButton), hovered(l.leftSide)));
+        sidebarButton(l.leftButton, l.leftSide, in.sidebarLeftOpen, 0);
         drawIcon(cr, ctx.leftIconName, l.leftButtonIcon, theme.color("colOnLayer0"));
     }
     if (l.activeWindowVisible) {
@@ -384,14 +523,17 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
 
     // ---- Right side: sidebar button with indicators
     {
-        fillRounded(cr, l.rightButton, theme.rounding.full,
-                    sidebarButtonColor(theme, in.sidebarRightOpen, hovered(l.rightButton), hovered(l.rightSide)));
-        const Color colText = in.sidebarRightOpen ? theme.m3("m3onSecondaryContainer") : theme.color("colOnLayer0");
+        sidebarButton(l.rightButton, l.rightSide, in.sidebarRightOpen, 1);
+        const Color colText = fx.color(
+            fxKey(kFxSidebarText),
+            in.sidebarRightOpen ? theme.m3("m3onSecondaryContainer") : theme.color("colOnLayer0"),
+            theme.animation.elementMoveFast);
         for (const Indicator& indicator : l.indicators) {
             drawText(cr, indicator.text, indicator.style, indicator.rect, colText, HAlign::Center, false);
         }
     }
 
+    fx.end();
     cairo_restore(cr);
 }
 

@@ -78,7 +78,7 @@ endif
 ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
   'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
-  'src/ui/anim.cpp'),
+  'src/ui/anim.cpp', 'src/ui/effects.cpp'),
   dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, giflib],
   include_directories: include_directories('src'),
 )
@@ -267,3 +267,10 @@ settings_test = executable('settings-test',
   cpp_args: foundation_args,
 )
 test('settings', settings_test)
+
+anim_test = executable('anim-test',
+  'tests/anim_test.cpp',
+  dependencies: [bar_dep, sidebar_dep],
+  cpp_args: ['-DCODENAMEME_SOURCE_ROOT="@0@"'.format(meson.project_source_root())],
+)
+test('anim', anim_test)

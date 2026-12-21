@@ -93,7 +93,7 @@ needed because the system does not ship the `wlr-protocols` package here.
    notification unread count (Module 17), power-profiles via D-Bus (uses
    `powerprofilesctl` if present), brightness scroll (done in Module 10), bar
    popups/tooltips, workspace app icons (Module 18), weather (`bar.weather.enable`),
-   animations (Module 13), vertical bar, OSK layout write-back.
+   animations (done in Module 13), vertical bar, OSK layout write-back.
 
    Verification: `meson setup --reconfigure build && ninja -C build` with zero warnings;
    `meson test -C build --print-errorlogs` passes (foundation, bar).
@@ -162,8 +162,8 @@ needed because the system does not ship the `wlr-protocols` package here.
        about 1.1 MB per buffer at the same visible result.
    - Deferred:
      - Tab pages (Anime: Modules 4–5; Converter: Modules 6–8) and SwipeView drag.
-     - Animations (ripple, indicator slide, width Behavior); Hyprland's layer animation
-       covers open and close.
+     - Animations (ripple, indicator slide, width Behavior): done in Module 13.
+       Hyprland's layer animation covers open and close.
      - Pointing-hand cursor (cursor-shape-v1) and key repeat (needed only once text
        fields exist; will use timerfd).
      - Global shortcuts (done in Module 12).
@@ -312,8 +312,8 @@ needed because the system does not ship the `wlr-protocols` package here.
        preview download is a transient curl process. Preview files stay on disk until the
        next daemon run.
    - Deviations and approximations:
-     - No ripple, bounce or shape-morph animations: the loading indicator leaps between
-       shapes instead of morphing.
+     - No bounce or shape-morph animations: the loading indicator leaps between
+       shapes instead of morphing. Ripples and hover fades: done in Module 13.
      - The wheel flick is applied at once, not animated.
      - No text selection or copy in messages.
      - The cursor stops blinking after 10 s idle.
@@ -393,8 +393,9 @@ needed because the system does not ship the `wlr-protocols` package here.
        MP3 can disappear if ffmpeg finishes first. Here the lame check is done first.
      - **Quitting:** quitting ends the conversion's whole process group; Quickshell leaves
        ffmpeg orphaned.
-     - **Animations:** none for the colour, radius and opacity Behaviors. The
-       pointing-hand cursor is still deferred (as in Module 3).
+     - **Animations:** button colours and radii are animated since Module 13; the
+       other Behaviors are not. The pointing-hand cursor is still deferred (as in
+       Module 3).
    - Verified live (scratch config and state):
      - Screenshots and pixel extents of the idle and converting states match the QML
        within 1 px; text still sits 1 px low, the known Module 5 follow-up.
@@ -495,8 +496,8 @@ needed because the system does not ship the `wlr-protocols` package here.
        start a second one whose exit would clobber the new state.
      - **`setsid`:** dropped from the GIF splitter, since `ChildProcess` already leads
        its own process group. Cancel and quit end the whole group, Real-ESRGAN included.
-     - **Animations:** none for the Behaviors (colour, radius, opacity, popup
-       enter/exit), and no drag-to-flick scrolling. The pointing-hand cursor is still
+     - **Animations:** button colours and radii are animated since Module 13. None
+       for the opacity Behaviors and popup enter/exit, and no drag-to-flick scrolling. The pointing-hand cursor is still
        deferred.
      - **Fields:** no text selection or clipboard paste. Tab moves between X and Y.
      - **GIF previews:** first frame only. The QML's AnimatedImage plays the GIF.
@@ -604,8 +605,8 @@ needed because the system does not ship the `wlr-protocols` package here.
        - The reset timer does not drop the indicator to idle mid-encode.
      - **`setsid`:** dropped, since `ChildProcess` leads its own group. Cancel and quit
        end bash and both ffmpeg passes, as the QML's `kill -TERM -- -pid` does.
-     - **Animations:** none for the Behaviors (colours, opacity, the progress value, the
-       slider's SmoothedAnimation, the handle width). The pointing-hand cursor is still
+     - **Animations:** button colours are animated since Module 13. None for opacity,
+       the progress value, the slider's SmoothedAnimation and the handle width. The pointing-hand cursor is still
        deferred.
      - **Size field:** no selection or paste (as in Module 7).
    - Verified live (scratch daemon with scratch XDG dirs. The live `qs` was not touched;
@@ -742,9 +743,8 @@ needed because the system does not ship the `wlr-protocols` package here.
        namespaced to `/tmp/codenamemeep/media/images`, like the other caches.
      - IPC: `overlay toggle|open|close|state|widget ID|center ID`.
    - **Deviations / deferred:**
-     - No animations: the 1.08→1 opening zoom, scrim and taskbar fades, the x/y
-       Behaviors (center, release) and the ripple expansion (the ripple colour fills a
-       held button).
+     - No animation for the x/y Behaviors (center, release). The 1.08→1 opening zoom,
+       scrim and taskbar fades and ripples: done in Module 13.
      - Cursor shapes (resize diagonals, open/closed hand) are deferred, as in earlier
        modules.
      - Title button hover tooltips ("Center", "Pin", …) were deferred; added in 9b.
@@ -1016,7 +1016,7 @@ needed because the system does not ship the `wlr-protocols` package here.
     - **Deviations:**
       - No OSD: the brightness/gamma indicators and `onMovedAway` →
         `osdBrightnessOpen` have no module in this plan.
-      - No ScrollHint reveal animation. Its 500 ms "Scroll to change …" tooltip
+      - The ScrollHint reveal animates since Module 13. Its 500 ms "Scroll to change …" tooltip
         waits with the other bar tooltips.
       - Non-DDC brightness skips the 200 ms Behavior animation and writes the
         final value once.
@@ -1144,8 +1144,7 @@ needed because the system does not ship the `wlr-protocols` package here.
       key such as `about`, or an index). Also `settings page PAGE`,
       `settings toggle|close|state`, and `sysinfo`.
     - **Deviations:**
-      - Hover and press colours change at once; the QML animates them
-        (elementMoveFast).
+      - Hover and press colours changed at once; animated since Module 13.
       - The rail's expand/collapse runs every transition on one elementMoveFast
         progress. The QML's itemBackground width uses elementMove.
       - No Flickable mouse-drag flicking, no keyboard focus chain (Tab between
@@ -1376,20 +1375,75 @@ Audit findings that several modules rely on:
       - 0 CPU ticks over 5 s idle, 1 thread.
       - New fds only while waiting for qs (one pidfd each, at most 8); none once
         registered. No timers except the one-shot grace deadline.
-13. **Animation core and first retrofits.** Before more surfaces are added.
-    - A small `Animator` over the Module 11 `Tween`s, with QEasingCurve BezierSpline
-      and Appearance durations. It requests `wl_surface_frame` only while a tween on
-      that surface runs, so there is no frame callback, timer or CPU at rest
-      (measure 0 ticks idle).
-    - Retrofits, matching the QML's Behaviors and durations:
-      - Bar workspaces: the active pill's position/width (`elementMoveFast`) and the
-        hover state layers.
-      - Left sidebar: the tab switch between Anime and Converter (SwipeView
-        `currentIndex` slide) and the open/close slide.
-      - Hover/press colour animations on RippleButton (the deviation noted in
-        Modules 9 and 11).
-    - Memory: no per-frame allocations (layouts reused); verify RSS stays flat over
-      100 animated transitions.
+13. **Animation core and first retrofits.** DONE.
+    - **Core** (`src/ui/anim`, new `src/ui/effects`):
+      - `Tween` gained Qt's OutSine and InOutQuad next to BezierSpline.
+        `TabIndexPair` is AnimatedTabIndexPair.qml.
+      - `Effects` holds a window's hover fades and ripples, keyed per control. An
+        entry exists only while its control is drawn and away from rest, so the
+        store is bounded by what is on screen.
+      - Each draw takes `now` once and asks for another frame only if something
+        still runs then. No timer: the pace is `wl_surface_frame`. The settings
+        window's 16 ms poll timeout is gone too.
+    - **Curves and durations, from the QML:**
+
+      | What | QML | Value |
+      |---|---|---|
+      | Workspace active and hover pills, tab indicators | AnimatedTabIndexPair | 100/300 ms OutSine |
+      | Occupied pills, special-workspace dimming | elementMoveSmall | 350 ms |
+      | Special pill length, ScrollHint reveal | elementMoveEnter | 400 ms |
+      | Anime ↔ Converter | SwipeView, spacing 10 | 250 ms InOutQuad |
+      | Sidebar `extend` width | elementMove | 500 ms |
+      | Button colour and radius, tab icon fill | elementMoveFast | 200 ms |
+      | Ripple | RippleButton.qml | 1200 ms out, 2400 ms fade, standardDecel |
+      | Overlay opening zoom 1.08→1 | elementMoveEnter | 400 ms |
+      | Overlay scrim and taskbar | elementMoveFast | 200 ms |
+
+      - This entry used to say `elementMoveFast` for the active pill; the source
+        says OutSine. The SwipeView curve was checked against an offscreen Qt
+        SwipeView (61.60 px at 64 ms of 470).
+    - **Sidebar and bar open/close:** the QML has no slide of its own. Hyprland's
+      layer rules slide `quickshell:sidebarLeft` and `quickshell:bar`, and the
+      daemon uses those namespaces, so it gets the same slide. A second one here
+      would double it. `quickshell:overlay` is `no_anim`: its zoom and fade are ours.
+    - **No off-screen surfaces:** both sidebar pages are drawn clipped into the
+      one buffer while sliding. The overlay zoom is a temporary `wp_viewport` per
+      part, with no redraw per step.
+    - **Fixed while testing:** after the zoom, Hyprland left a strip of the scaled
+      edge beside a part (8 of 10 opens). Parts now repaint once when the viewport
+      goes (0 of 10).
+    - **Deviations:**
+      - Not animated yet: GroupButton's click bounce, ScrollToBottom, the bar's
+        muted-icon Revealers, popup fades and the combo arrow, overlay x/y
+        Behaviors, the converters' preview, progress and slider Behaviors.
+      - The special workspace's blur is only an opacity change.
+      - The icon FILL axis crossfades outline and filled glyphs instead of making
+        a font instance per step.
+      - A press shorter than one frame may show no ripple.
+    - **Tests:** new `anim` suite: curves, `Effects` bounds, sidebar motion, and a
+      bar whose settled frame is byte-identical to a still one. 14 suites pass.
+    - **Live** (nested Hyprland on a headless 60 Hz output, `WAYLAND_DEBUG`): 20
+      frame requests for a workspace switch, 13 for a hover, 1 every 2 s idle with the
+      bar (resource readings), as before.
+    - **Memory** (debug build, kB):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Idle, bar disabled, nothing opened | 13,116 | 1,344 |
+      | Idle, bar shown, sidebar opened once | 32,840 | 7,188 |
+      | Animating (workspace switches and hover) | 32,840 | 7,992 |
+      | Idle again, after 25 and after 100 transitions | 32,840 | 7,188 |
+      | Module 12, same script, idle before / after 100 | 32,872 / 32,740 | 7,304 / 7,172 |
+
+      - Sidebar: 7,852 anonymous after 8 page slides, 7,868 after 50 and after 6
+        width changes; 7,312 once closed.
+      - CPU at rest: 0 ticks in 5 s with the bar disabled, also after the overlay
+        or sidebar closed; 1–2 ticks with the bar (its resource readings).
+    - **CPU while animating:** every frame repaints the whole bar, about 4.4 ms at
+      1920 px (release build; mostly Cairo and Pango). 100 workspace+hover changes
+      cost 3.9 s of CPU, against 1.3 s in Module 12 (debug build), which drew one
+      frame each. A higher refresh rate costs more. Follow-up: repaint only the
+      moving section.
 14. **Wallpaper.** `modules/ii/background/Background.qml`: qs draws the wallpaper
     itself (`quickshell:background`, Bottom layer, `ExclusionMode.Ignore`,
     PreserveAspectCrop). Videos are played by `mpvpaper`, started by `switchwall.sh`,

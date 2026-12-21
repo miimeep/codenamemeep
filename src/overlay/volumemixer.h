@@ -126,6 +126,7 @@ private:
     double pointerX_ = 0;
     double pointerY_ = 0;
     HitResult pressed_;
+    TabIndexPair tabIndicator_;
     double sliderValue_ = 0;  // while dragging
     int sentPercent_ = -1;
     double scrollGrab_ = 0;   // the handle offset under the pointer
