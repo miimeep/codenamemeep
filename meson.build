@@ -82,9 +82,11 @@ endif
 ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
   'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
-  'src/ui/anim.cpp', 'src/ui/effects.cpp', 'src/ui/cover.cpp'),
+  'src/ui/anim.cpp', 'src/ui/effects.cpp', 'src/ui/cover.cpp', 'src/ui/blur.cpp'),
   dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, libpng, giflib],
   include_directories: include_directories('src'),
+  # Its pixel loops (blur, image scaling) run within animation frames.
+  override_options: ['optimization=2'],
 )
 
 ui_dep = declare_dependency(
@@ -119,6 +121,7 @@ bar_sources = files(
   'src/bar/render.cpp',
   'src/bar/svgicon.cpp',
   'src/bar/system.cpp',
+  'src/bar/workspaceicons.cpp',
 )
 
 bar_lib = static_library('bar',
@@ -152,7 +155,7 @@ overlay_lib = static_library('overlay',
   files('src/overlay/overlay.cpp', 'src/overlay/overlay_render.cpp', 'src/overlay/floatingimage.cpp',
         'src/overlay/widgets.cpp', 'src/overlay/util.cpp', 'src/overlay/crosshair.cpp',
         'src/overlay/recorder.cpp', 'src/overlay/resources.cpp', 'src/overlay/notes.cpp',
-        'src/overlay/volumemixer.cpp', 'src/overlay/appicons.cpp'),
+        'src/overlay/volumemixer.cpp', 'src/overlay/appicons.cpp', 'src/overlay/fuzzysort.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )

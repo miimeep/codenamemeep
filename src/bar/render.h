@@ -13,6 +13,7 @@
 
 #include "bar/layout.h"
 #include "bar/svgicon.h"
+#include "bar/workspaceicons.h"
 #include "ui/anim.h"
 #include "ui/effects.h"
 #include "ui/paint.h"
@@ -28,6 +29,8 @@ struct RenderContext {
     const SettingsStore& config;
     std::time_t now;
     std::string leftIconName;  // e.g. "gentoo-symbolic"
+    WorkspaceIcons* icons = nullptr;  // without it, no app icons
+    int scale = 1;                    // of the output
 };
 
 // What moves in one bar window; lives and dies with it.
@@ -38,6 +41,7 @@ struct BarAnimations {
     TabIndexPair interaction;  // interactionIndicator (hovered or active cell)
     // Occupied pills: undirectionalWidth, undirectionalLength, undirectionalOffset.
     std::vector<std::array<Tween, 3>> occupied;
+    std::vector<std::string> iconClass;  // per cell, kept while its icon fades out
     Tween specialBlur;
     Tween specialLength;
     bool placed = false;
@@ -66,6 +70,8 @@ private:
     std::string iconName_;
     SvgIcon icon_;
 
+    void drawWorkspaceIcons(cairo_t* cr, const BarLayout& layout, const BarInputs& inputs, const RenderContext& ctx,
+                            BarAnimations& anim);
     void drawWorkspaces(cairo_t* cr, const BarLayout& layout, const BarInputs& inputs, const RenderContext& ctx,
                         BarAnimations& anim, BarAnimations::Clock::time_point now);
     const SvgIcon& icon(const std::string& name);

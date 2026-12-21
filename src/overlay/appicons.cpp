@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "bar/process.h"
+#include "overlay/fuzzysort.h"
 
 namespace codenamemeep {
 
@@ -105,6 +106,29 @@ std::vector<fs::path> environmentDataDirs(const fs::path& home) {
     return dirs;
 }
 
+// KIconColors::stylesheet() for the palette of kdeglobals; empty without one.
+// Values are #rrggbb or r,g,b.
+std::string schemeStyle(std::map<std::string, std::map<std::string, std::string>>& globals) {
+    auto& window = globals["Colors:Window"];
+    auto& selection = globals["Colors:Selection"];
+    if (window["ForegroundNormal"].empty() || selection["BackgroundNormal"].empty()) return {};
+    std::string css;
+    const auto rule = [&css](const char* name, const std::string& value) {
+        const bool plain = !value.empty() && value.find_first_not_of("#0123456789abcdefABCDEF,") == std::string::npos;
+        if (plain) css += std::string(".ColorScheme-") + name + "{color:" + (value[0] == '#' ? value : "rgb(" + value + ")") + ";}";
+    };
+    rule("Text", window["ForegroundNormal"]);
+    rule("Background", window["BackgroundNormal"]);
+    rule("Highlight", selection["BackgroundNormal"]);
+    rule("HighlightedText", selection["ForegroundNormal"]);
+    rule("PositiveText", window["ForegroundPositive"]);
+    rule("NeutralText", window["ForegroundNeutral"]);
+    rule("NegativeText", window["ForegroundNegative"]);
+    rule("ActiveText", window["ForegroundActive"]);
+    rule("Accent", selection["BackgroundNormal"]);
+    return css;
+}
+
 }  // namespace
 
 std::string desktopEntryIcon(const std::string& id, const fs::path& home) {
@@ -120,9 +144,12 @@ std::string desktopEntryIcon(const std::string& id, const fs::path& home) {
 AppIconResolver AppIconResolver::fromEnvironment(const fs::path& home, const fs::path& configHome) {
     std::vector<fs::path> dirs = environmentDataDirs(home);
     // QT_QPA_PLATFORMTHEME=kde: the icon theme of kdeglobals.
-    std::string theme = readIni(configHome / "kdeglobals")["Icons"]["Theme"];
+    auto globals = readIni(configHome / "kdeglobals");
+    std::string theme = globals["Icons"]["Theme"];
     if (theme.empty()) theme = "breeze";
-    return AppIconResolver(std::move(dirs), home, theme);
+    AppIconResolver resolver(std::move(dirs), home, theme);
+    resolver.svgStyle_ = schemeStyle(globals);
+    return resolver;
 }
 
 void AppIconResolver::loadEntries() {
@@ -139,16 +166,18 @@ void AppIconResolver::loadEntries() {
             const fs::path& p = it->path();
             if (p.extension() != ".desktop") continue;
             // The desktop file id: the relative path with '/' -> '-'.
-            std::string id = fs::relative(p, apps, ec).replace_extension().string();
+            std::string id = p.lexically_relative(apps).replace_extension().string();
             std::replace(id.begin(), id.end(), '/', '-');
             if (std::find(seen.begin(), seen.end(), id) != seen.end()) continue;  // earlier dirs win
             seen.push_back(id);
             auto ini = readIni(p);
             auto& group = ini["Desktop Entry"];
-            if (group["NoDisplay"] == "true" && group["Icon"].empty()) continue;
-            entries_.push_back({id, group["Name"], group["Icon"], group["StartupWMClass"]});
+            entries_.push_back({id, group["Name"], group["Icon"], group["StartupWMClass"], group["NoDisplay"] == "true"});
         }
     }
+    // Equal fuzzy scores go to the first entry. The order of the QML's list is not
+    // documented; descending ids gave its result in all but one tie (libreoffice).
+    std::sort(entries_.begin(), entries_.end(), [](const Entry& x, const Entry& y) { return x.id > y.id; });
 }
 
 const AppIconResolver::Entry* AppIconResolver::byId(const std::string& id) {
@@ -165,19 +194,28 @@ const AppIconResolver::Entry* AppIconResolver::byId(const std::string& id) {
 
 const AppIconResolver::Entry* AppIconResolver::heuristicLookup(const std::string& name) {
     if (const Entry* e = byId(name)) return e;
+    for (const Entry& e : entries_) {
+        if (e.startupClass == name) return &e;
+    }
     const std::string l = lower(name);
     for (const Entry& e : entries_) {
         if (!e.startupClass.empty() && lower(e.startupClass) == l) return &e;
     }
-    for (const Entry& e : entries_) {
-        if (lower(e.name) == l) return &e;
-    }
-    for (const Entry& e : entries_) {
-        const std::string id = lower(e.id);
-        const size_t dot = id.rfind('.');
-        if (dot != std::string::npos && id.substr(dot + 1) == l) return &e;
-    }
     return nullptr;
+}
+
+std::optional<std::string> AppIconResolver::fuzzyIcon(const std::string& str, bool byName) {
+    loadEntries();
+    std::vector<std::string> targets;
+    std::vector<const Entry*> shown;  // DesktopEntries.applications
+    for (const Entry& e : entries_) {
+        if (e.noDisplay) continue;
+        targets.push_back((byName ? e.name : e.icon) + " ");
+        shown.push_back(&e);
+    }
+    const int best = fuzzyBest(str, targets);
+    if (best < 0 || !iconExists(shown[static_cast<size_t>(best)]->icon)) return std::nullopt;
+    return shown[static_cast<size_t>(best)]->icon;
 }
 
 const AppIconResolver::Theme* AppIconResolver::loadTheme(const std::string& name) {
@@ -218,17 +256,8 @@ const AppIconResolver::Theme* AppIconResolver::loadTheme(const std::string& name
     return &*themes_[name];
 }
 
-std::optional<fs::path> AppIconResolver::lookup(const std::string& name, int size) {
-    if (name.empty()) return std::nullopt;
+std::optional<fs::path> AppIconResolver::lookupThemed(const std::string& name, int size) {
     std::error_code ec;
-    if (name[0] == '/') {
-        if (fs::exists(name, ec)) return fs::path(name);
-        return std::nullopt;
-    }
-    const std::string key = name + "@" + std::to_string(size);
-    auto cached = lookups_.find(key);
-    if (cached != lookups_.end()) return cached->second;
-
     std::optional<fs::path> result;
     std::vector<std::string> queue{theme_};
     std::vector<std::string> visited;
@@ -254,6 +283,25 @@ std::optional<fs::path> AppIconResolver::lookup(const std::string& name, int siz
         }
         for (const std::string& parent : theme->inherits) queue.push_back(parent);
         if (qi + 1 == queue.size() && themeName != "hicolor") queue.push_back("hicolor");
+    }
+    return result;
+}
+
+std::optional<fs::path> AppIconResolver::lookup(const std::string& name, int size) {
+    if (name.empty()) return std::nullopt;
+    std::error_code ec;
+    if (name[0] == '/') {
+        if (fs::exists(name, ec)) return fs::path(name);
+        return std::nullopt;
+    }
+    const std::string key = name + "@" + std::to_string(size);
+    auto cached = lookups_.find(key);
+    if (cached != lookups_.end()) return cached->second;
+
+    // The theme and its parents; then, as Qt does, the name cut at its last dash.
+    std::optional<fs::path> result = lookupThemed(name, size);
+    for (size_t dash = name.rfind('-'); !result && dash != std::string::npos && dash > 0; dash = name.rfind('-', dash - 1)) {
+        result = lookupThemed(name.substr(0, dash), size);
     }
     if (!result) {
         // LookupFallbackIcon: the icon base directories themselves ($HOME/.icons,
@@ -332,6 +380,8 @@ std::string AppIconResolver::guessIcon(const std::string& str) {
     std::string underscore = lowercased;
     std::replace(underscore.begin(), underscore.end(), '_', '-');
     if (iconExists(underscore)) return underscore;
+    if (auto icon = fuzzyIcon(str, false)) return *icon;
+    if (auto icon = fuzzyIcon(str, true)) return *icon;
     if (const Entry* entry = heuristicLookup(str)) return entry->icon;
     return "application-x-executable";
 }
@@ -343,17 +393,54 @@ std::optional<fs::path> AppIconResolver::streamIcon(const std::string& iconName,
     return iconPath(icon, size);
 }
 
-cairo_surface_t* loadIconSurface(const fs::path& file, int size, const fs::path& cacheDir) {
+namespace {
+
+// KIconLoader: the stylesheet of a scheme-aware SVG is replaced by the scheme's.
+bool recolorSvg(const fs::path& file, const std::string& style, const fs::path& out) {
+    std::ifstream in(file);
+    std::string svg{std::istreambuf_iterator<char>(in), {}};
+    const size_t id = svg.find("current-color-scheme");
+    if (id == std::string::npos) return false;
+    const size_t start = svg.find('>', id);
+    const size_t end = start == std::string::npos ? start : svg.find("</style>", start);
+    if (end == std::string::npos) return false;
+    svg.replace(start + 1, end - start - 1, style);
+    std::ofstream to(out, std::ios::trunc);
+    to << svg;
+    return static_cast<bool>(to.flush());
+}
+
+// Every colour scheme leaves its own set of small files behind.
+void trimIconCache(const fs::path& dir) {
+    constexpr size_t kMaxFiles = 512;
+    std::error_code ec;
+    std::vector<std::pair<fs::file_time_type, fs::path>> files;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (entry.path().extension() == ".png") files.emplace_back(entry.last_write_time(ec), entry.path());
+    }
+    if (files.size() <= kMaxFiles) return;
+    std::sort(files.begin(), files.end());
+    for (size_t i = 0; i < files.size() - kMaxFiles / 2; ++i) fs::remove(files[i].second, ec);
+}
+
+}  // namespace
+
+cairo_surface_t* loadIconSurface(const fs::path& file, int size, const fs::path& cacheDir, const std::string& svgStyle) {
     std::error_code ec;
     fs::path png = file;
     if (file.extension() == ".svg" || file.extension() == ".svgz") {
-        gchar* digest = g_compute_checksum_for_string(G_CHECKSUM_MD5, file.c_str(), -1);
+        const std::string key = svgStyle.empty() ? file.string() : file.string() + "\n" + svgStyle;
+        gchar* digest = g_compute_checksum_for_string(G_CHECKSUM_MD5, key.c_str(), -1);
         png = cacheDir / (std::string(digest) + "-" + std::to_string(size) + ".png");
         g_free(digest);
         if (!fs::exists(png, ec)) {
             fs::create_directories(cacheDir, ec);
+            trimIconCache(cacheDir);
             const std::string s = std::to_string(size);
-            runCapture({"rsvg-convert", "-w", s, "-h", s, "-a", "-o", png.string(), file.string()});
+            const fs::path recolored = png.string() + ".svg";
+            const bool styled = !svgStyle.empty() && file.extension() == ".svg" && recolorSvg(file, svgStyle, recolored);
+            runCapture({"rsvg-convert", "-w", s, "-h", s, "-a", "-o", png.string(), styled ? recolored.string() : file.string()});
+            fs::remove(recolored, ec);
         }
     }
     if (!fs::exists(png, ec)) return nullptr;
@@ -362,6 +449,20 @@ cairo_surface_t* loadIconSurface(const fs::path& file, int size, const fs::path&
         cairo_surface_destroy(surface);
         return nullptr;
     }
+    return surface;
+}
+
+cairo_surface_t* missingIconSurface(int size) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+    cairo_t* cr = cairo_create(surface);
+    cairo_set_source_rgb(cr, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_source_rgb(cr, 0xd9 / 255.0, 0, 0xd8 / 255.0);
+    const double half = size / 2.0;
+    cairo_rectangle(cr, half, 0, half, half);
+    cairo_rectangle(cr, 0, half, half, half);
+    cairo_fill(cr);
+    cairo_destroy(cr);
     return surface;
 }
 

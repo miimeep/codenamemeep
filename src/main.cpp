@@ -548,6 +548,11 @@ struct App {
     std::unique_ptr<OsdWindow> osdWindow;
     VolumeProtection volumeProtection;
 
+    // Module 18: the bars' app icons; the resolver only while icons are loaded.
+    std::unique_ptr<WorkspaceIcons> workspaceIcons;
+    std::unique_ptr<AppIconResolver> workspaceResolver;
+    std::filesystem::file_time_type kdeglobalsTime{};
+
     // Module 17: the notification service, and its popups while there are any.
     std::unique_ptr<Notifications> notifications;
     std::unique_ptr<NotificationWindow> notificationWindow;
@@ -594,7 +599,11 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
     in.gamma = app.nightLight ? app.nightLight->gamma() : 100;
     const std::string monitorName = bar.output ? bar.output->name : std::string{};
     in.workspaces = computeWorkspaceView(app.hypr, monitorName, app.config.getInt("bar.workspaces.shown", 10));
-    for (int id : in.workspaces.ids) in.workspaceHasWindow.push_back(biggestWindowForWorkspace(app.hypr, id) != nullptr);
+    for (int id : in.workspaces.ids) {
+        const HyprWindow* window = biggestWindowForWorkspace(app.hypr, id);
+        in.workspaceHasWindow.push_back(window != nullptr);
+        in.workspaceClass.push_back(window ? window->windowClass : std::string{});
+    }
     in.resources = app.resources;
     in.battery = app.battery;
     in.network = app.network;
@@ -670,6 +679,34 @@ bool applyLayerState(BarWindow& bar, const BarLayout& layout) {
     return needsConfigure;
 }
 
+// AppSearch.guessIcon(class) as Quickshell.iconPath gives it. The resolver goes
+// again once the icons it was needed for are loaded: its desktop entries and
+// theme index are much bigger than they are.
+WorkspaceIcons* workspaceIcons(App& app) {
+    if (!app.workspaceIcons) {
+        app.workspaceIcons = std::make_unique<WorkspaceIcons>([&app](const std::string& windowClass, int pixels) {
+            if (!app.workspaceResolver) {
+                app.workspaceResolver = std::make_unique<AppIconResolver>(
+                    AppIconResolver::fromEnvironment(app.paths.home, app.paths.configHome));
+            }
+            AppIconResolver& icons = *app.workspaceResolver;
+            const std::string name = icons.guessIcon(windowClass);
+            cairo_surface_t* icon = nullptr;
+            // With an icon theme set, the "image-missing" fallback never comes
+            // into play in the QML; Quickshell's own placeholder does.
+            if (name == "image-missing" || icons.iconExists(name)) {
+                if (const auto file = icons.iconPath(name, pixels)) {
+                    icon = loadIconSurface(*file, pixels, app.paths.cacheHome / "codenamemeep" / "icons", icons.svgStyle());
+                }
+            }
+            return icon ? icon : missingIconSurface(pixels);
+        });
+    }
+    const size_t shown = static_cast<size_t>(std::max(1, app.config.getInt("bar.workspaces.shown", 10)));
+    app.workspaceIcons->setCapacity(shown * 2 * std::max<size_t>(1, app.bars.size()));
+    return app.workspaceIcons.get();
+}
+
 void drawBar(App& app, BarWindow& bar) {
     if (!bar.configured || bar.width == 0 || bar.frame) return;
     const BarInputs in = inputsFor(app, bar);
@@ -690,9 +727,17 @@ void drawBar(App& app, BarWindow& bar) {
     cairo_scale(cr, scale, scale);
     const Clock::time_point now = Clock::now();
     app.renderer->render(cr, layout, in,
-                         RenderContext{app.theme, app.translation, app.config, app.now, leftIconName(app)}, bar.anim,
+                         RenderContext{app.theme, app.translation, app.config, app.now, leftIconName(app),
+                                       workspaceIcons(app), scale},
+                         bar.anim,
                          now);
     cairo_destroy(cr);
+    if (app.workspaceResolver) {
+        app.workspaceResolver.reset();
+#ifdef __GLIBC__
+        malloc_trim(0);
+#endif
+    }
     cairo_surface_flush(buffer->surface);
 
     // Bar.qml `mask: Region { item: hoverMaskRegion }`
@@ -797,6 +842,7 @@ void syncBars(App& app) {
         destroyBarWindow(app, bar);
         it = app.bars.erase(it);
     }
+    if (app.bars.empty()) app.workspaceIcons.reset();
     if (!active) return;
     for (auto& output : app.outputs) {
         if (!output->done || !screenAllowed(app.config, output->name)) continue;
@@ -1831,7 +1877,7 @@ void createNotificationWindow(App& app) {
     auto win = std::make_unique<NotificationWindow>();
     win->app = &app;
     win->output = output;
-    NotificationPopup::Env env{app.theme, app.translation, *app.notifications, {}, {}, {}, {}, {}};
+    NotificationPopup::Env env{app.theme, app.translation, *app.notifications, {}, {}, {}, {}, {}, {}};
     env.iconPath = [&app](const std::string& name, int size) {
         if (!app.notificationIcons) {
             app.notificationIcons =
@@ -1839,6 +1885,7 @@ void createNotificationWindow(App& app) {
         }
         return app.notificationIcons->iconPath(name, size);
     };
+    env.iconStyle = [&app] { return app.notificationIcons ? app.notificationIcons->svgStyle() : std::string{}; };
     env.iconCache = app.paths.cacheHome / "codenamemeep" / "icons";
     env.imageDir = app.paths.notificationImagesDir();
     env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
@@ -3552,6 +3599,12 @@ void refreshHyprland(App& app) {
     parseWorkspacesJson(hyprlandRequest(dir, "j/workspaces"), app.hypr);
     parseClientsJson(hyprlandRequest(dir, "j/clients"), app.hypr);
     parseActiveWindowJson(hyprlandRequest(dir, "j/activewindow"), app.hypr);
+    // Icons take colours from kdeglobals, which the theme scripts rewrite.
+    std::error_code ec;
+    if (const auto time = std::filesystem::last_write_time(app.paths.configHome / "kdeglobals", ec); time != app.kdeglobalsTime) {
+        app.kdeglobalsTime = time;
+        if (app.workspaceIcons) app.workspaceIcons->clear();
+    }
     app.hyprDirty = false;
     markRedraw(app);
 }

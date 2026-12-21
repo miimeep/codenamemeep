@@ -17,6 +17,7 @@
 #include "foundation/theme.h"
 #include "overlay/appicons.h"
 #include "overlay/crosshair.h"
+#include "overlay/fuzzysort.h"
 #include "overlay/notes.h"
 #include "overlay/overlay.h"
 #include "overlay/recorder.h"
@@ -438,6 +439,10 @@ void testAppIcons() {
     png(data / "icons/hicolor/48x48/apps/image-missing.png", 48);
     std::ofstream(data / "applications/org.example.Thing.desktop")
         << "[Desktop Entry]\nName=Thing App\nIcon=foot\nStartupWMClass=thingy\n";
+    std::ofstream(data / "applications/org.hidden.One.desktop")
+        << "[Desktop Entry]\nName=Hiddn\nIcon=foot\nNoDisplay=true\n";
+    std::ofstream(root / "real.desktop") << "[Desktop Entry]\nName=Linked\nIcon=helium\n";
+    fs::create_symlink(root / "real.desktop", data / "applications/org.linked.App.desktop");
 
     AppIconResolver r({data}, root, "mytheme");
     CHECK(r.iconExists("helium"));     // inherited hicolor
@@ -452,6 +457,12 @@ void testAppIcons() {
     CHECK(r.guessIcon("Helium") == "helium");          // lowercased
     CHECK(r.guessIcon("thingy") == "foot");            // heuristic: StartupWMClass
     CHECK(r.guessIcon("zzz") == "application-x-executable");
+    CHECK(r.iconExists("helium-beta-2"));              // cut at its dashes
+    CHECK(r.guessIcon("Helium Browser") == "helium-browser");
+    CHECK(r.guessIcon("thng") == "foot");              // fuzzy, by name
+    CHECK(r.guessIcon("org.linked.App") == "helium");  // a symlink's own name counts
+    CHECK(r.guessIcon("hiddn") == "application-x-executable");  // NoDisplay: not searched
+    CHECK(r.guessIcon("org.hidden.One") == "foot");             // but found by id
     // VolumeMixerEntry: the icon name first, then the node name.
     CHECK(r.streamIcon("helium", "x", 36)->filename() == "helium.png");
     CHECK(r.streamIcon("", "Helium", 36)->filename() == "helium.png");
@@ -459,7 +470,47 @@ void testAppIcons() {
     cairo_surface_t* s = loadIconSurface(*r.iconPath("helium", 36), 36, root / "cache");
     CHECK(s && cairo_image_surface_get_width(s) == 48);
     if (s) cairo_surface_destroy(s);
+
+    // The colour scheme of kdeglobals in SVG icons (without rsvg-convert: nothing to see).
+    fs::create_directories(root / "config");
+    std::ofstream(root / "config/kdeglobals") << "[Icons]\nTheme=mytheme\n[Colors:Window]\nForegroundNormal=#00ff00\n"
+                                                 "BackgroundNormal=1,2,3\n[Colors:Selection]\nBackgroundNormal=#0000ff\n";
+    const AppIconResolver themed = AppIconResolver::fromEnvironment(root, root / "config");
+    CHECK(themed.themeName() == "mytheme");
+    CHECK(themed.svgStyle().find(".ColorScheme-Text{color:#00ff00;}") != std::string::npos);
+    CHECK(themed.svgStyle().find(".ColorScheme-Background{color:rgb(1,2,3);}") != std::string::npos);
+    std::ofstream(root / "scheme.svg")
+        << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><style type=\"text/css\" id=\"current-color-scheme\">"
+           ".ColorScheme-Text{color:#ff0000;}</style><path class=\"ColorScheme-Text\" style=\"fill:currentColor\" d=\"M0 0h8v8H0z\"/></svg>";
+    s = loadIconSurface(root / "scheme.svg", 8, root / "cache", themed.svgStyle());
+    if (s) {
+        cairo_surface_flush(s);
+        CHECK((*reinterpret_cast<uint32_t*>(cairo_image_surface_get_data(s)) & 0xffffff) == 0x00ff00);
+        cairo_surface_destroy(s);
+    }
+    s = missingIconSurface(18);
+    CHECK(s && cairo_image_surface_get_width(s) == 18);
+    cairo_surface_destroy(s);
     fs::remove_all(root);
+}
+
+// Scores computed with the rice's fuzzysort.js.
+void testFuzzy() {
+    const auto is = [](const char* search, const char* target, double score) {
+        const auto s = fuzzyScore(search, target);
+        return s && std::abs(*s - score) < 1e-9 * std::abs(score);
+    };
+    CHECK(is("krita", "org.kde.krita ", -4.525591715976331));
+    CHECK(is("mail", "Thunderbird Mail ", -6.622145328719723));
+    CHECK(is("fox", "firefox ", -322.75));
+    CHECK(is("lbo", "libreoffice-base ", -37014));
+    CHECK(is("ff", "firefox ", -19006));
+    CHECK(is("code oss", "Code - OSS ", -3.825055363321799));
+    CHECK(is("b a", "ab ", -104));
+    CHECK(is("prism la", "Prism Launcher ", -3.500828402366864));
+    CHECK(!fuzzyScore("nope", "firefox ") && !fuzzyScore("", "x") && !fuzzyScore("x", "") && !fuzzyScore("  ", "x"));
+    CHECK(fuzzyBest("fire", {"campfire ", "firefox ", "fir tree "}) == 1);
+    CHECK(fuzzyBest("zz", {"a ", "b "}) == -1 && fuzzyBest("a", {}) == -1);
 }
 
 void testShape() {
@@ -487,6 +538,7 @@ int main() {
     testMixerData();
     testMixerWidget();
     testAppIcons();
+    testFuzzy();
     testShape();
     if (failures) {
         std::cerr << failures << " failure(s)\n";

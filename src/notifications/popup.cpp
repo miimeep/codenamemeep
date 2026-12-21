@@ -480,9 +480,9 @@ cairo_surface_t* NotificationPopup::picture(const std::string& source, int size)
         std::optional<std::filesystem::path> file;
         if (!name.empty() && name[0] == '/') file = name;
         else if (!name.empty() && env_.iconPath) file = env_.iconPath(name, size);
-        if (file) p->surface = loadIconSurface(*file, size, env_.iconCache);
+        if (file) p->surface = loadIconSurface(*file, size, env_.iconCache, env_.iconStyle ? env_.iconStyle() : std::string{});
         if (!p->surface && env_.iconPath && (file = env_.iconPath("image-missing", size))) {
-            p->surface = loadIconSurface(*file, size, env_.iconCache);
+            p->surface = loadIconSurface(*file, size, env_.iconCache, env_.iconStyle ? env_.iconStyle() : std::string{});
         }
     } else if (const std::string file = localImage(source); !file.empty()) {
         if (std::filesystem::path(file).parent_path() == env_.imageDir) {

@@ -1,4 +1,5 @@
 #include "media/coverart.h"
+#include "ui/blur.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,35 +17,7 @@
 namespace codenamemeep {
 namespace {
 
-constexpr int kBlurMax = 100;
 constexpr double kCardRadius = 19;
-
-struct Plane {
-    int w = 0;
-    int h = 0;
-    int channels = 0;
-    std::vector<float> data;
-
-    // Linear filtering, transparent outside; u and v in 0..1.
-    void add(double u, double v, float weight, float* out) const {
-        const double x = u * w - 0.5;
-        const double y = v * h - 0.5;
-        const int x0 = static_cast<int>(std::floor(x));
-        const int y0 = static_cast<int>(std::floor(y));
-        const auto fx = static_cast<float>(x - x0);
-        const auto fy = static_cast<float>(y - y0);
-        for (int j = 0; j < 2; ++j) {
-            for (int i = 0; i < 2; ++i) {
-                const int px = x0 + i;
-                const int py = y0 + j;
-                if (px < 0 || py < 0 || px >= w || py >= h) continue;
-                const float f = weight * (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
-                const float* p = &data[static_cast<size_t>((py * w + px) * channels)];
-                for (int c = 0; c < channels; ++c) out[c] += f * p[c];
-            }
-        }
-    }
-};
 
 // The helper's result: thumb, glow, scrim, average (r, g, b, valid).
 size_t resultSize(int thumb) {
@@ -64,55 +37,6 @@ double cardCoverage(int x, int y) {
 }
 
 }  // namespace
-
-std::vector<float> multiEffectBlur(const std::vector<float>& pixels, int width, int height, int channels, int outW,
-                                   int outH) {
-    // The item grows by blurMax on every side; each of the five steps halves
-    // the size, reading four points around each pixel (bluritems.frag).
-    const int fullW = width + kBlurMax * 2;
-    const int fullH = height + kBlurMax * 2;
-    Plane source{fullW, fullH, channels, std::vector<float>(static_cast<size_t>(fullW * fullH * channels))};
-    for (int y = 0; y < height; ++y) {
-        std::copy_n(&pixels[static_cast<size_t>(y * width * channels)], width * channels,
-                    &source.data[static_cast<size_t>(((y + kBlurMax) * fullW + kBlurMax) * channels)]);
-    }
-    std::vector<Plane> levels;
-    double w = std::ceil(fullW / 16.0) * 8;
-    double h = std::ceil(fullH / 16.0) * 8;
-    for (int i = 0; i < 5; ++i, w /= 2, h /= 2) {
-        const Plane& from = i ? levels.back() : source;
-        Plane to{static_cast<int>(std::ceil(w)), static_cast<int>(std::ceil(h)), channels, {}};
-        to.data.resize(static_cast<size_t>(to.w * to.h * channels));
-        const double ox = 1 / w;
-        const double oy = 1 / h;
-        constexpr double dither = 0.33;
-        for (int y = 0; y < to.h; ++y) {
-            for (int x = 0; x < to.w; ++x) {
-                const double u = (x + 0.5) / to.w;
-                const double v = (y + 0.5) / to.h;
-                float* out = &to.data[static_cast<size_t>((y * to.w + x) * channels)];
-                from.add(u + ox, v + oy * dither, 0.25F, out);
-                from.add(u + ox * dither, v - oy, 0.25F, out);
-                from.add(u - ox * dither, v + oy, 0.25F, out);
-                from.add(u - ox, v - oy * dither, 0.25F, out);
-            }
-        }
-        levels.push_back(std::move(to));
-        if (i == 0) source.data = {};
-    }
-    // getBlurWeights: blurLod = sqrt(100 / 64) * 1.2 - 0.2 = 1.3.
-    std::vector<float> result(static_cast<size_t>(outW * outH * channels));
-    for (int y = 0; y < outH; ++y) {
-        for (int x = 0; x < outW; ++x) {
-            const double u = (kBlurMax + (x + 0.5) * width / outW) / fullW;
-            const double v = (kBlurMax + (y + 0.5) * height / outH) / fullH;
-            float* out = &result[static_cast<size_t>((y * outW + x) * channels)];
-            levels[3].add(u, v, 0.25F, out);
-            levels[4].add(u, v, 0.75F, out);
-        }
-    }
-    return result;
-}
 
 bool CoverArtDecoder::start(const std::string& path, int thumbSize) {
     if (child_.running() || thumbSize <= 0) return false;

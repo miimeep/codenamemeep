@@ -1,10 +1,7 @@
-// AppSearch.guessIcon / iconExists and Quickshell.iconPath for the volume
-// mixer's app icons: desktop entries (byId, heuristicLookup), the rice's
-// substitutions, the simple guesses, and a freedesktop icon theme lookup
-// (the Qt theme from kdeglobals, its Inherits, hicolor, pixmaps).
-//
-// Not ported: the Fuzzy.go searches over desktop entry icons and names
-// (they need fuzzysort scoring; only reached when every exact guess failed).
+// AppSearch.guessIcon / iconExists and Quickshell.iconPath: desktop entries
+// (byId, heuristicLookup, the Fuzzy.go searches), the rice's substitutions,
+// the simple guesses, and a freedesktop icon theme lookup (the Qt theme from
+// kdeglobals, its Inherits, hicolor, names cut at a dash, pixmaps).
 #pragma once
 
 #include <cairo.h>
@@ -36,6 +33,8 @@ public:
                                                     int size);
 
     const std::string& themeName() const { return theme_; }
+    // The colours scheme-aware SVG icons take from kdeglobals, for loadIconSurface.
+    const std::string& svgStyle() const { return svgStyle_; }
 
 private:
     struct Entry {
@@ -43,6 +42,7 @@ private:
         std::string name;
         std::string icon;
         std::string startupClass;
+        bool noDisplay = false;
     };
     struct ThemeDir {
         std::filesystem::path path;
@@ -61,13 +61,17 @@ private:
 
     void loadEntries();
     const Theme* loadTheme(const std::string& name);
+    std::optional<std::filesystem::path> lookupThemed(const std::string& name, int size);
     std::optional<std::filesystem::path> lookup(const std::string& name, int size);
     const Entry* byId(const std::string& id);
     const Entry* heuristicLookup(const std::string& name);
+    // guessIcon's searches in the desktop entries, by icon or by name.
+    std::optional<std::string> fuzzyIcon(const std::string& str, bool byName);
 
     std::vector<std::filesystem::path> dataDirs_;
     std::filesystem::path home_;
     std::string theme_;
+    std::string svgStyle_;
     bool entriesLoaded_ = false;
     std::vector<Entry> entries_;
     std::map<std::string, std::optional<Theme>> themes_;
@@ -84,6 +88,9 @@ std::map<std::string, std::map<std::string, std::string>> readIni(const std::fil
 // DesktopEntries.byId(id).icon, from the entry's own file (nothing is indexed).
 std::string desktopEntryIcon(const std::string& id, const std::filesystem::path& home);
 
-cairo_surface_t* loadIconSurface(const std::filesystem::path& file, int size, const std::filesystem::path& cacheDir);
+cairo_surface_t* loadIconSurface(const std::filesystem::path& file, int size, const std::filesystem::path& cacheDir,
+                                 const std::string& svgStyle = {});
+// Quickshell's placeholder for an icon that is not there.
+cairo_surface_t* missingIconSurface(int size);
 
 }  // namespace codenamemeep

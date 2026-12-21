@@ -39,6 +39,7 @@ public:
         Notifications& service;
         // Quickshell.iconPath: the file for an icon name, at a pixel size.
         std::function<std::optional<std::filesystem::path>(const std::string& name, int size)> iconPath;
+        std::function<std::string()> iconStyle;  // colours for scheme-aware SVG icons
         std::filesystem::path iconCache;  // rasterized SVG icons
         std::filesystem::path imageDir;   // the service's own small pictures
         std::function<void(const std::string&)> openUrl;

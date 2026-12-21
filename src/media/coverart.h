@@ -36,12 +36,6 @@ struct CoverArt {
     std::optional<Color> average;  // ColorQuantizer { depth: 0; rescaleSize: 1 }
 };
 
-// QtQuick's MultiEffect { blurEnabled: true; blurMax: 100; blur: 1 } on
-// `pixels` (width x height, `channels` floats each, transparent around it),
-// sampled at outW x outH points of the same area.
-std::vector<float> multiEffectBlur(const std::vector<float>& pixels, int width, int height, int channels, int outW,
-                                   int outH);
-
 class CoverArtDecoder {
 public:
     ~CoverArtDecoder() { closeMemory(); }

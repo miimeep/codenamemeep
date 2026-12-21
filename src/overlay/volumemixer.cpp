@@ -298,7 +298,8 @@ cairo_surface_t* VolumeMixerWidget::iconFor(const MixerStream& stream) {
     }
     cairo_surface_t* surface = nullptr;
     if (const auto path = icons_->streamIcon(stream.iconName, stream.nodeName, static_cast<int>(kIconSize))) {
-        surface = loadIconSurface(*path, static_cast<int>(kIconSize), std::filesystem::temp_directory_path() / "codenamemeep-icons");
+        surface = loadIconSurface(*path, static_cast<int>(kIconSize), std::filesystem::temp_directory_path() / "codenamemeep-icons",
+                                  icons_->svgStyle());
     }
     iconSurfaces_[key] = surface;
     return surface;

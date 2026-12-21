@@ -1,4 +1,5 @@
 #include "bar/render.h"
+#include "ui/blur.h"
 #include "ui/paint.h"
 
 #include <algorithm>
@@ -22,7 +23,55 @@ enum BarFx : unsigned {
     kFxWorkspaceHover,
     kFxWorkspacePress,
     kFxNumbers,        // a: cell
+    kFxIconOpacity,    // a: cell
+    kFxIconMargin,
+    kFxIconScale,
 };
+
+// Ends cairo_push_group(): paints it scaled about (cx, cy).
+void paintScaledGroup(cairo_t* cr, double cx, double cy, double scale, double alpha) {
+    cairo_pattern_t* group = cairo_pop_group(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_scale(cr, scale, scale);
+    cairo_translate(cr, -cx, -cy);
+    cairo_set_source(cr, group);
+    cairo_pattern_destroy(group);
+    cairo_paint_with_alpha(cr, alpha);
+}
+
+// regularWorkspaces' layer.effect: MultiEffect { blur; blurMax: 32; brightness:
+// -0.1 * blur }, under scale: 1 - 0.08 * blur.
+void paintBlurred(cairo_t* cr, cairo_surface_t* layer, const Rect& box, double blur) {
+    constexpr int kBlurMax = 32;
+    const int w = cairo_image_surface_get_width(layer);
+    const int h = cairo_image_surface_get_height(layer);
+    cairo_surface_flush(layer);
+    std::vector<float> pixels(static_cast<size_t>(w * h * 4));
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* row = cairo_image_surface_get_data(layer) + y * cairo_image_surface_get_stride(layer);
+        std::copy_n(row, w * 4, &pixels[static_cast<size_t>(y * w * 4)]);
+    }
+    const int outW = w + kBlurMax * 2;
+    pixels = multiEffectBlur(pixels, w, h, 4, outW, h, blur, kBlurMax, kBlurMax);
+    cairo_surface_t* blurred = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, outW, h);
+    for (int y = 0; y < h; ++y) {
+        unsigned char* row = cairo_image_surface_get_data(blurred) + y * cairo_image_surface_get_stride(blurred);
+        const float* in = &pixels[static_cast<size_t>(y * outW * 4)];
+        for (int x = 0; x < outW; ++x, in += 4, row += 4) {
+            const double dim = 0.1 * blur * in[3];
+            for (int c = 0; c < 4; ++c) {
+                row[c] = static_cast<unsigned char>(std::clamp((c < 3 ? in[c] - dim : in[c]) + 0.5, 0.0, in[3] + 0.5));
+            }
+        }
+    }
+    cairo_surface_mark_dirty(blurred);
+    const double scale = 1 - 0.08 * blur;
+    cairo_translate(cr, box.cx(), box.cy());
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, blurred, -outW / 2.0, -h / 2.0);
+    cairo_paint(cr);
+    cairo_surface_destroy(blurred);
+}
 
 // ClippedFilledCircularProgress with an inverted icon mask.
 void drawClippedCircularProgress(cairo_t* cr, const Rect& r, double value, const Color& primary,
@@ -140,6 +189,49 @@ bool BarAnimations::running(Clock::time_point now) const {
            specialLength.running(now) || fx.running();
 }
 
+// Workspaces.qml appsGrid: the icon of each workspace's biggest window. While
+// Super is held it shrinks into the corner and the number shows.
+void BarRenderer::drawWorkspaceIcons(cairo_t* cr, const BarLayout& l, const BarInputs& in, const RenderContext& ctx,
+                                     BarAnimations& anim) {
+    if (!ctx.icons) return;
+    constexpr double kShrunk = 0.55 / 0.69;  // workspaceIconSizeShrinked / workspaceIconSize
+    constexpr double kShrunkMargin = -4;
+    const AnimationSpec& fast = ctx.theme.animation.elementMoveFast;
+    const AnimationSpec& small = ctx.theme.animation.elementMoveSmall;
+    const bool enabled = ctx.config.getBool("bar.workspaces.showAppIcons", true);
+    const double bw = l.workspaceButtonWidth;
+    const double size = workspaceIconSize(bw);
+    const int pixels = static_cast<int>(size) * ctx.scale;
+    ctx.icons->setTint(ctx.theme.color(ctx.theme.m3colors.darkmode ? "colOnSecondaryContainer" : "colOnPrimary"),
+                       ctx.config.getBool("bar.workspaces.monochromeIcons", true) ? 0.8 : 0.5);
+    anim.iconClass.resize(l.workspaceCells.size());
+    for (size_t i = 0; i < l.workspaceCells.size(); ++i) {
+        const bool hasWindow = i < in.workspaceHasWindow.size() && in.workspaceHasWindow[i];
+        const bool full = enabled && !in.superHeld;
+        const double opacity = std::clamp(
+            anim.fx.value(fxKey(kFxIconOpacity, i), 0, enabled && hasWindow ? 1 : 0, fast), 0.0, 1.0);
+        const double margin = anim.fx.value(fxKey(kFxIconMargin, i), kShrunkMargin,
+                                            full && hasWindow ? bw * (1 - 0.69) / 2 : kShrunkMargin, small);
+        const double scale = anim.fx.value(fxKey(kFxIconScale, i), 1, full ? 1 : kShrunk, small);
+        if (hasWindow && i < in.workspaceClass.size()) anim.iconClass[i] = in.workspaceClass[i];
+        if (opacity <= 0 || scale <= 0) {
+            if (!hasWindow) anim.iconClass[i].clear();
+            continue;
+        }
+        cairo_surface_t* icon = ctx.icons->get(anim.iconClass[i], pixels, hasWindow);
+        if (!icon) continue;
+        const Rect& cell = l.workspaceCells[i];
+        const double x = cell.right() - margin - size / 2;
+        const double y = cell.bottom() - (cell.h - bw) / 2 - margin - size / 2;
+        cairo_save(cr);
+        cairo_translate(cr, x, y);
+        cairo_scale(cr, scale / ctx.scale, scale / ctx.scale);
+        cairo_set_source_surface(cr, icon, -pixels / 2.0, -pixels / 2.0);
+        cairo_paint_with_alpha(cr, opacity);
+        cairo_restore(cr);
+    }
+}
+
 void BarRenderer::drawWorkspaces(cairo_t* cr, const BarLayout& l, const BarInputs& in, const RenderContext& ctx,
                                  BarAnimations& anim, BarAnimations::Clock::time_point now) {
     const Theme& theme = ctx.theme;
@@ -191,15 +283,15 @@ void BarRenderer::drawWorkspaces(cairo_t* cr, const BarLayout& l, const BarInput
 
     // ---- regularWorkspaces
     cairo_save(cr);
+    cairo_t* const window = cr;
+    cairo_surface_t* layer = nullptr;
     if (blurOpacity > 0) {
-        // scale: 1 - 0.08 * specialBlur, blurred and dimmed (approximated by opacity).
-        const double scale = 1 - 0.08 * blur;
-        cairo_rectangle(cr, l.workspaces.x - bw, l.workspaces.y, l.workspaces.w + bw * 2, l.workspaces.h);
-        cairo_clip(cr);  // keeps the group small
-        cairo_translate(cr, l.workspaces.cx(), cy);
-        cairo_scale(cr, scale, scale);
-        cairo_translate(cr, -l.workspaces.cx(), -cy);
-        cairo_push_group(cr);
+        // Drawn into a picture of its own (layer.enabled) at full size, which
+        // is blurred and then scaled.
+        layer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, static_cast<int>(std::ceil(l.workspaces.w)),
+                                           static_cast<int>(std::ceil(l.workspaces.h)));
+        cr = cairo_create(layer);
+        cairo_translate(cr, -l.workspaces.x, -l.workspaces.y);
     }
 
     // Occupied pills: one path, so overlapping cells do not add up (the QML
@@ -269,6 +361,11 @@ void BarRenderer::drawWorkspaces(cairo_t* cr, const BarLayout& l, const BarInput
         }
     };
     const Color onPrimary = theme.color("colOnPrimary");
+    // Colorizer { source: activeIndicator }: colOnPrimary times the luma of the
+    // indicator, brightened by 1 - lightness of colOnSecondaryContainer.
+    const double gray = 0.299 * primary.r + 0.587 * primary.g + 0.114 * primary.b
+                      + 1 - theme.color("colOnSecondaryContainer").hslLightness();
+    const Color onActive{clamp01(onPrimary.r * gray), clamp01(onPrimary.g * gray), clamp01(onPrimary.b * gray), onPrimary.a};
     for (int i = 0; i < shown; ++i) {
         const size_t idx = static_cast<size_t>(i);
         const bool hasWindow = idx < in.workspaceHasWindow.size() && in.workspaceHasWindow[idx];
@@ -283,24 +380,30 @@ void BarRenderer::drawWorkspaces(cairo_t* cr, const BarLayout& l, const BarInput
         const double right = left + activeSize;
         const bool covered = activeInRange && activePill.x <= left + 0.01 && activePill.right() >= right - 0.01;
         const bool touched = activeInRange && activePill.x < right && activePill.right() > left;
-        if (!covered) {
-            drawCell(i, numbers, theme.color(occupiedAt(i) ? "colOnSecondaryContainer" : "colOnLayer1Inactive"));
-        }
+        const Color content = theme.color(occupiedAt(i) ? "colOnSecondaryContainer" : "colOnLayer1Inactive");
+        // Its mask is a smooth step of the number's alpha: the translucent
+        // colour of an empty workspace mostly keeps its own.
+        const Color marked = withAlpha(onActive, content.a * content.a * (3 - 2 * content.a));
+        if (!covered || content.a < 1) drawCell(i, numbers, content);
         if (covered) {
-            drawCell(i, numbers, onPrimary);
+            drawCell(i, numbers, marked);
         } else if (touched) {
             cairo_save(cr);
             cairo_new_path(cr);
             roundedRect(cr, activePill, activeSize / 2);
             cairo_clip(cr);
-            drawCell(i, numbers, onPrimary);
+            drawCell(i, numbers, marked);
             cairo_restore(cr);
         }
     }
 
+    drawWorkspaceIcons(cr, l, in, ctx, anim);
+
     if (blurOpacity > 0) {
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, 1 - 0.55 * blurOpacity);
+        cairo_destroy(cr);
+        cr = window;
+        paintBlurred(cr, layer, l.workspaces, blur);
+        cairo_surface_destroy(layer);
     }
     cairo_restore(cr);
 
@@ -313,11 +416,12 @@ void BarRenderer::drawWorkspaces(cairo_t* cr, const BarLayout& l, const BarInput
         const double scale = 0.8 + 0.2 * blur;
         const Rect pill = centeredIn(l.workspaces, anim.specialLength.value(now), activeSize);
         cairo_save(cr);
-        cairo_translate(cr, pill.cx(), pill.cy());
-        cairo_scale(cr, scale, scale);
-        cairo_translate(cr, -pill.cx(), -pill.cy());
-        fillRounded(cr, pill, activeSize / 2, withAlpha(primary, blurOpacity));
-        drawText(cr, ws.specialName, style, pill, withAlpha(onPrimary, blurOpacity), HAlign::Center, false);
+        cairo_rectangle(cr, pill.x - bw, pill.y - bw / 2, pill.w + bw * 2, pill.h + bw);
+        cairo_clip(cr);
+        cairo_push_group(cr);
+        fillRounded(cr, pill, activeSize / 2, primary);
+        drawText(cr, ws.specialName, style, pill, onPrimary, HAlign::Center, false);
+        paintScaledGroup(cr, pill.cx(), pill.cy(), scale, blurOpacity);
         cairo_restore(cr);
     } else if (!anim.specialBlur.running(now)) {
         anim.specialLength.jump(0);  // unloaded

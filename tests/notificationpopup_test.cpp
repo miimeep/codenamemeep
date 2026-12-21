@@ -77,7 +77,7 @@ void testPopup(const std::string& address, const fs::path& dir) {
     Client client(address);
     std::string copied;
     view = std::make_unique<NotificationPopup>(NotificationPopup::Env{
-        theme, translation, service, [](const std::string&, int) { return std::optional<fs::path>(); }, dir / "icons",
+        theme, translation, service, [](const std::string&, int) { return std::optional<fs::path>(); }, {}, dir / "icons",
         dir / "images", [](const std::string&) {}, [&copied](const std::string& text) { copied = text; }});
     view->setSize(410, 1000);
     cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 410, 1000);

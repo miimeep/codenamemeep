@@ -92,7 +92,7 @@ needed because the system does not ship the `wlr-protocols` package here.
    Deferred (need D-Bus or later modules): SysTray,
    notification unread count (done in Module 17), power-profiles via D-Bus (uses
    `powerprofilesctl` if present), brightness scroll (done in Module 10), bar
-   popups/tooltips, workspace app icons (Module 18), weather (`bar.weather.enable`),
+   popups/tooltips, workspace app icons (done in Module 18), weather (`bar.weather.enable`),
    animations (done in Module 13), vertical bar, OSK layout write-back.
 
    Verification: `meson setup --reconfigure build && ninja -C build` with zero warnings;
@@ -1416,7 +1416,7 @@ Audit findings that several modules rely on:
       - Not animated yet: GroupButton's click bounce, ScrollToBottom, the bar's
         muted-icon Revealers, popup fades and the combo arrow, overlay x/y
         Behaviors, the converters' preview, progress and slider Behaviors.
-      - The special workspace's blur is only an opacity change.
+      - The special workspace's blur is only an opacity change (a real blur since Module 18).
       - The icon FILL axis crossfades outline and filled glyphs instead of making
         a font instance per step.
       - A press shorter than one frame may show no ripple.
@@ -1681,7 +1681,7 @@ Audit findings that several modules rely on:
       frame in Pango's and cairo's caches. Before this was fixed, 12 pop-ins left
       42.6 MB anonymous (6.7 MB now). Cards that scale are now drawn once at full size and
       the picture is scaled; `drawSymbol` does the same for icons that turn, also in the
-      OSD. To check: the bar's special-workspace label still draws scaled text.
+      OSD. The bar's special-workspace label had the same problem (fixed in Module 18).
     - **Deviations:**
       - Two QML layout glitches are not copied: cards overlapping when notifications come
         within 500 ms of each other, and spare space left after dismissing an item.
@@ -1705,7 +1705,7 @@ Audit findings that several modules rely on:
 
       - Afterwards: no surface, the same 13 fds, 0 CPU ticks in 4 s.
 18. **Workspace app icons** (`Workspaces.qml` App icons layer,
-    `WorkspaceModel.biggestWindow`, `HyprlandData.biggestWindowForWorkspace`).
+    `WorkspaceModel.biggestWindow`, `HyprlandData.biggestWindowForWorkspace`). **Done.**
     - The biggest window per workspace from the existing clients snapshot.
       `AppSearch.guessIcon(class)` and `Quickshell.iconPath(…, "image-missing")` use
       the existing `AppIconResolver`.
@@ -1716,8 +1716,44 @@ Audit findings that several modules rely on:
     - Honour `showAppIcons` and `alwaysShowNumbers`. Opacity/scale animations come
       from Module 13.
     - Memory: decoded icons in a small LRU keyed by (icon, size), capped at about
-      2× `workspaces.shown` entries and freed when the bar is destroyed. The
-      resolver's lookup cache is already bounded.
+      2× `workspaces.shown` entries per bar and freed with the last bar. The icon theme
+      index exists only while a new class is looked up (about 10-50 ms, once per class).
+    - `src/bar/workspaceicons` (LRU, colouring, mask) and `src/overlay/fuzzysort` (the
+      rice's fuzzy search, which `guessIcon` falls back on).
+    - `guessIcon` compared with the QML's over 1,143 window classes: 440 differed
+      before, 4 now (one tie for "libreoffice": calc there, math here). This also fixed
+      wrong ids for symlinked and Flatpak desktop files (from Module 9b), so the volume
+      mixer and notifications find more icons too.
+    - SVG icons take the colours of `kdeglobals`, as KDE's icon engine does, also in the
+      volume mixer and notifications. Converted SVGs on disk are pruned beyond 512 files.
+      A changed `kdeglobals` is noticed with the next Hyprland event.
+    - Icons that are not found show Quickshell's magenta/black placeholder: the QML's
+      `image-missing` fallback does not take effect with the user's icon theme.
+    - The special workspace's blur is now MultiEffect's (`src/ui/blur`, shared with the
+      cover art). `ui` is always compiled with -O2: at -O0 the blur took 7 ms a frame, 1.7 ms now.
+    - **Fixed:** the scaled special-workspace label left fonts in the caches: ten toggles
+      added 8 MB, about 0.4 MB now.
+    - **Deviations:**
+      - A closing window's icon fades out as it is; the QML crossfades to its fallback.
+      - On scaled outputs the placeholder is not half size, and the blur is computed at
+        scale 1, so the workspaces are a little softer while it starts and ends.
+    - **Tests:** 20 suites pass, clean build without warnings. Live against the QML: static
+      icons, Super held, `monochromeIcons` off, `alwaysShowNumbers`, `showAppIcons` off,
+      scale 2, and six filmed animations. Light mode was not compared live.
+    - **Memory** (median of 3 runs, kB):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Bar, no windows | 47,796 | 6,948 |
+      | Eight workspaces with icons | 48,884 | 7,388 |
+      | After 28 other apps opened and closed | 48,568 | 7,028 |
+      | After holding Super 15 times | 48,596 | 7,100 |
+      | After 10 special-workspace toggles | 49,020 | 7,408 |
+      | All windows closed | 49,020 | 7,408 |
+      | Bar closed (after 5 more close/open cycles) | 48,544 | 7,408 |
+
+      - 96 different apps one after another: 48,148 kB after 24, 48,608 kB after 96.
+      - Idle: at most 1 CPU tick in 3 s, the same 13 fds.
 19. **Right sidebar host and quick toggles** (`SidebarRight.qml`,
     `SidebarRightContent.qml`, `quickToggles/`).
     - The panel, created on `sidebarRightToggle` (`Super+N`), the bar's right-side

@@ -40,6 +40,7 @@ struct BarInputs {
 
     WorkspaceView workspaces;
     std::vector<bool> workspaceHasWindow;  // !!biggestWindow per shown cell
+    std::vector<std::string> workspaceClass;  // biggestWindow.class
 
     ResourceUsage resources;
     BatteryInfo battery;

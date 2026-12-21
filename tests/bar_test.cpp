@@ -3,6 +3,8 @@
 #include <unistd.h>
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +16,7 @@
 #include "bar/layout.h"
 #include "bar/svgicon.h"
 #include "bar/system.h"
+#include "bar/workspaceicons.h"
 #include "foundation/config.h"
 #include "foundation/paths.h"
 #include "foundation/theme.h"
@@ -545,6 +548,79 @@ void testSvgIcon(const Paths& paths) {
     }
 }
 
+uint32_t pixelAt(cairo_surface_t* s, int x, int y) {
+    cairo_surface_flush(s);
+    uint32_t p = 0;
+    std::memcpy(&p, cairo_image_surface_get_data(s) + y * cairo_image_surface_get_stride(s) + x * 4, 4);
+    return p;
+}
+
+cairo_surface_t* solid(int w, int h, double r, double g, double b) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t* cr = cairo_create(s);
+    cairo_set_source_rgb(cr, r, g, b);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    return s;
+}
+
+// Module 18: the app icons of the workspaces.
+void testWorkspaceIcons() {
+    CHECK(workspaceIconSize(26) == 18);  // roundToEven(17.94)
+
+    // Red, luma 76.2, towards (1, 0.5, 0) by 0.8: (112, 30, 0); cut round.
+    cairo_surface_t* red = solid(40, 40, 1, 0, 0);
+    cairo_surface_t* icon = colorizeWorkspaceIcon(red, 18, Color{1, 0.5, 0, 1}, 0.8);
+    CHECK(cairo_image_surface_get_width(icon) == 18);
+    CHECK(pixelAt(icon, 9, 9) == 0xff701e00u);
+    CHECK(pixelAt(icon, 0, 0) == 0);
+    cairo_surface_destroy(icon);
+    icon = colorizeWorkspaceIcon(red, 18, Color{1, 1, 1, 1}, 0);
+    CHECK(pixelAt(icon, 9, 9) == 0xffff0000u);
+    cairo_surface_destroy(icon);
+    cairo_surface_destroy(red);
+    // Not square: it fits.
+    cairo_surface_t* wide = solid(40, 20, 1, 1, 1);
+    icon = colorizeWorkspaceIcon(wide, 18, Color{1, 1, 1, 1}, 0);
+    CHECK(pixelAt(icon, 9, 9) == 0xffffffffu && pixelAt(icon, 9, 2) == 0);
+    cairo_surface_destroy(icon);
+    cairo_surface_destroy(wide);
+
+    int loads = 0;
+    WorkspaceIcons icons([&loads](const std::string& name, int pixels) {
+        ++loads;
+        return name == "none" ? nullptr : solid(pixels, pixels, 0, 1, 0);
+    });
+    icons.setTint(Color{1, 1, 1, 1}, 0.8);
+    icons.setCapacity(3);
+    CHECK(icons.get("a", 18, false) == nullptr && loads == 0);
+    cairo_surface_t* a = icons.get("a", 18);
+    CHECK(a && icons.get("a", 18) == a && icons.get("a", 18, false) == a && loads == 1);
+    icons.get("none", 18);
+    CHECK(icons.get("none", 18) == nullptr && loads == 2);  // asked for once
+    icons.get("b", 18);
+    icons.get("a", 18);  // used again: "none" is now the oldest
+    icons.get("c", 18);
+    CHECK(icons.size() == 3 && loads == 4);
+    CHECK(icons.get("a", 18, false) == a);
+    icons.get("none", 18);
+    CHECK(loads == 5);
+    icons.setTint(Color{1, 1, 1, 1}, 0.8);
+    CHECK(icons.size() == 3);
+    icons.setTint(Color{1, 1, 1, 1}, 0.5);
+    CHECK(icons.size() == 0);
+
+    // biggestWindowForWorkspace: the first of the biggest, none without an area.
+    HyprlandSnapshot snapshot;
+    CHECK(parseClientsJson(R"([{"address":"1","class":"small","workspace":{"id":2},"size":[10,10]},
+        {"address":"2","class":"big","workspace":{"id":2},"size":[100,10]},
+        {"address":"3","class":"same","workspace":{"id":2},"size":[10,100]},
+        {"address":"4","class":"other","workspace":{"id":3},"size":[900,900]},
+        {"address":"5","class":"empty","workspace":{"id":4},"size":[0,0]}])", snapshot));
+    CHECK(biggestWindowForWorkspace(snapshot, 2) && biggestWindowForWorkspace(snapshot, 2)->windowClass == "big");
+    CHECK(!biggestWindowForWorkspace(snapshot, 4) && !biggestWindowForWorkspace(snapshot, 1));
+}
+
 }  // namespace
 
 int main() {
@@ -561,6 +637,7 @@ int main() {
     testDateTime();
     testTextStyles();
     testSvgIcon(Paths::detect());
+    testWorkspaceIcons();
 
     fs::remove_all(dir);
     if (failures == 0) std::cout << "bar: all checks passed\n";

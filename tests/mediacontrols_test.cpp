@@ -13,6 +13,7 @@
 #include <iostream>
 
 #include "media/coverart.h"
+#include "ui/blur.h"
 #include "media/mediacontrols.h"
 
 using namespace codenamemeep;
@@ -160,6 +161,17 @@ void testBlur() {
     CHECK(at(kGlowWidth / 2, kGlowHeight / 2) > 170 && at(kGlowWidth / 2, kGlowHeight / 2) <= 200.01F);
     CHECK(at(0, 0) < 80 && at(0, 0) > 20);
     CHECK(near(at(3, 17), at(kGlowWidth - 4, 17), 12) && at(0, 17) < at(10, 17));
+
+    // blur: 0 leaves the picture alone; a wider output shows what spills over the sides.
+    std::vector<float> dot(40 * 40);
+    dot[20 * 40 + 20] = 255;
+    const auto same = multiEffectBlur(dot, 40, 40, 1, 40, 40, 0, 32);
+    CHECK(near(same[20 * 40 + 20], 255, 0.01) && near(same[20 * 40 + 22], 0, 0.01));
+    const std::vector<float> square(40 * 40, 255.0F);
+    const auto wide = multiEffectBlur(square, 40, 40, 1, 40 + 64, 40, 1, 32, 32);
+    CHECK(wide.size() == 104 * 40);
+    const auto across = [&wide](int x) { return wide[static_cast<size_t>(20 * 104 + x)]; };
+    CHECK(across(28) > 5 && across(28) < across(40) && across(40) < across(52) && across(0) < 5);
 }
 
 bool decode(const fs::path& path, int size, std::optional<CoverArt>& out) {
