@@ -59,6 +59,8 @@ std::vector<double> distributeColumn(const std::vector<double>& heights, double 
 ConverterTab::ConverterTab(Env env, Host host) : env_(env), host_(std::move(host)) {
     image_ = std::make_unique<ImageConverterView>(ImageConverterView::Env{env_.theme, env_.measurer, env_.image},
                                                   [this] { redraw(); });
+    video_ = std::make_unique<VideoCompressorView>(VideoCompressorView::Env{env_.theme, env_.measurer, env_.video},
+                                                   [this] { redraw(); });
 }
 
 ConverterTab::~ConverterTab() = default;
@@ -66,7 +68,9 @@ ConverterTab::~ConverterTab() = default;
 void ConverterTab::setPage(const Rect& page, int scale) {
     page_ = page;
     scale_ = scale;
-    image_->setSlot(layout().slots[1], scale);
+    const ConverterLayout l = layout();
+    image_->setSlot(l.slots[1], scale);
+    video_->setSlot(l.slots[2], scale);
 }
 
 void ConverterTab::redraw() {
@@ -187,6 +191,7 @@ ConverterTab::Hit ConverterTab::hitTest(double x, double y) const {
 
 void ConverterTab::pointerMotion(double x, double y) {
     image_->pointerMotion(x, y);
+    video_->pointerMotion(x, y);
     const Hit before = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     pointerInside_ = true;
     pointerX_ = x;
@@ -196,6 +201,7 @@ void ConverterTab::pointerMotion(double x, double y) {
 
 void ConverterTab::pointerLeave() {
     image_->pointerLeave();
+    video_->pointerLeave();
     pointerInside_ = false;
     pointerX_ = pointerY_ = -1;
     redraw();
@@ -204,17 +210,37 @@ void ConverterTab::pointerLeave() {
 void ConverterTab::pointerButton(double x, double y, uint32_t button, bool pressed) {
     if (button != BTN_LEFT) return;
     if (pressed) {
-        // An open ComboBox popup or the ImageConverter slot takes the press.
-        imagePress_ = image_->pointerButton(x, y, button, true);
-        pressed_ = imagePress_ ? Hit{} : hitTest(x, y);
-        // A GroupButton takes focus from the ImageConverter size field.
-        if (pressed_.kind == HitKind::FormatButton) image_->focusField(0);
+        // An open ComboBox popup or the ImageConverter slot takes the press,
+        // then the VideoCompressor slot.
+        pressed_ = {};
+        if (image_->pointerButton(x, y, button, true)) {
+            pressOwner_ = PressOwner::Image;
+        } else if (video_->pointerButton(x, y, button, true)) {
+            pressOwner_ = PressOwner::Video;
+            // Its Controls (and the size label's forceActiveFocus) take focus
+            // from the ImageConverter size field.
+            const VideoCompressorView::HitKind kind = video_->hitTest(x, y).kind;
+            if (kind != VideoCompressorView::HitKind::DropZone && kind != VideoCompressorView::HitKind::None) {
+                image_->focusField(0);
+            }
+        } else {
+            pressOwner_ = PressOwner::Page;
+            pressed_ = hitTest(x, y);
+            // A GroupButton takes focus from the ImageConverter size field.
+            if (pressed_.kind == HitKind::FormatButton) image_->focusField(0);
+        }
         redraw();
         return;
     }
-    if (imagePress_) {
-        imagePress_ = false;
+    const PressOwner owner = pressOwner_;
+    pressOwner_ = PressOwner::Page;
+    if (owner == PressOwner::Image) {
         image_->pointerButton(x, y, button, false);
+        redraw();
+        return;
+    }
+    if (owner == PressOwner::Video) {
+        video_->pointerButton(x, y, button, false);
         redraw();
         return;
     }
@@ -238,17 +264,22 @@ bool ConverterTab::dragMotion(double x, double y, bool hasUriList) {
     if (!inside && dragInside_) env_.audio.dragExited();
     dragInside_ = inside;
     const bool image = image_->dragMotion(x, y, hasUriList);
-    return inside || image;
+    const bool video = video_->dragMotion(x, y, hasUriList);
+    return inside || image || video;
 }
 
 void ConverterTab::dragLeave() {
     if (dragInside_) env_.audio.dragExited();
     dragInside_ = false;
     image_->dragLeave();
+    video_->dragLeave();
 }
 
 void ConverterTab::dropBegin() {
-    dropTarget_ = dragInside_ ? DropTarget::Audio : image_->dragInside() ? DropTarget::Image : DropTarget::None;
+    dropTarget_ = dragInside_                ? DropTarget::Audio
+                  : image_->dragInside() ? DropTarget::Image
+                  : video_->dragInside() ? DropTarget::Video
+                                         : DropTarget::None;
     dragInside_ = false;
 }
 
@@ -260,12 +291,17 @@ void ConverterTab::drop(const std::vector<std::string>& urls) {
         image_->drop(urls);
         return;
     }
+    if (target == DropTarget::Video) {
+        video_->drop(urls);
+        return;
+    }
     if (urls.empty()) env_.audio.dropFailed();
     else env_.audio.enqueueUrls(urls);
 }
 
 bool ConverterTab::animating() const {
-    return env_.audio.status() == AudioConverterService::Status::Converting || image_->animating();
+    return env_.audio.status() == AudioConverterService::Status::Converting || image_->animating() ||
+           video_->animating();
 }
 
 void ConverterTab::scroll(double dx, double dy, bool wheel) {
@@ -273,19 +309,30 @@ void ConverterTab::scroll(double dx, double dy, bool wheel) {
 }
 
 bool ConverterTab::key(uint32_t keysym, const std::string& utf8, KeyModifiers mods) {
-    return image_->key(keysym, utf8, mods);
+    return video_->key(keysym, utf8, mods) || image_->key(keysym, utf8, mods);
 }
 
 void ConverterTab::setWindowFocused(bool focused) {
     image_->setWindowFocused(focused);
+    video_->setWindowFocused(focused);
+}
+
+void ConverterTab::loseFocus() {
+    image_->focusField(0);
+    video_->loseFocus();
 }
 
 int ConverterTab::timeoutMs(Clock::time_point now) const {
-    return image_->timeoutMs(now);
+    const int a = image_->timeoutMs(now);
+    const int b = video_->timeoutMs(now);
+    if (a < 0) return b;
+    if (b < 0) return a;
+    return std::min(a, b);
 }
 
 void ConverterTab::tick(Clock::time_point now) {
     image_->tick(now);
+    video_->tick(now);
 }
 
 void ConverterTab::appendPollFds(std::vector<pollfd>& fds) const {
@@ -324,6 +371,7 @@ std::string ConverterTab::summary() const {
             << (b.leftmost ? " leftmost" : "") << (b.rightmost ? " rightmost" : "") << "\n";
     }
     out << image_->summary();
+    out << video_->summary();
     return out.str();
 }
 

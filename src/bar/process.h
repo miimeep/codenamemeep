@@ -2,7 +2,9 @@
 // execDetached. No shell is involved unless argv itself runs one.
 #pragma once
 
+#include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <poll.h>
@@ -69,6 +71,10 @@ public:
 
     int exitCode() const { return exitCode_; }
     std::string takeOutput();
+
+    // StdioCollector.onDataChanged without the growing buffer: when set,
+    // captured stdout is handed over as it arrives instead of collected.
+    std::function<void(std::string_view)> onOutput;
 
 private:
     void reap(bool block);

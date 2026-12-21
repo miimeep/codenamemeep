@@ -536,8 +536,115 @@ needed because the system does not ship the `wlr-protocols` package here.
 
    Verification: `ninja -C build` with zero warnings; `meson test -C build
    --print-errorlogs` passes (foundation, bar, sidebar, booru, anime, converter, imageconv).
-8. **VideoCompressor.** `VideoCompressor.qml`: ffprobe duration, two-pass libx264,
-   progress parsing, custom-size editor, process-group cancel, drag-and-drop.
+8. **VideoCompressor. DONE.** Port of `VideoCompressor.qml` (the `dot-changes/` arch and
+   gentoo copies and the live `ii/` file are identical), in the Converter tab's last slot.
+   - Reference: the same offscreen Quickshell instance as Modules 6 and 7. It dumped the
+     item tree for idle, pass-1 spinner, pass-2 progress, error, and the open size editor.
+     QtTest mouse events drove the Slider. A real encode was also run through the
+     unmodified QML. The live `qs` was not touched.
+   - Layout (`src/sidebar/videocomp`), equal to the dumps:
+     - ColumnLayout (margins 4, spacing 8): the "MP4 · H.264 + AAC" label, the 100 px drop
+       zone, "Target size:", then the XS slider (fillWidth, 341 px) beside a 60x24 size
+       label or field.
+     - Then "Preset:", and a Flow of Fast / Medium / Slow (76/104/80) on the left with
+       Cancel (95, 50 % until converting) on the right.
+     - Column spare-height rules are as in Module 6.
+     - The drop zone has three content states: the icon, the 48 px loading indicator
+       (pass 1), or the StyledProgressBar (`dropZone.width - 48` wide, 4 px gap and stop
+       point) with "Compressing… NN%".
+   - Shared widgets (`src/sidebar/convwidgets`), now used by all three converters:
+     - SelectionGroupButton layout and drawing, with item opacity applied as one group.
+     - The XS StyledSlider with its stop dots, and its tooltip.
+     - The status-coloured drop zone.
+     - The audio and image converters were moved onto them with no change in output;
+       their tests pass unchanged.
+   - Service (`src/services/videocompress`): the QML root's state, outliving the closed
+     sidebar like the QML item. An encode keeps running, and Cancel still works through
+     IPC, with the sidebar closed.
+     - Probe: `ffprobe -v error -show_entries format=duration -of csv=p=0`, read with JS
+       `parseFloat` rules.
+     - Bitrate: `floor(MB·8192/duration − 128)`. Under 100 kbit/s the job stops with
+       "Target size too small — this video needs at least N MB." (N from the QML formula,
+       printed the way JS prints numbers).
+     - Encode: the QML's `bash -c` two-pass libx264 command, byte for byte, with the
+       `/tmp/vidcomp-passlog` pass log and `-progress pipe:1 -nostats` on pass 2. The
+       output is `<name>_compressed.mp4`.
+     - Queue messages are those of the QML: "Compressing d / t...", "Saved: …",
+       "N videos compressed", "Failed: …", "Cancelled", "Could not read video duration.",
+       "No supported video files dropped.".
+     - A drop in the done state is refused with "Already converting, please wait...", as
+       the QML does.
+     - Size editor: Number() parsing as in JS (hex/octal/binary, exponents, Infinity),
+       and the label uses `String(Math.round(x·100)/100)` with JS number formatting.
+       Return, focus loss, Tab, another tab or closing the sidebar commit. Esc
+       discards and is not passed on to the sidebar.
+     - The sidebar-wide click-away overlay (Module 3's `editingCustomSize` region): any
+       press in the sidebar while editing only commits, and the press goes no further.
+     - Slider: reproduces Qt Quick Controls as measured with QtTest. The first press or
+       drag drops the `value: targetSizeMB` binding for good. The handle and tooltip then
+       show the pointer's value (step 1) while the target snaps to the nearest size
+       option. A typed size no longer moves the handle (e.g. handle at 297, target 300).
+   - `ChildProcess::onOutput` streams stdout as it arrives. The progress parser keeps
+     only the unfinished line (4 KB cap); the QML's StdioCollector keeps the whole
+     stream.
+   - IPC: `vidconv state | drop URL… | dialog | preset P | slider POS | edit | text T |
+     commit | escape | size N | cancel`. The help text now lists the converter commands.
+   - Deviations from the QML:
+     - **Progress:** the QML never shows it. `onDataChanged: root.parseProgress(converterStdout.text)`
+       names an id that does not exist ("ReferenceError: converterStdout is not defined"
+       in the reference log), so the spinner shows for the whole encode. Its formula also
+       treats ffmpeg's `out_time_ms` as milliseconds, but the value is microseconds
+       (4000000 for 4 s), so once fixed it would jump straight to 100 %. Here the
+       intended "option A" works: `out_time_us` ÷ duration, with the bar and percentage
+       during pass 2 and the spinner during pass 1. This is a one-line switch if the
+       live behaviour is wanted.
+     - **Race guards (as in Modules 6 and 7):**
+       - A drag hover over a running encode returns to the converting indicator.
+       - A drop while busy does not start a second probe.
+       - The reset timer does not drop the indicator to idle mid-encode.
+     - **`setsid`:** dropped, since `ChildProcess` leads its own group. Cancel and quit
+       end bash and both ffmpeg passes, as the QML's `kill -TERM -- -pid` does.
+     - **Animations:** none for the Behaviors (colours, opacity, the progress value, the
+       slider's SmoothedAnimation, the handle width). The pointing-hand cursor is still
+       deferred.
+     - **Size field:** no selection or paste (as in Module 7).
+   - Verified live (scratch daemon with scratch XDG dirs. The live `qs` was not touched;
+     its pid did not change):
+     - Screenshots of idle, pass 1, pass 2 at 49 %, the open editor and the drag hover
+       look like the QML renders.
+     - 12 s 720p clip at 10 MB: 10,347,170 bytes, the same file size the QML reference
+       produced. A two-file queue from the dialog stub, and a drop.
+     - Error paths: a broken file, and a 0.1 MB target ("at least 0.4 MB").
+     - Real slider drag (value 297, target 300, tooltip). A Slow preset click reached
+       the argv (`-preset veryslow`).
+     - Typed 7.5 in the field with `wtype`. The overlay commit was clicked on the tab
+       bar and the tab did not change. Esc discarded the edit, and a second Esc closed
+       the sidebar.
+     - Cancel mid-encode: no ffmpeg left. A partial output stays, as in the QML.
+     - Quit mid-encode: ffmpeg gone.
+     - Dialog: kdialog filter checked, focus grab released while it was open.
+     - DnD: hover, drop and `dnd_finished`; the `.txt` was filtered out.
+     - The `/tmp/vidcomp-passlog*` files left by these runs were removed.
+   - Memory (daemon RSS; the encoders run as transient children):
+
+     | State | RSS | Anonymous |
+     |---|---|---|
+     | Closed (fresh daemon) | 32.7 MB | 5.2 MB |
+     | Open on the Converter tab | 39.4 MB | 7.6 MB |
+     | During pass 1 (60 s 1080p) | 40.0 MB, plus bash and ffmpeg while it runs | 8.0 MB |
+     | During pass 2 (12 s 720p, progress shown) | 39.5 MB, plus ffmpeg ≈ 300 MB while it runs | 7.6 MB |
+     | Sidebar closed while encoding / after | 38.4 MB | 7.6 MB |
+     | After 6 more open/close cycles | 38.5 MB | 7.7 MB |
+
+     - No zombies and 9 fds when idle.
+     - While pass 2 runs, a redraw happens only when ffmpeg reports progress (about
+       twice a second); the spinner animates only during pass 1.
+     - Tradeoff: x264's footprint is the same process the QML runs, and it exists only
+       during the encode.
+
+   Verification: `ninja -C build` with zero warnings; `meson test -C build
+   --print-errorlogs` passes (foundation, bar, sidebar, booru, anime, converter,
+   imageconv, videocomp).
 9. **Overlay base + FloatingImage.** `StyledOverlayWidget.qml` (resizable, transparency
    slider) and `floatingImage/FloatingImage.qml` (local file vs URL, wheel zoom,
    persisted size/opacity, image downloader).

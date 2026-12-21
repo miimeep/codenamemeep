@@ -83,7 +83,7 @@ glib = dependency('glib-2.0')
 
 services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
-  'src/services/imageconvert.cpp', 'src/bar/process.cpp'),
+  'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp'),
   dependencies: [ui_dep, glib],
   include_directories: include_directories('src'),
 )
@@ -117,7 +117,8 @@ bar_dep = declare_dependency(
 sidebar_lib = static_library('sidebar',
   files('src/sidebar/left.cpp', 'src/sidebar/left_render.cpp', 'src/sidebar/anime.cpp',
         'src/sidebar/anime_render.cpp', 'src/sidebar/converter.cpp', 'src/sidebar/converter_render.cpp',
-        'src/sidebar/imageconv.cpp', 'src/sidebar/imageconv_render.cpp'),
+        'src/sidebar/convwidgets.cpp', 'src/sidebar/imageconv.cpp', 'src/sidebar/imageconv_render.cpp',
+        'src/sidebar/videocomp.cpp', 'src/sidebar/videocomp_render.cpp'),
   dependencies: [ui_dep, services_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -189,3 +190,9 @@ imageconv_test = executable('imageconv-test',
   dependencies: [sidebar_dep, services_dep],
 )
 test('imageconv', imageconv_test)
+
+videocomp_test = executable('videocomp-test',
+  'tests/videocomp_test.cpp',
+  dependencies: [sidebar_dep, services_dep],
+)
+test('videocomp', videocomp_test)

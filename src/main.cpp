@@ -297,6 +297,7 @@ struct App {
     // exists only while the window does and the tab has been shown.
     std::unique_ptr<AudioConverterService> audioConverter;
     std::unique_ptr<ImageConverterService> imageConverter;  // Module 7, same lifetime rule
+    std::unique_ptr<VideoCompressorService> videoCompressor;  // Module 8, same lifetime rule
     std::unique_ptr<ConverterTab> converter;
 
     AudioInfo audio;
@@ -655,10 +656,29 @@ ImageConverterService& imageConverterService(App& app) {
     return *app.imageConverter;
 }
 
+// VideoCompressor.qml: no probes until a file is dropped.
+VideoCompressorService& videoCompressorService(App& app) {
+    if (!app.videoCompressor) {
+        app.videoCompressor = std::make_unique<VideoCompressorService>();
+        app.videoCompressor->onChanged = [&app] { markSidebarRedraw(app); };
+    }
+    return *app.videoCompressor;
+}
+
+// SidebarLeftContent.editingCustomSize: the click-to-commit overlay is up
+// while the VideoCompressor size field is open.
+void syncEditingCustomSize(App& app) {
+    const bool editing = app.videoCompressor && app.videoCompressor->sizeEditing();
+    if (editing != app.sidebarLeftState.editingCustomSize) {
+        app.sidebarLeftState.editingCustomSize = editing;
+        markSidebarRedraw(app);
+    }
+}
+
 ConverterTab& ensureConverterTab(App& app) {
     if (!app.converter) {
         ConverterTab::Env env{app.theme, app.renderer->textMeasurer(), audioConverterService(app),
-                              imageConverterService(app)};
+                              imageConverterService(app), videoCompressorService(app)};
         ConverterTab::Host host;
         host.redraw = [&app] { markSidebarRedraw(app); };
         app.converter = std::make_unique<ConverterTab>(env, std::move(host));
@@ -900,6 +920,7 @@ void stepSidebarTab(App& app, int step) {
     SidebarLeftState& state = app.sidebarLeftState;
     const int next = sidebarLeftStepTab(state.currentTab, static_cast<int>(app.sidebarLeftTabList.size()), step);
     if (next != state.currentTab) {
+        if (app.converter) app.converter->loseFocus();  // the tab's fields lose activeFocus
         state.currentTab = next;
         if (app.previews) app.previews->dropDecoded();  // leaving the Anime tab frees its bitmaps
         markRedraw(app);
@@ -951,13 +972,16 @@ void sidebarPointerMoved(App& app, SidebarLeftWindow& win) {
 }
 
 void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
+    syncEditingCustomSize(app);
     const SidebarLeftHit hit = hitTestSidebarLeft(sidebarLayoutFor(app, win), app.sidebarLeftState, win.pointerX,
                                                   win.pointerY);
     if (hit.region == SidebarLeftRegion::Overlay) {
-        // MouseArea { acceptedButtons: Left | Right | Middle; onPressed: commitVideoSize() }.
-        // The Converter (Module 8) commits its edit when this flag drops.
-        if (button == BTN_LEFT || button == BTN_RIGHT || button == BTN_MIDDLE) {
-            app.sidebarLeftState.editingCustomSize = false;
+        // MouseArea { acceptedButtons: Left | Right | Middle; onPressed: commitVideoSize() }:
+        // the press commits the edit and goes no further.
+        if ((button == BTN_LEFT || button == BTN_RIGHT || button == BTN_MIDDLE) && app.videoCompressor) {
+            app.videoCompressor->commitSize();
+            syncEditingCustomSize(app);
+            if (app.converter) app.converter->pointerMotion(win.pointerX, win.pointerY);
             markRedraw(app);
         }
         return;
@@ -965,7 +989,7 @@ void handleSidebarPress(App& app, SidebarLeftWindow& win, uint32_t button) {
     if (hit.region == SidebarLeftRegion::TabButton && button == BTN_LEFT
         && hit.index != app.sidebarLeftState.currentTab) {
         // The TabButton takes focus from a Converter size field (onEditingFinished).
-        if (app.converter) app.converter->image().focusField(0);
+        if (app.converter) app.converter->loseFocus();
         app.sidebarLeftState.currentTab = hit.index;  // TabButton clicks on press
         if (app.previews) app.previews->dropDecoded();
         markRedraw(app);
@@ -1916,6 +1940,47 @@ std::string imageConverterCommand(App& app, const std::string& args) {
     return "ok\n";
 }
 
+// The VideoCompressor: state | drop URL... | dialog | preset V | slider POS
+// (a press and release at 0..1) | edit (the size label's click) | text T |
+// commit | escape | size N (edit, type, commit) | cancel
+std::string videoCompressorCommand(App& app, const std::string& args) {
+    VideoCompressorService& s = videoCompressorService(app);
+    std::istringstream in(args);
+    std::string verb;
+    in >> verb;
+    std::string arg;
+    std::getline(in >> std::ws, arg);
+    if (verb.empty() || verb == "state") {
+        if (app.converter) return app.converter->video().summary();
+        return "page=closed\n";
+    }
+    if (verb == "drop") {
+        std::vector<std::string> urls;
+        std::istringstream list(arg);
+        for (std::string url; list >> url;) urls.push_back(url);
+        s.enqueueUrls(urls);
+    } else if (verb == "dialog") s.openFileDialog();
+    else if (verb == "preset") s.selectPreset(arg);
+    else if (verb == "slider") {
+        s.moveSlider(std::atof(arg.c_str()));
+        s.releaseSlider();
+    } else if (verb == "edit") {
+        if (app.converter) app.converter->video().openSizeEditor();
+        else s.beginSizeEdit();
+    } else if (verb == "text") s.editSizeText(arg);
+    else if (verb == "commit") s.commitSize();
+    else if (verb == "escape") s.cancelSize();
+    else if (verb == "size") {
+        s.beginSizeEdit();
+        s.editSizeText(arg);
+        s.commitSize();
+    } else if (verb == "cancel") s.cancel();
+    else return "error: unknown vidconv command\n";
+    syncEditingCustomSize(app);
+    markSidebarRedraw(app);
+    return "ok\n";
+}
+
 std::string handleCommand(App& app, const std::string& command) {
     if (command == "ping") return "pong\n";
     if (command == "version") return std::string("codenamemeep ") + kVersion + "\n";
@@ -2005,6 +2070,7 @@ std::string handleCommand(App& app, const std::string& command) {
     }
     // ImageConverter (Module 7), without clicking.
     if (command.compare(0, 7, "imgconv") == 0) return imageConverterCommand(app, command.substr(7));
+    if (command.compare(0, 7, "vidconv") == 0) return videoCompressorCommand(app, command.substr(7));
 
     // Booru.qml / Anime.qml handleInput without the UI.
     if (command == "booru state") return booruSummary(app);
@@ -2112,7 +2178,11 @@ void printUsage() {
         "  theme ROLE | theme colors | theme reload | tr TEXT | foundation\n"
         "  bar state | bar toggle | bar open | bar close | bar superdown | bar superup\n"
         "  sidebarLeft state | sidebarLeft toggle | sidebarLeft open | sidebarLeft close | sidebarLeft detach\n"
-        "  booru state | booru input TEXT | booru tags QUERY | booru suggestions\n");
+        "  booru state | booru input TEXT | booru tags QUERY | booru suggestions\n"
+        "  converter state | converter format F | converter drop URL... | converter dialog\n"
+        "  imgconv state | imgconv mode M | imgconv drop URL... | imgconv ... (see source)\n"
+        "  vidconv state | vidconv drop URL... | vidconv dialog | vidconv preset P | vidconv slider POS\n"
+        "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -2251,11 +2321,14 @@ int main(int argc, char** argv) {
         }
         if (app.audioConverter) app.audioConverter->tick(now);
         if (app.imageConverter) app.imageConverter->tick(now);
+        if (app.videoCompressor) app.videoCompressor->tick(now);
         if (app.converter) app.converter->tick(now);
-        if (app.audioConverter || app.imageConverter) {
+        syncEditingCustomSize(app);
+        if (app.audioConverter || app.imageConverter || app.videoCompressor) {
             // Converter.fileDialogActive: the focus grab is released while it is open.
             const bool dialog = (app.audioConverter && app.audioConverter->fileDialogActive()) ||
-                                (app.imageConverter && app.imageConverter->fileDialogActive());
+                                (app.imageConverter && app.imageConverter->fileDialogActive()) ||
+                                (app.videoCompressor && app.videoCompressor->fileDialogActive());
             if (dialog != app.sidebarLeftState.fileDialogActive) {
                 app.sidebarLeftState.fileDialogActive = dialog;
                 markSidebarRedraw(app);
@@ -2339,6 +2412,7 @@ int main(int argc, char** argv) {
         if (app.anime) consider(app.anime->timeoutMs(now));
         if (app.audioConverter) consider(app.audioConverter->timeoutMs(now));
         if (app.imageConverter) consider(app.imageConverter->timeoutMs(now));
+        if (app.videoCompressor) consider(app.videoCompressor->timeoutMs(now));
         if (app.converter) consider(app.converter->timeoutMs(now));
 
         std::vector<pollfd> fds = {
@@ -2359,6 +2433,8 @@ int main(int argc, char** argv) {
         if (app.audioConverter) app.audioConverter->appendPollFds(fds);
         const size_t imageFds = fds.size();
         if (app.imageConverter) app.imageConverter->appendPollFds(fds);
+        const size_t videoFds = fds.size();
+        if (app.videoCompressor) app.videoCompressor->appendPollFds(fds);
         const size_t pageFds = fds.size();
         if (app.converter) app.converter->appendPollFds(fds);
         const size_t dropFds = fds.size();
@@ -2385,6 +2461,7 @@ int main(int argc, char** argv) {
         }
         if (app.audioConverter) app.audioConverter->dispatch(fds, converterFds);
         if (app.imageConverter) app.imageConverter->dispatch(fds, imageFds);
+        if (app.videoCompressor) app.videoCompressor->dispatch(fds, videoFds);
         if (app.converter) app.converter->dispatch(fds, pageFds);
         for (size_t i = 0; i < app.seats.size() && dropFds + i < fds.size(); ++i) {
             Seat& seat = *app.seats[i];
@@ -2412,6 +2489,7 @@ int main(int argc, char** argv) {
     app.converter.reset();
     app.audioConverter.reset();  // terminates a running conversion's process group
     app.imageConverter.reset();
+    app.videoCompressor.reset();  // ends a running encode's process group
     app.pactlSubscribe.stop();
 
     if (app.cursorRestorePending) {

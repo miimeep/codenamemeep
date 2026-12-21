@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "sidebar/converter.h"
+#include "sidebar/convwidgets.h"
 #include "ui/loading.h"
 
 namespace codenamemeep {
@@ -18,17 +19,6 @@ using Status = AudioConverterService::Status;
 std::string upper(std::string s) {
     for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
-}
-
-// Rectangle { border.width: w }: drawn inside the item.
-void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const Color& c) {
-    if (r.w <= width || r.h <= width || c.a <= 0) return;
-    const double half = width / 2;
-    cairo_new_path(cr);
-    roundedRect(cr, {r.x + half, r.y + half, r.w - width, r.h - width}, radius - half);
-    setColor(cr, c);
-    cairo_set_line_width(cr, width);
-    cairo_stroke(cr);
 }
 
 }  // namespace
@@ -44,6 +34,7 @@ void ConverterTab::draw(cairo_t* cr) {
     for (const Rect& r : l.lines) fillRounded(cr, r, 0, line);
     drawAudio(cr, l);
     image_->draw(cr);
+    video_->draw(cr);
     image_->drawPopup(cr);
     cairo_restore(cr);
 }
@@ -61,87 +52,23 @@ void ConverterTab::drawAudio(cairo_t* cr, const ConverterLayout& l) {
              HAlign::Center, false);
 
     // Drop zone.
-    Color bg = col("colLayer1");
-    Color border = col("colOutline");
-    switch (status) {
-        case Status::Hover:
-            bg = col("colPrimaryContainer");
-            border = col("colPrimary");
-            break;
-        case Status::Converting:
-            bg = col("colSecondaryContainer");
-            border = col("colSecondary");
-            break;
-        case Status::Done:
-            bg = col("colTertiaryContainer");
-            border = col("colTertiary");
-            break;
-        case Status::Error:
-            bg = col("colError");
-            bg.a = 0.15;  // Qt.rgba(colError.r, .g, .b, 0.15)
-            border = col("colError");
-            break;
-        case Status::Idle:
-            break;
-    }
-    const double radius = theme.rounding.normal;
-    fillRounded(cr, l.dropZone, radius, bg);
-    strokeInside(cr, l.dropZone, radius, status == Status::Hover ? 2 : 1, border);
-
-    Color accent = onLayer1;
-    if (status == Status::Hover) accent = col("colPrimary");
-    else if (status == Status::Done) accent = col("colTertiary");
-    else if (status == Status::Error) accent = col("colError");
-
-    if (status == Status::Converting) {
-        const double size = 48;
-        const Rect box{l.dropZone.x + qtCenterOffset(l.dropZone.w, size),
-                       l.dropZone.y + qtCenterOffset(l.dropZone.h, size) - 14, size, size};
-        LoadingIndicatorState state;
-        state.loading = true;
-        state.elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - audio.convertingSince()).count();
-        drawMaterialLoadingIndicator(cr, box, state, col("colPrimary"), col("colOnPrimary"),
-                                     theme.animationCurves.standard);
-    } else {
-        const char* icon = status == Status::Hover  ? "download"
-                         : status == Status::Done   ? "check_circle"
-                         : status == Status::Error  ? "error"
-                                                    : "music_note";
-        const TextStyle style = materialSymbol(theme, 32, status == Status::Done ? 1 : 0);
-        const double w = qtSymbolWidth(env_.measurer, icon, style);
-        const double h = env_.measurer.lineHeight(style);
-        const Rect box{l.dropZone.x + qtCenterOffset(l.dropZone.w, w), l.dropZone.y + qtCenterOffset(l.dropZone.h, h) - 14,
-                       w, h};
-        drawText(cr, icon, style, box, accent, HAlign::Left, false);
-    }
-
-    std::string text;
+    DropZoneLook look;
+    look.status = status;
+    look.idleIcon = "music_note";
+    look.spinnerElapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - audio.convertingSince()).count();
     const std::string format = upper(audio.selectedFormat());
     switch (status) {
         case Status::Idle:
-            text = "Click or drop audio file(s) here\nto convert to " + (format.empty() ? "" : "." + format);
+            look.text = "Click or drop audio file(s) here\nto convert to " + (format.empty() ? "" : "." + format);
             break;
         case Status::Hover:
-            text = "Release to convert to ." + format;
+            look.text = "Release to convert to ." + format;
             break;
         default:
-            text = audio.statusMessage();
+            look.text = audio.statusMessage();
             break;
     }
-    if (!text.empty()) {
-        const TextStyle style = styledText(theme, text, theme.pixelSize.small);
-        PangoLayout* layout = makeWrappedLayout(cr, text, style, l.dropText.w);
-        pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-        const int lines = pango_layout_get_line_count(layout);
-        const double h = lines * env_.measurer.lineHeight(style);
-        const double y = l.dropZone.y + qtCenterOffset(l.dropZone.h, h) + 22;
-        cairo_save(cr);
-        setColor(cr, withAlpha(accent, status == Status::Idle ? 0.6 : 1.0));
-        cairo_move_to(cr, std::round(l.dropText.x), std::round(y));
-        pango_cairo_show_layout(cr, layout);
-        cairo_restore(cr);
-        g_object_unref(layout);
-    }
+    drawConverterDropZone(cr, theme, env_.measurer, l.dropZone, look);
 
     // "Convert to:"
     drawText(cr, "Convert to:", styledText(theme, "Convert to:", theme.pixelSize.small), l.convertLabel,

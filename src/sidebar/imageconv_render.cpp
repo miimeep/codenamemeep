@@ -22,16 +22,6 @@ std::string upper(std::string s) {
     return s;
 }
 
-void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const Color& c) {
-    if (r.w <= width || r.h <= width || c.a <= 0) return;
-    const double half = width / 2;
-    cairo_new_path(cr);
-    roundedRect(cr, {r.x + half, r.y + half, r.w - width, r.h - width}, radius - half);
-    setColor(cr, c);
-    cairo_set_line_width(cr, width);
-    cairo_stroke(cr);
-}
-
 std::string times(int a, int b) {
     return std::to_string(a) + " \u00d7 " + std::to_string(b);
 }
@@ -67,7 +57,7 @@ void ImageConverterView::draw(cairo_t* cr) {
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     for (size_t i = 0; i < 3; ++i) {
         const bool toggled = static_cast<size_t>(s.mode()) == i;
-        drawGroupButton(cr, l.modes[i], toggled, hover.kind == HitKind::Mode && hover.index == i,
+        codenamemeep::drawGroupButton(cr, env_.theme, l.modes[i], toggled, hover.kind == HitKind::Mode && hover.index == i,
                         pressed_.kind == HitKind::Mode && pressed_.index == i && hover == pressed_);
     }
 
@@ -82,101 +72,28 @@ void ImageConverterView::draw(cairo_t* cr) {
     if (l.delayRow && sliderDragging_) drawSliderTooltip(cr, l.slider);
 }
 
-void ImageConverterView::drawGroupButton(cairo_t* cr, const GroupButtonGeometry& b, bool toggled, bool hovered,
-                                         bool down) {
-    const Theme& theme = env_.theme;
-    const auto col = [&theme](const char* name) { return theme.color(name); };
-    const Color fill = toggled ? col(down ? "colPrimaryActive" : hovered ? "colPrimaryHover" : "colPrimary")
-                               : col(down      ? "colSecondaryContainerActive"
-                                     : hovered ? "colSecondaryContainerHover"
-                                               : "colSecondaryContainer");
-    const double full = b.rect.h / 2;
-    const double left = (toggled || b.leftmost) ? full : theme.rounding.unsharpenmore;
-    const double right = (toggled || b.rightmost) ? full : theme.rounding.unsharpenmore;
-    fillRounded(cr, b.rect, CornerRadii{left, right, right, left}, fill);
-    const Color fg = col(toggled ? "colOnPrimary" : "colOnSecondaryContainer");
-    drawText(cr, b.icon, materialSymbol(theme, theme.pixelSize.larger, 0), b.iconBox, fg, HAlign::Left, false);
-    drawText(cr, b.text, styledText(theme, b.text, theme.pixelSize.small), b.textBox, fg, HAlign::Left, false);
-}
-
 void ImageConverterView::drawDropArea(cairo_t* cr, const Rect& area, bool convertZone) {
-    const Theme& theme = env_.theme;
     const ImageConverterService& s = env_.service;
     const Status status = s.status();
-    const auto col = [&theme](const char* name) { return theme.color(name); };
-    const Color onLayer1 = col("colOnLayer1");
-
-    Color bg = col("colLayer1");
-    Color border = col("colOutline");
-    switch (status) {
-        case Status::Hover: bg = col("colPrimaryContainer"); border = col("colPrimary"); break;
-        case Status::Converting: bg = col("colSecondaryContainer"); border = col("colSecondary"); break;
-        case Status::Done: bg = col("colTertiaryContainer"); border = col("colTertiary"); break;
-        case Status::Error:
-            bg = col("colError");
-            bg.a = 0.15;
-            border = col("colError");
-            break;
-        case Status::Idle: break;
-    }
-    const double radius = theme.rounding.normal;
-    fillRounded(cr, area, radius, bg);
-    strokeInside(cr, area, radius, status == Status::Hover ? 2 : 1, border);
-
-    Color accent = onLayer1;
-    if (status == Status::Hover) accent = col("colPrimary");
-    else if (status == Status::Done) accent = col("colTertiary");
-    else if (status == Status::Error) accent = col("colError");
-
-    if (status == Status::Converting) {
-        const double size = 48;
-        const Rect box{area.x + qtCenterOffset(area.w, size), area.y + qtCenterOffset(area.h, size) - 14, size, size};
-        LoadingIndicatorState state;
-        state.elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - s.convertingSince()).count();
-        drawMaterialLoadingIndicator(cr, box, state, col("colPrimary"), col("colOnPrimary"),
-                                     theme.animationCurves.standard);
-    } else {
-        const char* icon = status == Status::Hover  ? "download"
-                         : status == Status::Done   ? "check_circle"
-                         : status == Status::Error  ? "error"
-                         : s.mode() == Mode::Upscale ? "zoom_in"
-                                                     : "image";
-        const TextStyle style = materialSymbol(theme, 32, status == Status::Done ? 1 : 0);
-        const double w = qtSymbolWidth(env_.measurer, icon, style);
-        const double h = env_.measurer.lineHeight(style);
-        const Rect box{area.x + qtCenterOffset(area.w, w), area.y + qtCenterOffset(area.h, h) - 14, w, h};
-        drawText(cr, icon, style, box, accent, HAlign::Left, false);
-    }
-
-    std::string text;
     const Mode mode = s.mode();
+    DropZoneLook look;
+    look.status = status;
+    look.idleIcon = mode == Mode::Upscale ? "zoom_in" : "image";
+    look.spinnerElapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - s.convertingSince()).count();
     if (mode == Mode::Upscale && !s.upscaleProbePassed()) {
-        text = "Real-ESRGAN not found\nexpected in scripts/realesrgan/";
+        look.text = "Real-ESRGAN not found\nexpected in scripts/realesrgan/";
     } else if (status == Status::Idle) {
-        text = convertZone            ? "Click or drop image file(s) here\nto convert to ." + upper(s.selectedFormat())
-               : mode == Mode::Resize ? "Click or drop image file(s) here\nto resize"
-                                      : "Click or drop image file(s) here\nto upscale";
+        look.text = convertZone            ? "Click or drop image file(s) here\nto convert to ." + upper(s.selectedFormat())
+                    : mode == Mode::Resize ? "Click or drop image file(s) here\nto resize"
+                                           : "Click or drop image file(s) here\nto upscale";
     } else if (status == Status::Hover) {
-        text = convertZone            ? "Release to convert to ." + upper(s.selectedFormat())
-               : mode == Mode::Resize ? "Release to resize"
-                                      : "Release to upscale";
+        look.text = convertZone            ? "Release to convert to ." + upper(s.selectedFormat())
+                    : mode == Mode::Resize ? "Release to resize"
+                                           : "Release to upscale";
     } else {
-        text = s.statusMessage();
+        look.text = s.statusMessage();
     }
-    if (text.empty()) return;
-    const TextStyle style = styledText(theme, text, theme.pixelSize.small);
-    const double textW = area.w - 24;
-    PangoLayout* layout = makeWrappedLayout(cr, text, style, textW);
-    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-    const double h = pango_layout_get_line_count(layout) * env_.measurer.lineHeight(style);
-    const double x = area.x + qtCenterOffset(area.w, textW);
-    const double y = area.y + qtCenterOffset(area.h, h) + 22;
-    cairo_save(cr);
-    setColor(cr, withAlpha(accent, status == Status::Idle ? 0.6 : 1.0));
-    cairo_move_to(cr, std::round(x), std::round(y));
-    pango_cairo_show_layout(cr, layout);
-    cairo_restore(cr);
-    g_object_unref(layout);
+    drawConverterDropZone(cr, env_.theme, env_.measurer, area, look);
 }
 
 void ImageConverterView::drawConvert(cairo_t* cr, const ImageConvLayout& l) {
@@ -189,7 +106,7 @@ void ImageConverterView::drawConvert(cairo_t* cr, const ImageConvLayout& l) {
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
     for (size_t i = 0; i < l.formats.size(); ++i) {
         const GroupButtonGeometry& b = l.formats[i];
-        drawGroupButton(cr, b, s.selectedFormat() == b.value, hover.kind == HitKind::Format && hover.index == i,
+        codenamemeep::drawGroupButton(cr, env_.theme, b, s.selectedFormat() == b.value, hover.kind == HitKind::Format && hover.index == i,
                         pressed_.kind == HitKind::Format && pressed_.index == i && hover == pressed_);
     }
     if (!l.delayRow) return;
@@ -204,59 +121,15 @@ void ImageConverterView::drawConvert(cairo_t* cr, const ImageConvLayout& l) {
 }
 
 void ImageConverterView::drawSlider(cairo_t* cr, const Rect& slider) {
-    const Theme& theme = env_.theme;
-    const double vp = std::clamp((env_.service.delaySliderValue() - 1) / 99, 0.0, 1.0);
-    const double effW = slider.w - 8;
-    const double handleW = sliderDragging_ ? 1.5 : 3;
-    const double trackH = 12;  // StyledSlider.Configuration.XS
-    // trackRadius is height / 2 for XS, clamped by the 12 px track.
-    const double trackRadius = std::min(slider.h / 2, trackH / 2);
-    const double unsharpen = theme.rounding.unsharpen;
-    const double trackY = slider.y + qtCenterOffset(slider.h, trackH);
-    const double leftW = vp * effW - handleW / 2;
-    if (leftW > 0) {
-        fillRounded(cr, {slider.x, trackY, leftW, trackH}, CornerRadii{trackRadius, unsharpen, unsharpen, trackRadius},
-                    theme.color("colPrimary"));
-    }
-    const double rightX = slider.x + vp * effW + 4 + handleW / 2 + 4;
-    const double rightW = (1 - vp) * effW - handleW / 2;
-    if (rightW > 0) {
-        fillRounded(cr, {rightX, trackY, rightW, trackH}, CornerRadii{unsharpen, trackRadius, trackRadius, unsharpen},
-                    theme.color("colSecondaryContainer"));
-    }
-    // Stop indicator at value 1 (stopIndicatorValues: [1]).
-    const Rect dot{slider.x + 4 - 1.5, slider.y + qtCenterOffset(slider.h, 3), 3, 3};
-    fillRounded(cr, dot, 1.5, theme.m3(0 > vp ? "m3onSecondaryContainer" : "m3onPrimary"));
-    const double handleH = 33;
-    fillRounded(cr, {slider.x + 4 + vp * effW - handleW / 2, slider.y + qtCenterOffset(slider.h, handleH), handleW, handleH},
-                handleW / 2, theme.color("colPrimary"));
+    // stopIndicatorValues: [1] (the default), at from.
+    const double vp = (env_.service.delaySliderValue() - 1) / 99;
+    drawXsSlider(cr, env_.theme, slider, vp, sliderDragging_, {0.0});
 }
 
 void ImageConverterView::drawSliderTooltip(cairo_t* cr, const Rect& slider) {
-    const Theme& theme = env_.theme;
-    const double vp = std::clamp((env_.service.delaySliderValue() - 1) / 99, 0.0, 1.0);
-    const std::string text = std::to_string(static_cast<long long>(std::floor(env_.service.delaySliderValue() + 0.5)));
-    const TextStyle style = styledText(theme, text, theme.pixelSize.smaller);
-    PangoLayout* layout = makeLayout(cr, text, style);
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, nullptr, &logical);
-    const double tw = logical.width;
-    const double th = logical.height;
-    // ToolTip over the handle: padding 10/5 around StyledToolTipContent
-    // (which pads the text 10/5 again), 3 px above it.
-    const Rect handle{slider.x + 4 + vp * (slider.w - 8) - 0.75, slider.y + 6, 1.5, 33};
-    const double popupW = tw + 40;
-    const double popupH = th + 20;
-    const double px = handle.x + (handle.w - popupW) / 2;
-    const double py = handle.y - popupH - 3;
-    const Rect bg{std::round(px + 10), std::round(py + 5), tw + 20, th + 10};
-    fillRounded(cr, bg, theme.rounding.verysmall, theme.color("colTooltip"));
-    cairo_save(cr);
-    setColor(cr, theme.color("colOnTooltip"));
-    cairo_move_to(cr, bg.x + 10 - logical.x, bg.y + 5 - logical.y);
-    pango_cairo_show_layout(cr, layout);
-    cairo_restore(cr);
-    g_object_unref(layout);
+    const double vp = (env_.service.delaySliderValue() - 1) / 99;
+    drawXsSliderTooltip(cr, env_.theme, slider, vp,
+                        std::to_string(static_cast<long long>(std::floor(env_.service.delaySliderValue() + 0.5))));
 }
 
 void ImageConverterView::drawStatusRow(cairo_t* cr, const Rect& row) {

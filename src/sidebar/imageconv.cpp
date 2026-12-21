@@ -22,10 +22,7 @@ namespace {
 using Mode = ImageConverterService::Mode;
 using Status = ConvertStatus;
 
-constexpr double kButtonContentHeight = 17;  // TextMetrics("Abc"), rounded up by the RowLayout
-constexpr double kButtonHPadding = 12;
-constexpr double kButtonVPadding = 8;
-constexpr double kButtonHeight = kButtonContentHeight + 2 * kButtonVPadding;
+constexpr double kButtonHeight = kGroupButtonHeight;
 constexpr double kColumnSpacing = 10;
 constexpr double kSliderHeight = 45;        // Basic Slider: XS track + 6 px padding
 constexpr double kPillHeight = 36;
@@ -88,62 +85,6 @@ double statusRowHeight(const TextMeasurer& m, const Theme& theme, const ImageCon
 }
 
 }  // namespace
-
-// ------------------------------------------------------------------ group buttons
-
-double groupButtonImplicitWidth(const TextMeasurer& m, const Theme& theme, const std::string& icon,
-                                const std::string& text) {
-    const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
-    const TextStyle textStyle = styledText(theme, text, theme.pixelSize.small);
-    return kButtonHPadding * 2 + ceilWidth(qtSymbolWidth(m, icon, iconStyle)) + 4 +
-           ceilWidth(m.naturalWidth(text, textStyle));
-}
-
-void layoutGroupButton(const TextMeasurer& m, const Theme& theme, GroupButtonGeometry& b) {
-    const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
-    const TextStyle textStyle = styledText(theme, b.text, theme.pixelSize.small);
-    const double iconW = qtSymbolWidth(m, b.icon, iconStyle);
-    const double textW = m.naturalWidth(b.text, textStyle);
-    const double iconCell = ceilWidth(iconW);
-    const double textCell = ceilWidth(textW);
-    // contentItem RowLayout at the padding; cells grow in proportion to
-    // their preferred widths, items keep theirs and sit at the cell start.
-    const double rowX = b.rect.x + kButtonHPadding;
-    const double rowY = b.rect.y + kButtonVPadding;
-    const double rowW = b.rect.w - 2 * kButtonHPadding;
-    const double factor = std::max(1.0, (rowW - 4) / (iconCell + textCell));
-    const double textX = rowX + roundEdge(iconCell * factor + 4);
-    const double iconH = m.lineHeight(iconStyle);
-    const double textH = m.lineHeight(textStyle);
-    const double iconItemY = rowY + roundEdge(kButtonContentHeight / 2);
-    b.iconBox = {rowX + qtCenterOffset(iconCell, iconW), iconItemY + qtCenterOffset(0, iconH), iconW, iconH};
-    b.textBox = {textX + qtCenterOffset(textCell, textW), rowY + qtCenterOffset(kButtonContentHeight, textH), textW,
-                 textH};
-}
-
-double layoutGroupFlow(const TextMeasurer& m, const Theme& theme, std::vector<GroupButtonGeometry>& buttons,
-                       double width) {
-    double fx = 0;
-    double fy = 0;
-    double height = 0;
-    for (GroupButtonGeometry& b : buttons) {
-        const double w = groupButtonImplicitWidth(m, theme, b.icon, b.text);
-        if (fx > 0 && fx + w > width) {
-            fx = 0;
-            fy += kButtonHeight + 2;
-        }
-        b.rect = {fx, fy, w, kButtonHeight};
-        layoutGroupButton(m, theme, b);
-        fx += w + 2;
-        height = fy + kButtonHeight;
-    }
-    // onYChanged: leftmost/rightmost follow the Flow's rows.
-    for (size_t i = 0; i < buttons.size(); ++i) {
-        buttons[i].leftmost = i == 0 || buttons[i - 1].rect.y != buttons[i].rect.y;
-        buttons[i].rightmost = i + 1 == buttons.size() || buttons[i + 1].rect.y != buttons[i].rect.y;
-    }
-    return height;
-}
 
 // ------------------------------------------------------------------ view
 

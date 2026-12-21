@@ -309,8 +309,9 @@ struct View {
     TextMeasurer measurer;
     AudioConverterService audio;
     ImageConverterService image{"/nonexistent"};
+    VideoCompressorService video;
     std::vector<Spawned> spawned;
-    ConverterTab tab{{theme, measurer, audio, image}, {}};
+    ConverterTab tab{{theme, measurer, audio, image, video}, {}};
     View() {
         image.testSpawn = [this](Job job, const std::vector<std::string>& argv) { spawned.push_back({job, argv}); };
         tab.setPage({15, 67, 425, 958}, 1);

@@ -33,35 +33,12 @@
 #include "bar/process.h"
 #include "foundation/theme.h"
 #include "services/imageconvert.h"
+#include "sidebar/convwidgets.h"
 #include "ui/paint.h"
 #include "ui/textedit.h"
 #include "ui/types.h"
 
 namespace codenamemeep {
-
-// A SelectionGroupButton's items: its rect, the MaterialSymbol box and the
-// StyledText box (RowLayout cells grow in proportion to their content).
-struct GroupButtonGeometry {
-    Rect rect;
-    Rect iconBox;
-    Rect textBox;
-    std::string value;
-    std::string text;
-    std::string icon;
-    bool leftmost = false;
-    bool rightmost = false;
-};
-
-// Fills icon/text boxes for a SelectionGroupButton at `rect` (padding 12/8,
-// 19 px icon, 4 px spacing, TextMetrics("Abc") content height).
-void layoutGroupButton(const TextMeasurer& m, const Theme& theme, GroupButtonGeometry& b);
-// The button's implicit width.
-double groupButtonImplicitWidth(const TextMeasurer& m, const Theme& theme, const std::string& icon,
-                                const std::string& text);
-// Flow { spacing: 2 } of SelectionGroupButtons at `width`, from (0, 0).
-// Returns the Flow's height; leftmost/rightmost follow the rows.
-double layoutGroupFlow(const TextMeasurer& m, const Theme& theme, std::vector<GroupButtonGeometry>& buttons,
-                       double width);
 
 struct ImageConvLayout {
     Rect slot;               // the Flickable viewport
@@ -209,7 +186,6 @@ private:
     void drawResize(cairo_t* cr, const ImageConvLayout& l);
     void drawUpscale(cairo_t* cr, const ImageConvLayout& l);
     void drawStatusRow(cairo_t* cr, const Rect& row);
-    void drawGroupButton(cairo_t* cr, const GroupButtonGeometry& b, bool toggled, bool hovered, bool down);
     void drawPillButton(cairo_t* cr, const Rect& r, const char* icon, const std::string& text, bool secondary,
                         bool enabled, HitKind kind);
     void drawField(cairo_t* cr, const Rect& field, char axis);

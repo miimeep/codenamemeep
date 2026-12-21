@@ -241,7 +241,8 @@ bool ChildProcess::dispatch(const std::vector<pollfd>& fds, size_t& index) {
         for (;;) {
             const ssize_t n = read(outFd_, buf, sizeof buf);
             if (n > 0) {
-                if (output_.size() < kMaxOutput) output_.append(buf, static_cast<size_t>(n));
+                if (onOutput) onOutput(std::string_view(buf, static_cast<size_t>(n)));
+                else if (output_.size() < kMaxOutput) output_.append(buf, static_cast<size_t>(n));
                 continue;
             }
             if (n < 0 && errno == EINTR) continue;

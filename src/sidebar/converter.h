@@ -1,6 +1,6 @@
 // Converter.qml (the second sidebarLeft page): the AudioConverter.qml slot,
-// the ImageConverter.qml slot (sidebar/imageconv) and the VideoCompressor
-// slot, which keeps its place in the layout until Module 8.
+// the ImageConverter.qml slot (sidebar/imageconv) and the
+// VideoCompressor.qml slot (sidebar/videocomp).
 //
 // Geometry follows the QtQuick layouts exactly (checked against the QML item
 // tree): three fillHeight slots with zero implicit height split the page
@@ -22,7 +22,9 @@
 #include "foundation/theme.h"
 #include "services/audioconvert.h"
 #include "services/imageconvert.h"
+#include "services/videocompress.h"
 #include "sidebar/imageconv.h"
+#include "sidebar/videocomp.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
@@ -74,6 +76,7 @@ public:
         const TextMeasurer& measurer;
         AudioConverterService& audio;
         ImageConverterService& image;
+        VideoCompressorService& video;
     };
     struct Host {
         std::function<void()> redraw;
@@ -99,9 +102,12 @@ public:
     void pointerButton(double x, double y, uint32_t button, bool pressed);
     // Wheel/touchpad over the page: the ImageConverter Flickable.
     void scroll(double dx, double dy, bool wheel);
-    // A focused size field takes the keys; false leaves them to the sidebar.
+    // A focused size field (image X/Y, video target size) takes the keys;
+    // false leaves them to the sidebar.
     bool key(uint32_t keysym, const std::string& utf8, KeyModifiers mods);
     void setWindowFocused(bool focused);
+    // Focus left the page (another tab took it): open edits are committed.
+    void loseFocus();
 
     // DropArea { keys: ["text/uri-list"] }. Returns whether the drag is
     // accepted at (x, y).
@@ -121,6 +127,7 @@ public:
     void appendPollFds(std::vector<pollfd>& fds) const;
     void dispatch(const std::vector<pollfd>& fds, size_t index);
     ImageConverterView& image() { return *image_; }
+    VideoCompressorView& video() { return *video_; }
 
     enum class HitKind { None, DropZone, FormatButton };
     struct Hit {
@@ -144,10 +151,12 @@ private:
     double pointerY_ = -1;
     Hit pressed_;   // GroupButton.down / the MouseArea's press
     bool dragInside_ = false;
-    enum class DropTarget { None, Audio, Image };
+    enum class DropTarget { None, Audio, Image, Video };
     DropTarget dropTarget_ = DropTarget::None;
-    bool imagePress_ = false;  // the current press belongs to the ImageConverter
+    enum class PressOwner { Page, Image, Video };
+    PressOwner pressOwner_ = PressOwner::Page;  // who gets the release
     std::unique_ptr<ImageConverterView> image_;
+    std::unique_ptr<VideoCompressorView> video_;
 };
 
 }  // namespace codenamemeep

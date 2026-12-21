@@ -154,7 +154,8 @@ void testLayout() {
     TextMeasurer measurer;
     AudioConverterService audio;
     ImageConverterService image("/nonexistent");
-    ConverterTab tab({theme, measurer, audio, image}, {});
+    VideoCompressorService video;
+    ConverterTab tab({theme, measurer, audio, image, video}, {});
     tab.setPage({15, 67, 425, 958}, 1);
     const ConverterLayout l = tab.layout();
     // Page-relative numbers from the QML item tree, shifted by the page origin.
