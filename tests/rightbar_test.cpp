@@ -372,6 +372,99 @@ void testNotificationList() {
     assert(!view.needsDraw());
 }
 
+void testCalendarLayout() {
+    // December 2026 starts on a Tuesday; the 21st is a Monday.
+    CalendarGrid g = calendarLayout(2026, 12, 21, 0, true);
+    assert(g.days[0][0].day == 30 && g.days[0][0].today == -1);
+    assert(g.days[0][1].day == 1 && g.days[0][1].today == 0);
+    assert(g.days[3][0].day == 21 && g.days[3][0].today == 1);
+    assert(g.days[4][3].day == 31 && g.days[4][4].day == 1 && g.days[4][4].today == -1);
+    assert(g.days[5][6].day == 10);
+    // Not highlighted when another month is shown.
+    g = calendarLayout(2027, 1, 1, 4, false);
+    assert(g.days[0][4].day == 1 && g.days[0][4].today == 0);
+    // getPrevMonthDays gives July 30 days: August 2026 (a Saturday) starts the
+    // grid on the 26th, as the QML does.
+    g = calendarLayout(2026, 8, 1, 5, false);
+    assert(g.days[0][0].day == 26 && g.days[0][4].day == 30 && g.days[0][5].day == 1);
+    // A month that starts on a Monday fills nothing before it.
+    g = calendarLayout(2027, 2, 1, 0, false);
+    assert(g.days[0][0].day == 1 && g.days[0][0].today == 0 && g.days[4][0].day == 1);
+}
+
+void testBottomGroup() {
+    RightFixture f;
+    {
+        std::ofstream todo(f.dir / "todo.json");
+        todo << R"([{"content":"a","done":false},{"content":"b","done":true},{"content":"c","done":false}])";
+    }
+    RightSidebar view(f.env());
+    f.settle(view);
+    assert(view.todo().remaining() == 2);
+    BottomGroup& bottom = view.bottom();
+    assert(!bottom.collapsed() && bottom.tab() == 0);
+    assert(bottom.height() == BottomGroup::kExpandedHeight);
+    const auto zoneOf = [&](FxKey id) {
+        const Zone* z = view.ui().zone(id);
+        assert(z);
+        return z->rect;
+    };
+    // Calendar: next, next, the wheel back, then the month button.
+    const Rect next = zoneOf(fxKey(kRightCalendar, 2));
+    f.click(view, next.cx(), next.cy());
+    f.settle(view);
+    f.click(view, next.cx(), next.cy());
+    f.settle(view);
+    assert(bottom.monthShift() == 2);
+    assert(!view.needsDraw());
+    // Held for a while: one month per press.
+    view.pointerMotion(next.cx(), next.cy());
+    view.press(next.cx(), next.cy(), 0x110);
+    f.frame(view);
+    f.now += std::chrono::milliseconds(300);
+    f.frame(view);
+    view.release(next.cx(), next.cy(), 0x110);
+    f.settle(view);
+    assert(bottom.monthShift() == 3 && !view.needsDraw());
+    view.pointerMotion(next.x - 100, next.y + 150);
+    view.wheel(-1, true);
+    f.settle(view);
+    assert(bottom.monthShift() == 2);
+    const Rect month = zoneOf(fxKey(kRightCalendar, 0));
+    f.click(view, month.cx(), month.cy());
+    f.settle(view);
+    assert(bottom.monthShift() == 0);
+
+    // The rail: To Do, saved in the states.
+    const Rect todo = zoneOf(fxKey(kRightBottom, 2, 1));
+    f.click(view, todo.cx(), todo.cy());
+    f.settle(view);
+    assert(bottom.tab() == 1 && f.persistent.getInt("sidebar.bottomGroup.tab") == 1);
+    f.click(view, todo.cx(), todo.cy() - 56);
+    f.settle(view);
+    assert(bottom.tab() == 0 && bottom.monthShift() == 0);
+
+    // Collapse: the card shrinks to its row and the state is saved.
+    const Rect collapse = zoneOf(fxKey(kRightBottom, 0));
+    f.click(view, collapse.cx(), collapse.cy());
+    f.settle(view);
+    assert(bottom.collapsed() && f.persistent.getBool("sidebar.bottomGroup.collapsed"));
+    assert(bottom.height() == BottomGroup::kCollapsedHeight);
+    assert(!view.ui().zone(fxKey(kRightCalendar, 2)));
+    const Rect expand = zoneOf(fxKey(kRightBottom, 1));
+    assert(expand.bottom() < RightFixture::kHeight && !view.needsDraw());
+    f.click(view, expand.cx(), expand.cy());
+    f.settle(view);
+    assert(!bottom.collapsed() && bottom.height() == BottomGroup::kExpandedHeight);
+    assert(view.ui().zone(fxKey(kRightCalendar, 2)) && !view.needsDraw());
+
+    // A new sidebar starts collapsed when the state says so.
+    bottom.setCollapsed(true);
+    f.settle(view);
+    RightSidebar again(f.env());
+    assert(again.bottom().collapsed() && again.bottom().height() == BottomGroup::kCollapsedHeight);
+}
+
 }  // namespace
 
 int main() {
@@ -392,5 +485,7 @@ int main() {
     testNightDialog();
     testVolumeDialog();
     testNotificationList();
+    testCalendarLayout();
+    testBottomGroup();
     std::puts("rightbar: ok");
 }

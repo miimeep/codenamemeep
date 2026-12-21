@@ -1838,6 +1838,29 @@ Audit findings that several modules rely on:
 19d. **Calendar** (`BottomWidgetGroup.qml` tab 0, `calendar/`): the collapsed row
     (`%1 • %2 tasks`) and the collapse state from `Persistent.states.sidebar.
     bottomGroup`, plus the tab rail.
+    - **Done.** `rightbar/bottom.{h,cpp}`: `BottomGroup` (the card, its height
+      animation, the collapsed row, the rail with its moving highlight, TabSwitchAnim)
+      and `CalendarTab`; `services/todo.{h,cpp}` reads `user/todo.json` when the
+      sidebar opens, for the "%2 tasks" count. Collapse and tab go to the states file.
+    - The calendar keeps `calendar_layout.js`'s month lengths, including
+      `getPrevMonthDays` giving July 30 days (August's grid starts a day early, as
+      in the QML). The month header's width follows its text at 650 px/s; the
+      wheel turns one month per event; the month button jumps back.
+    - QML quirks kept: the first collapse or expand in the shell's life cross-fades
+      the two rows (both opacity bindings still hold), later ones fade out and then
+      in (setCollapsed() broke them); TabSwitchAnim always goes up and in from below
+      (`root.currentTab` is undefined, so `down` stays true). Ctrl+PageUp/Down and
+      PageUp/Down are not ported: the group and the calendar never get the focus.
+    - Compared in the nested rig: calendar, hover, next month, wheel, the "Jump to
+      current month" tooltip, back, collapse and expand frame by frame, tab switch:
+      to the pixel, apart from single digits sitting up to 0.7 px apart (Qt centres
+      them without rounding).
+    - Memory (kB RSS / anon, bar closed): before 43,144 / 6,132; open 49,692 /
+      8,984; closed after 1 cycle 46,568 / 7,804, after 5 47,140 / 8,248, after 10
+      47,148 / 8,256, after 20 47,180 / 8,288 (each cycle turns months; every fourth
+      one collapses and expands, every fifth switches tabs); fds 14 closed, 16 open;
+      idle 5 s: 0 CPU ticks closed, 4 open (a button's ripple fades for 2.4 s after
+      a click, as in the QML).
 19e. **To-do and Pomodoro/Stopwatch** (`todo/`, `pomodoro/`, `services/Todo.qml`
     (`user/todo.json`), `services/TimerService.qml` with `Persistent.states.timer`).
     Timers are deadlines in the loop, ticking only while running and visible.

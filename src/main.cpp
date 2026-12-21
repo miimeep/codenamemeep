@@ -3063,7 +3063,8 @@ void createSidebarRight(App& app) {
     RightEnv env{app.theme, app.translation, app.config, app.persistent, app.network, app.bluetooth, app.audio, app.oskOpen,
                  app.idle, *app.nightLight, *app.brightness, *app.notifications, *app.wifi, *app.bluez, *app.toggles,
                  output->name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
-                 {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home};
+                 {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home,
+                 app.paths.stateDir() / "user" / "todo.json"};
     env.close = [&app] { app.sidebarRightOpen = false; };
     env.openSettings = [&app] {
         if (app.wmBase && !app.settings) createSettingsWindow(app, 0);

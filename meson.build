@@ -104,7 +104,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
-  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp',
+  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -216,7 +216,7 @@ settings_dep = declare_dependency(
 
 rightbar_lib = static_library('rightbar',
   files('src/rightbar/panelui.cpp', 'src/rightbar/toggleservice.cpp', 'src/rightbar/quickpanel.cpp',
-        'src/rightbar/right.cpp', 'src/rightbar/dialogs.cpp', 'src/rightbar/lineedit.cpp'),
+        'src/rightbar/right.cpp', 'src/rightbar/dialogs.cpp', 'src/rightbar/bottom.cpp', 'src/rightbar/lineedit.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, overlay_dep, notifications_dep, xkbcommon],
   include_directories: include_directories('src'),
 )

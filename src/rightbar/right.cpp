@@ -16,7 +16,6 @@ namespace {
 
 constexpr double kPadding = 10;  // sidebarPadding
 constexpr double kHeaderHeight = 48;
-constexpr double kBottomHeight = 350;  // BottomWidgetGroup, expanded (19d)
 constexpr double kStatusHeight = 36;
 
 }  // namespace
@@ -34,7 +33,9 @@ std::string uptimeText(double seconds) {
 }
 
 RightSidebar::RightSidebar(RightEnv env)
-    : env_(std::move(env)), ui_(env_.theme, env_.translation), quick_(ui_, env_, [this](RightDialog d) { dialogs_.open(d); }), dialogs_(ui_, env_) {
+    : env_(std::move(env)), ui_(env_.theme, env_.translation), quick_(ui_, env_, [this](RightDialog d) { dialogs_.open(d); }), dialogs_(ui_, env_), todo_(env_.todoFile) {
+    todo_.load();
+    bottom_ = std::make_unique<BottomGroup>(ui_, env_, todo_);
     std::ifstream in(env_.iconsDir / (env_.distroIcon + ".svg"));
     distro_.parse({std::istreambuf_iterator<char>(in), {}});
     env_.toggles.refresh(quick_.shownTypes());
@@ -171,8 +172,10 @@ void RightSidebar::draw(cairo_t* cr, double width, double height, Clock::time_po
     if (sliders.h > 0) quick_.drawSliders(sliders);
     quick_.draw(x, quickY, w, quickHeight);
     y += quickHeight + kPadding;
-    const double bottomY = card.bottom() - kPadding - kBottomHeight;
+    const double bottomH = bottom_->height();
+    const double bottomY = card.bottom() - kPadding - bottomH;
     drawCentre({x, y, w, std::max(0.0, bottomY - kPadding - y)});
+    bottom_->draw({x, bottomY, w, bottomH});
     dialogs_.draw(card, radius);
     ui_.end();
 }
@@ -375,6 +378,7 @@ void RightSidebar::key(uint32_t keysym, const std::string& text, KeyModifiers mo
 void RightSidebar::tick(Clock::time_point now) {
     ui_.tick(now);
     dialogs_.tick(now);
+    bottom_->tick(now);
     if (list_) list_->tick(now);
     if (now >= uptimeDue_) ui_.dirty = true;
 }
@@ -382,7 +386,8 @@ void RightSidebar::tick(Clock::time_point now) {
 int RightSidebar::timeoutMs(Clock::time_point now) const {
     int out = static_cast<int>(std::max<long long>(
         0, std::chrono::duration_cast<std::chrono::milliseconds>(uptimeDue_ - now).count() + 1));
-    for (const int part : {ui_.timeoutMs(now), dialogs_.timeoutMs(now), list_ ? list_->timeoutMs(now) : -1}) {
+    for (const int part : {ui_.timeoutMs(now), dialogs_.timeoutMs(now), bottom_->timeoutMs(now),
+                           list_ ? list_->timeoutMs(now) : -1}) {
         if (part >= 0) out = std::min(out, part);
     }
     return out;

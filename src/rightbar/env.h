@@ -74,8 +74,9 @@ struct RightEnv {
     std::function<void(bool sink)> toggleMute;
     std::function<void(bool sink, double volume)> setVolume;
     std::function<void()> requestPaste;
-    std::function<NotificationPopup::Env()> notificationEnv;  // the list's icons and actions  // answered by RightSidebar::paste()
+    std::function<NotificationPopup::Env()> notificationEnv;  // the list's icons and actions
     std::filesystem::path home;
+    std::filesystem::path todoFile;  // Directories.todoPath
 };
 
 }  // namespace codenamemeep
