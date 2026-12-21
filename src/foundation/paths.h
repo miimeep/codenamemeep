@@ -35,6 +35,10 @@ public:
     std::filesystem::path booruDownloadsNsfwDir() const;
     // Directories.coverArt, namespaced for the same reason.
     std::filesystem::path coverArtDir() const;
+    // Directories.notificationsPath: the QML's own file, so the history goes on.
+    std::filesystem::path notificationsFile() const;
+    // Pictures that senders put on the bus.
+    std::filesystem::path notificationImagesDir() const;
     // Directories.tempImages, namespaced like the other caches.
     std::filesystem::path tempImagesDir() const;
 

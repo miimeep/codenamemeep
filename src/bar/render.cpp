@@ -531,6 +531,11 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
         for (const Indicator& indicator : l.indicators) {
             drawText(cr, indicator.text, indicator.style, indicator.rect, colText, HAlign::Center, false);
         }
+        if (const Rect& ping = l.notificationPing; ping.w > 0) {
+            fillRounded(cr, ping, ping.h / 2, theme.color("colOnLayer0"));
+            drawText(cr, l.notificationCount, styledText(theme, l.notificationCount, theme.pixelSize.smallest), ping,
+                     theme.color("colLayer0"), HAlign::Center, false);
+        }
     }
 
     fx.end();

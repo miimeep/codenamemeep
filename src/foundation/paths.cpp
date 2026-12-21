@@ -77,6 +77,14 @@ fs::path Paths::coverArtDir() const {
     return cacheHome / "codenamemeep" / "media" / "coverart";
 }
 
+fs::path Paths::notificationsFile() const {
+    return cacheHome / "quickshell" / "notifications" / "notifications.json";
+}
+
+fs::path Paths::notificationImagesDir() const {
+    return cacheHome / "codenamemeep" / "notifications";
+}
+
 fs::path Paths::booruPreviewsDir() const {
     return cacheHome / "codenamemeep" / "media" / "boorus";
 }

@@ -60,6 +60,7 @@
 #include "services/dbus.h"
 #include "services/idle.h"
 #include "services/mpris.h"
+#include "services/notifications.h"
 #include "services/nightlight.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
@@ -535,6 +536,9 @@ struct App {
     std::unique_ptr<OsdWindow> osdWindow;
     VolumeProtection volumeProtection;
 
+    // Module 17: the notification service.
+    std::unique_ptr<Notifications> notifications;
+
     // Module 15: opened with the first bar (or `mpris` IPC command).
     SessionBus bus;
     std::unique_ptr<Mpris> mpris;
@@ -584,6 +588,10 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
     in.audio = app.audio;
     in.layoutCodes = app.xkb.layoutCodes;
     in.layoutCode = app.xkb.currentLayoutCode;
+    if (app.notifications) {
+        in.notificationsSilent = app.notifications->silent();
+        in.notificationsUnread = app.notifications->unread();
+    }
     if (const MprisPlayer* player = app.mpris ? app.mpris->active() : nullptr) {
         // Media.qml's position Timer runs at resources.updateInterval, which
         // is when the resource readings redraw the bar anyway.
@@ -1749,6 +1757,22 @@ void drawOsdWindow(App& app) {
     win.needsDraw = false;  // the view says when something moves
 }
 
+// ---------------------------------------------------------------- notifications
+
+void startNotifications(App& app) {
+    Notifications::Env env;
+    env.historyFile = app.paths.notificationsFile();
+    env.imageDir = app.paths.notificationImagesDir();
+    env.defaultTimeout = [&app] { return app.config.getInt("notifications.timeout", 7000); };
+    env.desktopIcon = [&app](const std::string& id) { return desktopEntryIcon(id, app.paths.home); };
+    env.changed = [&app] {
+        for (auto& bar : app.bars) bar->needsDraw = true;
+    };
+    app.notifications = std::make_unique<Notifications>(app.bus, std::move(env));
+    app.bus.open();
+    app.notifications->start();
+}
+
 void toggleSidebarDetach(App& app) {
     if (!app.sidebarLeftState.detach && !app.wmBase) return;
     app.sidebarLeftState.detach = !app.sidebarLeftState.detach;
@@ -1962,7 +1986,10 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
         case BarRegion::RightSide:
         case BarRegion::RightSidebarButton:
         case BarRegion::RightCenterGroup:
-            if (button == BTN_LEFT) app.sidebarRightOpen = !app.sidebarRightOpen;
+            if (button == BTN_LEFT) {
+                app.sidebarRightOpen = !app.sidebarRightOpen;
+                app.notifications->setSidebarOpen(app.sidebarRightOpen);
+            }
             break;
         case BarRegion::Workspaces:
             if (button == BTN_LEFT) {
@@ -4095,6 +4122,32 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // Notifications.qml has no IpcHandler; these stand in for the right
+    // sidebar's list and toggle until it is there.
+    if (command == "notifications state") {
+        const Notifications& n = *app.notifications;
+        std::ostringstream out;
+        out << "service=" << n.status() << "\nsilent=" << boolText(n.silent()) << "\nunread=" << n.unread()
+            << "\ncount=" << n.list().size() << "\npopups=" << n.popupCount() << "\n";
+        return out.str();
+    }
+    if (command == "notifications toggleSilent") {
+        app.notifications->setSilent(!app.notifications->silent());
+        return "ok\n";
+    }
+    if (command == "notifications discardAll") {
+        app.notifications->discardAll();
+        return "ok\n";
+    }
+    if (command == "notifications timeoutAll") {
+        app.notifications->timeoutAll();
+        return "ok\n";
+    }
+    if (command == "notifications markAllRead") {
+        app.notifications->markAllRead();
+        return "ok\n";
+    }
+
     // OnScreenDisplay.qml IpcHandler { target: "osdVolume" }
     if (command == "osdVolume state") {
         static const char* const kIndicators[] = {"volume", "brightness", "gamma"};
@@ -4281,6 +4334,7 @@ void printUsage() {
         "  mpris state | mpris playPause | mpris previous | mpris next | mpris pauseAll\n"
         "  mediaControls state | mediaControls toggle | mediaControls open | mediaControls close\n"
         "  osdVolume state | osdVolume trigger | osdVolume hide | osdVolume toggle\n"
+        "  notifications state | notifications toggleSilent | notifications discardAll | notifications timeoutAll | notifications markAllRead\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "\n"
         "environment:\n"
@@ -4423,6 +4477,7 @@ int main(int argc, char** argv) {
     pollResources(app);
     app.netlinkFd = openNetlinkRouteSocket();
     app.pactlSubscribe.start({"pactl", "subscribe"});
+    startNotifications(app);
     syncBars(app);
 
     watchFiles(app);
@@ -4547,6 +4602,7 @@ int main(int argc, char** argv) {
         app.osd.tick(now);
         syncOsdWindow(app);
         drawOsdWindow(app);
+        app.notifications->tick(now);
         drawOverlay(app);
         syncSettings(app);
         if (app.settings) {
@@ -4591,6 +4647,7 @@ int main(int argc, char** argv) {
         if (const OsdWindow* win = app.osdWindow.get()) {
             if ((win->needsDraw || win->view->needsDraw()) && !win->frame && win->configured) consider(0);
         }
+        consider(app.notifications->timeoutMs(now));
         if (const SettingsSurface* win = app.settings.get()) {
             if (win->closeRequested || (win->needsDraw && !win->frame && win->configured)) consider(0);
             consider(win->window->timeoutMs(now));
@@ -4718,7 +4775,8 @@ int main(int argc, char** argv) {
         }
         if (app.bus.get() && !app.bus.process()) {  // also runs its timeouts
             std::fputs("codenamemeep: session bus connection lost\n", stderr);
-            app.mpris->clear();
+            if (app.mpris) app.mpris->clear();
+            app.notifications->stop();
             app.bus.close();
         }
         if (fds[6].revents & POLLIN) app.files.readEvents(Clock::now());
@@ -4752,6 +4810,7 @@ int main(int argc, char** argv) {
     }
     destroyMediaWindow(app);
     destroyOsdWindow(app);
+    app.notifications.reset();  // writes the history, gives up the name
     app.mpris.reset();
     app.bus.close();
     destroySidebarLeft(app);

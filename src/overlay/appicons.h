@@ -81,6 +81,9 @@ private:
 // (no locale keys).
 std::map<std::string, std::map<std::string, std::string>> readIni(const std::filesystem::path& file);
 
+// DesktopEntries.byId(id).icon, from the entry's own file (nothing is indexed).
+std::string desktopEntryIcon(const std::string& id, const std::filesystem::path& home);
+
 cairo_surface_t* loadIconSurface(const std::filesystem::path& file, int size, const std::filesystem::path& cacheDir);
 
 }  // namespace codenamemeep

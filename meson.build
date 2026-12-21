@@ -102,6 +102,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
+  'src/services/notifications.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -326,6 +327,12 @@ mediacontrols_test = executable('mediacontrols-test',
   dependencies: [media_dep],
 )
 test('mediacontrols', mediacontrols_test)
+
+notifications_test = executable('notifications-test',
+  'tests/notifications_test.cpp',
+  dependencies: [services_dep],
+)
+test('notifications', notifications_test)
 
 osd_test = executable('osd-test',
   'tests/osd_test.cpp',

@@ -56,6 +56,10 @@ struct BarInputs {
     std::string mediaTitle;
     std::string mediaArtist;
     std::string mediaCleanTitle;  // cleanMusicTitle(mediaTitle): the text shown
+
+    // Notifications.silent and .unread (NotificationUnreadCount).
+    bool notificationsSilent = false;
+    int notificationsUnread = 0;
 };
 
 enum class UtilKind { ScreenSnip, ScreenRecord, ColorPicker, Keyboard, Mic, DarkMode, PerformanceProfile };
@@ -75,7 +79,7 @@ struct ResourceSlot {
     Rect text;      // "100"-wide percentage cell
 };
 
-enum class IndicatorKind { VolumeMuted, MicMuted, Keyboard, Network, Bluetooth };
+enum class IndicatorKind { VolumeMuted, MicMuted, Keyboard, Notifications, Network, Bluetooth };
 
 struct Indicator {
     IndicatorKind kind;
@@ -154,6 +158,9 @@ struct BarLayout {
     Rect rightSide;
     Rect rightButton;
     std::vector<Indicator> indicators;
+    // NotificationUnreadCount's notifPing: the dot, or the count in it.
+    Rect notificationPing;
+    std::string notificationCount;
 };
 
 BarLayout computeBarLayout(const SettingsStore& config,

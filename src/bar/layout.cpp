@@ -275,6 +275,9 @@ BarLayout computeBarLayout(const SettingsStore& config,
             const double px = code.find('\n') != std::string::npos ? theme.pixelSize.smallie : theme.pixelSize.small;
             pending.push_back({IndicatorKind::Keyboard, code, styledText(theme, code, px), 0, realSpacing, true});
         }
+        pending.push_back({IndicatorKind::Notifications,
+                           in.notificationsSilent ? "notifications_paused" : "notifications", symbolStyle, 0, realSpacing,
+                           in.notificationsSilent || in.notificationsUnread > 0});
         pending.push_back({IndicatorKind::Network, networkMaterialSymbol(in.network), symbolStyle, 0, 0, true});
         if (in.bluetooth.available) {
             pending.push_back({IndicatorKind::Bluetooth, bluetoothMaterialSymbol(in.bluetooth), symbolStyle,
@@ -302,6 +305,18 @@ BarLayout computeBarLayout(const SettingsStore& config,
             if (!item.shown) continue;
             ix += item.leftMargin;
             l.indicators.push_back({item.kind, item.text, item.style, {ix, rowY, sizes[i].width, rowHeight}});
+            if (item.kind == IndicatorKind::Notifications && !in.notificationsSilent) {
+                const bool count = config.getBool("bar.indicators.notifications.showUnreadCount", false);
+                double side = 8;
+                if (count) {
+                    l.notificationCount = std::to_string(in.notificationsUnread);
+                    const TextSize size = measure(l.notificationCount,
+                                                  styledText(theme, l.notificationCount, theme.pixelSize.smallest));
+                    side = std::max(size.width, size.height);
+                }
+                const double edge = count ? 0 : 1;
+                l.notificationPing = {ix + sizes[i].width - side - edge, rowY + (count ? 0 : 3), side, side};
+            }
             ix += sizes[i].width + item.rightMargin;
         }
     }

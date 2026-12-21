@@ -91,7 +91,10 @@ AppIconResolver::AppIconResolver(std::vector<fs::path> dataDirs, fs::path home, 
     if (theme_.empty()) theme_ = "hicolor";
 }
 
-AppIconResolver AppIconResolver::fromEnvironment(const fs::path& home, const fs::path& configHome) {
+namespace {
+
+// XDG_DATA_HOME, then XDG_DATA_DIRS.
+std::vector<fs::path> environmentDataDirs(const fs::path& home) {
     std::vector<fs::path> dirs;
     const char* dataHome = std::getenv("XDG_DATA_HOME");
     dirs.push_back(dataHome && *dataHome ? fs::path(dataHome) : home / ".local" / "share");
@@ -99,6 +102,23 @@ AppIconResolver AppIconResolver::fromEnvironment(const fs::path& home, const fs:
     for (const std::string& d : splitList(dataDirs && *dataDirs ? dataDirs : "/usr/local/share:/usr/share", ':')) {
         if (std::find(dirs.begin(), dirs.end(), fs::path(d)) == dirs.end()) dirs.emplace_back(d);
     }
+    return dirs;
+}
+
+}  // namespace
+
+std::string desktopEntryIcon(const std::string& id, const fs::path& home) {
+    if (id.empty() || id.find('/') != std::string::npos) return {};
+    std::error_code ec;
+    for (const fs::path& dir : environmentDataDirs(home)) {
+        const fs::path file = dir / "applications" / (id + ".desktop");
+        if (fs::exists(file, ec)) return readIni(file)["Desktop Entry"]["Icon"];
+    }
+    return {};
+}
+
+AppIconResolver AppIconResolver::fromEnvironment(const fs::path& home, const fs::path& configHome) {
+    std::vector<fs::path> dirs = environmentDataDirs(home);
     // QT_QPA_PLATFORMTHEME=kde: the icon theme of kdeglobals.
     std::string theme = readIni(configHome / "kdeglobals")["Icons"]["Theme"];
     if (theme.empty()) theme = "breeze";

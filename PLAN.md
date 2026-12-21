@@ -90,7 +90,7 @@ needed because the system does not ship the `wlr-protocols` package here.
      pages) + `pactl subscribe` 5 MB, vs. 583 MB for `qs -c ii`.
 
    Deferred (need D-Bus or later modules): SysTray,
-   notification unread count (Module 17), power-profiles via D-Bus (uses
+   notification unread count (done in Module 17), power-profiles via D-Bus (uses
    `powerprofilesctl` if present), brightness scroll (done in Module 10), bar
    popups/tooltips, workspace app icons (Module 18), weather (`bar.weather.enable`),
    animations (done in Module 13), vertical bar, OSK layout write-back.
@@ -1644,29 +1644,27 @@ Audit findings that several modules rely on:
       - 6 runs unless noted; runs vary by up to about 1,300.
       - After hiding: no surface, the same 13 fds, 0 CPU ticks in 3 s. Held open: 1 tick
         in 3 s.
-17. **Notification server** (`services/Notifications.qml`).
-    - Own `org.freedesktop.Notifications` on the Module 15 bus:
-      - Capabilities as the QML: actions, body markup, images, persistence; inline
-        reply off. Methods `Notify`, `CloseNotification`, `GetCapabilities`,
-        `GetServerInformation`; signals `NotificationClosed` and `ActionInvoked`.
-      - Persist to `Directories.notificationsPath` like the QML; `keepOnReload`
-        false.
-      - Per-notification expiry deadlines (`expireTimeout`, else
-        `notifications.timeout` = 7000), kept in one sorted list (no timers per
-        notification).
-      - `silent` (DND) and `unread`, and the popup inhibition while the right
-        sidebar is open.
-    - Name handover: request the name at startup without queueing. If swaync holds
-      it, log clearly and leave it alone. While the daemon holds the name, swaync's
-      D-Bus activation never triggers. Document `pkill swaync` for the switch-over;
-      nothing outside the repo is changed.
-    - Bar: `NotificationUnreadCount` (`notifications`/`notifications_paused` and the
-      count, revealed when `silent || unread > 0`), as the Module 2 deferred note.
-    - Memory: a bounded history (cap and trim the oldest, like the persisted file).
-      Notification images are decoded only while a popup or the list shows them.
-    - Tests: D-Bus round-trip against a private bus (`dbus-daemon --session
-      --address=…` in the test, skipped if absent), expiry ordering, persistence
-      format.
+17. **Notification server** (`services/Notifications.qml`). **Done.**
+    - `src/services/notifications`: `org.freedesktop.Notifications` on the Module 15 bus,
+      with the QML's capabilities, ids, replacing (content only), transient notifications,
+      close reasons and actions, as probed from the QML on a private bus.
+    - One deadline per popup and one `poll()` timeout for the nearest; no timers, no
+      threads. `silent`, `unread`, and no popups while the right sidebar is open.
+    - The name is requested once without queueing. If another daemon (a running `qs`,
+      swaync) holds it, that is logged and left alone, and the history file is neither read
+      nor written. It is taken over 2 s after the name is freed. Switch-over: stop the QML
+      shell, or `pkill swaync`; while the daemon holds the name, swaync is not activated.
+    - History in `Directories.notificationsPath`, the QML's format and file.
+    - Bounds the QML does not have: 200 notifications, 8 KiB body, 1 KiB other texts,
+      16 actions. Pictures sent over the bus are scaled to 96 px and kept as files
+      (`~/.cache/codenamemeep/notifications`), deleted with their notification. A sender's
+      own path is never deleted (tested with `..` in it).
+    - Bar: `NotificationUnreadCount` with the count or the dot.
+    - IPC `notifications state|toggleSilent|discardAll|timeoutAll|markAllRead`, standing in
+      for the right sidebar's list until Module 20.
+    - **Known:** a click on the bar's right side already toggles the sidebar state, though
+      the sidebar itself comes in Module 19. Until a second click, no popups are shown.
+    - **Tests:** new `notifications` suite on a private `dbus-daemon` (skipped if absent).
 17b. **Notification popups** (`modules/ii/notificationPopup/NotificationPopup.qml`
     plus `common/widgets/Notification{ListView,Group,Item,AppIcon,ActionButton,
     GroupExpandButton}.qml`).
