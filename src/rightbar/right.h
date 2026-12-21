@@ -36,7 +36,7 @@ public:
         return ui_.dirty || ui_.animating() || bottom_->animating() || (list_ && list_->needsDraw());
     }
     // When all that changes is a dialog's progress bar: where it is.
-    std::optional<Rect> partialRect() const;
+    std::optional<Rect> partialRect(Clock::time_point now) const;
     void drawPartial(cairo_t* cr, Clock::time_point now);
     void requestRedraw() { ui_.dirty = true; }
 

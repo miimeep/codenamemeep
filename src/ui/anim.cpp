@@ -77,6 +77,7 @@ double Tween::value(Clock::time_point now) const {
         case Easing::Spline: eased = splineEase(curve, t); break;
         case Easing::OutSine: eased = std::sin(t * std::numbers::pi / 2); break;
         case Easing::InOutQuad: eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t); break;
+        case Easing::OutCubic: eased = 1 - (1 - t) * (1 - t) * (1 - t); break;
     }
     return from + (to - from) * eased;
 }

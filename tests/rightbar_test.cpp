@@ -465,6 +465,168 @@ void testBottomGroup() {
     assert(again.bottom().collapsed() && again.bottom().height() == BottomGroup::kCollapsedHeight);
 }
 
+void testTimerService() {
+    RightFixture f;
+    TimerService& t = *f.timer;
+    // Pomodoro: start, pause, resume, then the phase ends at its deadline.
+    assert(!t.pomodoroRunning() && t.pomodoroSecondsLeft() == 1500 && t.timeoutMs() == -1);
+    t.togglePomodoro();
+    assert(t.pomodoroRunning() && t.timeoutMs() == 1500 * 1000);
+    f.wallMs += 100'000;
+    assert(t.pomodoroSecondsLeft() == 1400);
+    t.togglePomodoro();  // pause: the time left stays
+    f.wallMs += 50'000;
+    assert(!t.pomodoroRunning() && t.pomodoroSecondsLeft() == 1400 && t.timeoutMs() == -1);
+    t.togglePomodoro();
+    assert(t.timeoutMs() == 1400 * 1000);
+    f.wallMs += 1400'000;
+    assert(t.timeoutMs() == 0);
+    t.tick();
+    assert(t.pomodoroBreak() && !t.pomodoroLongBreak() && t.pomodoroCycle() == 0 && t.pomodoroSecondsLeft() == 300);
+    assert(f.timerSpawned.size() == 1 && f.timerSpawned[0][0] == "notify-send" && f.timerSpawned[0][1] == "Pomodoro" &&
+           f.timerSpawned[0][2] == "☕ Break: 5 minutes" && f.timerSpawned[0][4] == "Shell");
+    f.wallMs += 300'000;
+    t.tick();  // back to focus: the next cycle
+    assert(!t.pomodoroBreak() && t.pomodoroCycle() == 1 && f.timerSpawned.back()[2] == "🔴 Focus: 25 minutes");
+    // The fourth break is the long one.
+    f.persistent.set("timer.pomodoro.cycle", 3);
+    f.wallMs += 1500'000;
+    t.tick();
+    assert(t.pomodoroLongBreak() && t.pomodoroLapDuration() == 900 && f.timerSpawned.back()[2] == "🌿 Long break: 15 minutes");
+    t.resetPomodoro();
+    assert(!t.pomodoroRunning() && !t.pomodoroBreak() && t.pomodoroCycle() == 0 && t.pomodoroSecondsLeft() == 1500);
+
+    // Stopwatch, in 10 ms units: laps, pause, reset.
+    assert(!t.stopwatchRunning() && t.stopwatchTime() == 0);
+    t.toggleStopwatch();
+    f.wallMs += 1234;
+    assert(t.stopwatchTime() == 123);
+    t.stopwatchRecordLap();
+    f.wallMs += 1000;
+    t.stopwatchRecordLap();
+    assert((t.stopwatchLaps() == std::vector<int>{123, 223}));
+    t.toggleStopwatch();
+    f.wallMs += 5000;
+    assert(!t.stopwatchRunning() && t.stopwatchTime() == 223);
+    t.toggleStopwatch();  // resumes where it was, laps kept
+    f.wallMs += 100;
+    assert(t.stopwatchTime() == 233 && t.stopwatchLaps().size() == 2);
+    // The start is an int in the states, as in the QML: Date.now()/10 wraps,
+    // and the difference still comes out right.
+    assert(f.persistent.getInt("timer.stopwatch.start") != f.wallMs / 10 - 233);
+    t.toggleStopwatch();
+    t.stopwatchReset();
+    assert(t.stopwatchTime() == 0 && t.stopwatchLaps().empty());
+    t.toggleStopwatch();  // from 0: the laps start over
+    assert(t.stopwatchRunning() && t.stopwatchLaps().empty());
+}
+
+void testTodoTab() {
+    RightFixture f;
+    {
+        std::ofstream todo(f.dir / "todo.json");
+        todo << R"([{"content":"a","done":false},{"content":"b","done":true}])";
+    }
+    RightSidebar view(f.env());
+    view.setKeyboardFocus(true);
+    view.bottom().selectTab(1);
+    f.settle(view);
+    const auto zoneOf = [&](FxKey id) {
+        const Zone* z = view.ui().zone(id);
+        assert(z);
+        return z->rect;
+    };
+    // The FAB opens the dialog, typing goes into its field, Return adds the task.
+    const Rect fab = zoneOf(fxKey(kRightTodo, 6));
+    f.click(view, fab.cx(), fab.cy());
+    f.settle(view);
+    view.key(0x0063, "c", {});
+    view.key(0x0064, "d", {});
+    view.key(0xff0d, "\r", {});  // Return
+    f.settle(view);
+    assert(view.todo().list().size() == 3 && view.todo().list()[2].content == "cd" && view.todo().remaining() == 2);
+    {
+        std::ifstream in(f.dir / "todo.json");
+        const std::string text{std::istreambuf_iterator<char>(in), {}};
+        assert(text == R"([{"content":"a","done":false},{"content":"b","done":true},{"content":"cd","done":false}])");
+    }
+    // Done, then deleted from the Done page.
+    const Rect done = zoneOf(fxKey(kRightTodo, 3, 0));
+    f.click(view, done.cx(), done.cy());
+    f.settle(view);
+    assert(view.todo().list()[0].done && view.todo().remaining() == 1);
+    const Rect donePage = zoneOf(fxKey(kRightTodo, 0, 1));
+    f.click(view, donePage.cx(), donePage.cy());
+    f.settle(view);
+    const Rect remove = zoneOf(fxKey(kRightTodo, 4, 1000));
+    f.click(view, remove.cx(), remove.cy());
+    f.settle(view);
+    assert(view.todo().list().size() == 2 && view.todo().list()[0].content == "b");
+    // Escape closes the dialog before the sidebar; its text is gone.
+    f.click(view, fab.cx(), fab.cy());
+    f.settle(view);
+    view.key(0x0078, "x", {});
+    view.key(0xff1b, "", {});  // Escape
+    f.settle(view);
+    assert(!f.closed && view.todo().list().size() == 2 && !view.needsDraw());
+}
+
+void testTimerTab() {
+    RightFixture f;
+    RightSidebar view(f.env());
+    view.bottom().selectTab(2);
+    f.settle(view);
+    const auto zoneOf = [&](FxKey id) {
+        const Zone* z = view.ui().zone(id);
+        assert(z);
+        return z->rect;
+    };
+    const Rect start = zoneOf(fxKey(kRightTimer, 1));
+    f.click(view, start.cx(), start.cy());
+    f.settle(view);
+    assert(f.timer->pomodoroRunning() && !view.needsDraw());
+    // Nothing to draw until a second has gone by; then the circle, and once
+    // a full frame for Reset, which turns enabled.
+    assert(!view.partialRect(f.now));
+    f.wallMs += 1000;
+    const std::optional<Rect> live = view.partialRect(f.now);
+    assert(live && live->w == 200 && live->h == 200);
+    view.tick(f.now);
+    assert(view.needsDraw());
+    f.frame(view);
+    f.wallMs += 1000;
+    view.tick(f.now);
+    assert(!view.needsDraw() && view.partialRect(f.now));
+    cairo_t* cr = cairo_create(f.surface);
+    view.drawPartial(cr, f.now);
+    cairo_destroy(cr);
+    f.now += std::chrono::seconds(1);
+    f.frame(view);
+    assert(!view.partialRect(f.now) || view.partialRect(f.now)->w == 200);
+    // The stopwatch page: Start, a lap, and its live row.
+    const Rect stopwatch = zoneOf(fxKey(kRightTimer, 0, 1));
+    f.click(view, stopwatch.cx(), stopwatch.cy());
+    f.settle(view);
+    const Rect swStart = zoneOf(fxKey(kRightTimer, 3));
+    f.click(view, swStart.cx(), swStart.cy());
+    f.settle(view);
+    f.wallMs += 520;
+    assert(f.timer->stopwatchRunning() && view.partialRect(f.now));
+    // Lap turns enabled once the time leaves 0: a full frame, not the live row.
+    view.tick(f.now);
+    assert(view.needsDraw());
+    f.settle(view);
+    const Rect lap = zoneOf(fxKey(kRightTimer, 4));
+    f.click(view, lap.cx(), lap.cy());
+    f.settle(view);
+    assert(f.timer->stopwatchLaps().size() == 1);
+    // While another bottom tab shows, nothing ticks.
+    view.bottom().selectTab(0);
+    f.settle(view);
+    f.wallMs += 1000;
+    assert(!view.partialRect(f.now) && view.timeoutMs(f.now) > 1000);
+}
+
 }  // namespace
 
 int main() {
@@ -487,5 +649,8 @@ int main() {
     testNotificationList();
     testCalendarLayout();
     testBottomGroup();
+    testTimerService();
+    testTodoTab();
+    testTimerTab();
     std::puts("rightbar: ok");
 }

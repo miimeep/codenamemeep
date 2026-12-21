@@ -1864,6 +1864,39 @@ Audit findings that several modules rely on:
 19e. **To-do and Pomodoro/Stopwatch** (`todo/`, `pomodoro/`, `services/Todo.qml`
     (`user/todo.json`), `services/TimerService.qml` with `Persistent.states.timer`).
     Timers are deadlines in the loop, ticking only while running and visible.
+    - **Done.** `services/timer.{h,cpp}`: `TimerService` keeps the Pomodoro and the
+      stopwatch in the states file as the QML does (`timer.pomodoro.*`,
+      `timer.stopwatch.*`), with the times from `time.pomodoro.*`. A running Pomodoro
+      is a deadline in the loop. When it fires, the phase changes, `notify-send
+      Pomodoro … -a Shell` runs, the `sounds.pomodoro` sound plays (ffplay), and the
+      cycle moves on. This happens with the sidebar closed too.
+      `rightbar/todotab.cpp` (Unfinished/Done pages with the swipe, the task cards,
+      the placeholder, the FAB and the "Add task" dialog) and `rightbar/timertab.cpp`
+      (Pomodoro circle and buttons, stopwatch with laps) are the group's tabs 1 and 2.
+    - Drawing: a running timer redraws only what changes. The circle redraws when
+      the second changes or the arc has moved ⅛ px, and the elapsed row redraws when
+      the hundredths change (paced by frame callbacks, with no timer of its own).
+      A partial frame copies in only what changed since the reused buffer's own
+      frame, not the whole 2 MB buffer.
+      Buttons whose enabled state follows the time (Reset, a second in; Lap, once
+      the stopwatch leaves 0) get one full frame when it changes.
+    - QML quirks kept: the stopwatch start is an `int` (Date.now()/10 wraps at 32
+      bits; the elapsed time still comes out right); the "Add task" text is cleared
+      only once the dialog has faded out. Not ported: dragging the SwipeView (wheel
+      and clicks switch pages) and the keys of the unfocused pages.
+    - Compared in the nested rig against the QML: To Do and Done, adding through the
+      dialog, checking off and deleting, Pomodoro idle, running, paused and its
+      Focus→Break change with the notification (3 s focus time in scratch config),
+      stopwatch running, paused and with laps: to the pixel. The one exception is the
+      dialog's typed text, which is about 2 px wider over 8 characters (the QML
+      TextField uses NativeRendering).
+    - Memory (kB RSS / anon, bar closed): before 43,256 / 6,140; open 49,912 /
+      8,988; closed after 1 cycle 47,668 / 8,372, after 5 48,320 / 8,832, after 10
+      48,360 / 8,872, after 20 48,364 / 8,876 (cycles alternate To Do pages and the
+      stopwatch with a lap; fds 14 closed, 16 open). CPU ticks per 5 s: 0 closed and
+      idle; Pomodoro running and visible 2; stopwatch running and visible 42 (a
+      frame per vsync, as its 10 ms Timer in the QML); running with the sidebar
+      closed or another tab shown: 0.
 20. **Native region selector** (`modules/ii/regionSelector`: screenshot, record,
     record with sound, circle/rect selection, options toolbar).
     - Replaces the three `qs -p … ipc call region …` calls, so codenamemeep has no

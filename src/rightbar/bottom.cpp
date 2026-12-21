@@ -234,7 +234,8 @@ BottomGroup::~BottomGroup() = default;
 
 std::unique_ptr<BottomTab> BottomGroup::makeTab(int index) {
     if (index == 0) return std::make_unique<CalendarTab>(ui_);
-    return nullptr;  // To Do and Timer: Module 19e
+    if (index == 1) return makeTodoTab(ui_, env_, todo_);
+    return makeTimerTab(ui_, env_);
 }
 
 int BottomGroup::monthShift() const {
@@ -292,6 +293,11 @@ bool BottomGroup::animating() const {
     const Clock::time_point now = ui_.now;
     return height_.running(now) || collapsedOpacity_.running(now) || expandedOpacity_.running(now) ||
            highlightTop_.running(now) || switchAt_.has_value() || (content_ && content_->animating());
+}
+
+std::optional<Rect> BottomGroup::liveRect(Clock::time_point now) const {
+    if (!content_ || collapsed_ || pendingCollapse_ || pendingTab_ || animating() || shownTab_ != tab_) return std::nullopt;
+    return content_->liveRect(now);
 }
 
 int BottomGroup::timeoutMs(Clock::time_point now) const {

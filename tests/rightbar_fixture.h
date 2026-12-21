@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,9 @@ struct RightFixture {
     ToggleService toggles{ToggleService::Env{translation, config, "/nonexistent/ii", dir,
                                              [this](const std::vector<std::string>& argv) { spawned.push_back(argv); }, [] {}}};
     Clock::time_point now = Clock::now();
+    int64_t wallMs = 1'800'000'000'000;  // Date.now() for the timers
+    std::vector<std::vector<std::string>> timerSpawned;
+    std::optional<TimerService> timer;
     cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kWidth, kHeight);
 
     RightFixture() {
@@ -58,6 +62,9 @@ struct RightFixture {
         const std::filesystem::path data = std::filesystem::path(CODENAMEME_SOURCE_ROOT) / "data";
         config.load(dir / "config.json", data / "config.default.json");
         persistent.load(dir / "states.json", data / "states.default.json");
+        timer.emplace(TimerService::Env{persistent, config, translation,
+                                        [this](const std::vector<std::string>& argv) { timerSpawned.push_back(argv); },
+                                        [this] { return wallMs; }});
         json list = json::array();
         for (const auto& [type, size] : std::vector<std::pair<const char*, int>>{
                  {"network", 2}, {"bluetooth", 2}, {"idleInhibitor", 1}, {"notifications", 1}, {"audio", 1}, {"mic", 1},
@@ -85,7 +92,7 @@ struct RightFixture {
         RightEnv e{theme, translation, config, persistent, network, bluetooth, audio, osk, idle, nightLight, brightness,
                    notifications, wifi, bluez, toggles, "DP-1", std::filesystem::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
                    "gentoo-symbolic", "/nonexistent/ii", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, dir,
-                   dir / "todo.json"};
+                   dir / "todo.json", &*timer};
         e.close = [this] { ++closed; };
         e.openSettings = [this] { ++settings; };
         e.openSession = [] {};

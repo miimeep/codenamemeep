@@ -5,6 +5,8 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -31,11 +33,23 @@ CalendarGrid calendarLayout(int year, int month, int day, int weekdayMonday0, bo
 // The widget that a tab shows (CalendarWidget, TodoWidget, PomodoroWidget).
 class BottomTab {
 public:
+    using Clock = std::chrono::steady_clock;
     virtual ~BottomTab() = default;
     virtual void draw(const Rect& area) = 0;
     virtual bool animating() const { return false; }
-    virtual int timeoutMs(std::chrono::steady_clock::time_point) const { return -1; }
+    virtual int timeoutMs(Clock::time_point) const { return -1; }
+    virtual void tick(Clock::time_point) {}
+    // Returns whether the key was used.
+    virtual bool key(uint32_t, const std::string&, KeyModifiers) { return false; }
+    virtual void paste(const std::string&) {}
+    // What changes by itself (a running timer), when it is due to be drawn
+    // again; drawLive() then draws only that, over the last frame.
+    virtual std::optional<Rect> liveRect(Clock::time_point) const { return std::nullopt; }
+    virtual void drawLive() {}
 };
+
+std::unique_ptr<BottomTab> makeTodoTab(PanelUi& ui, RightEnv& env, Todo& todo);
+std::unique_ptr<BottomTab> makeTimerTab(PanelUi& ui, RightEnv& env);
 
 class BottomGroup {
 public:
@@ -52,6 +66,18 @@ public:
     bool animating() const;
     void tick(Clock::time_point now) {
         if (fadeIn_ && now >= *fadeIn_) ui_.dirty = true;
+        if (content_) content_->tick(now);
+    }
+    bool key(uint32_t keysym, const std::string& text, KeyModifiers mods) {
+        return content_ && !collapsed_ && content_->key(keysym, text, mods);
+    }
+    void paste(const std::string& text) {
+        if (content_) content_->paste(text);
+    }
+    // A running timer that is due: its rect, drawn by drawLive() over the last frame.
+    std::optional<Rect> liveRect(Clock::time_point now) const;
+    void drawLive() {
+        if (content_) content_->drawLive();
     }
     int timeoutMs(Clock::time_point now) const;
 

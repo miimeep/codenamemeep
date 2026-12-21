@@ -272,6 +272,11 @@ struct SidebarRightWindow : Surface {
     bool keyboardFocus = false;
     std::unique_ptr<RightSidebar> view;
     ShmBuffer* last = nullptr;  // the buffer of the last frame
+    // Full frames are counted (ShmBuffer::generation); what partial frames
+    // have drawn since the last full one, so a buffer of the same count only
+    // needs that much copied in.
+    unsigned epoch = 0;
+    std::optional<Rect> epochDamage;
 };
 
 // ScreenCorners.qml's sidebarCornerOpenInteractionLoader: one transparent
@@ -561,6 +566,8 @@ struct App {
     std::unique_ptr<NightLight> nightLight;
     ChildProcess nightLightFetch;  // fetchProc: `hyprctl hyprsunset temperature` at startup
     std::unique_ptr<Brightness> brightness;
+    std::unique_ptr<TimerService> timer;  // Module 19e: TimerService.qml
+    uint64_t timerSeen = 0;
     IdleInhibit idle;
     std::unique_ptr<IdleWindow> idleWindow;
 
@@ -3064,7 +3071,7 @@ void createSidebarRight(App& app) {
                  app.idle, *app.nightLight, *app.brightness, *app.notifications, *app.wifi, *app.bluez, *app.toggles,
                  output->name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
                  {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home,
-                 app.paths.stateDir() / "user" / "todo.json"};
+                 app.paths.stateDir() / "user" / "todo.json", app.timer.get()};
     env.close = [&app] { app.sidebarRightOpen = false; };
     env.openSettings = [&app] {
         if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
@@ -3122,6 +3129,13 @@ void syncSidebarRight(App& app, Clock::time_point now) {
         app.nightLightSeen = app.nightLight->generation();
         redrawSidebarRight(app);
     }
+    if (app.timer) {
+        app.timer->tick();  // the Pomodoro's next phase
+        if (app.timer->generation() != app.timerSeen) {
+            app.timerSeen = app.timer->generation();
+            redrawSidebarRight(app);
+        }
+    }
     if (app.sidebarRight) app.sidebarRight->view->tick(now);
     if (!app.delayedCommand.empty() && now >= app.delayedDue) spawnDetached(std::exchange(app.delayedCommand, {}));
 }
@@ -3130,7 +3144,7 @@ void drawSidebarRight(App& app) {
     if (!app.sidebarRight) return;
     SidebarRightWindow& win = *app.sidebarRight;
     // Only a running progress bar: that strip is drawn over the last frame.
-    const std::optional<Rect> part = win.needsDraw ? std::nullopt : win.view->partialRect();
+    const std::optional<Rect> part = win.needsDraw ? std::nullopt : win.view->partialRect(Clock::now());
     if (win.view->needsDraw()) win.needsDraw = true;
     if ((!win.needsDraw && !part) || !win.configured || win.frame) return;
     const int32_t scale = std::max(1, win.output->scale);
@@ -3145,13 +3159,38 @@ void drawSidebarRight(App& app) {
     if (partial && buffer != win.last) {
         cairo_surface_flush(win.last->surface);
         cairo_surface_flush(buffer->surface);
-        std::memcpy(buffer->memory, win.last->memory, std::min(buffer->size, win.last->size));
+        if (buffer->generation == win.epoch && win.epochDamage) {
+            // It holds a frame of this full one: only what changed since comes over.
+            const int stride = cairo_image_surface_get_stride(buffer->surface);
+            const Rect& d = *win.epochDamage;
+            const int x0 = std::clamp(static_cast<int>(std::floor(d.x * scale)), 0, width);
+            const int x1 = std::clamp(static_cast<int>(std::ceil(d.right() * scale)) + 1, 0, width);
+            const int y0 = std::clamp(static_cast<int>(std::floor(d.y * scale)), 0, height);
+            const int y1 = std::clamp(static_cast<int>(std::ceil(d.bottom() * scale)) + 1, 0, height);
+            for (int y = y0; y < y1; ++y) {
+                const size_t at = static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x0) * 4;
+                std::memcpy(static_cast<char*>(buffer->memory) + at, static_cast<const char*>(win.last->memory) + at,
+                            static_cast<size_t>(x1 - x0) * 4);
+            }
+        } else {
+            std::memcpy(buffer->memory, win.last->memory, std::min(buffer->size, win.last->size));
+        }
         cairo_surface_mark_dirty(buffer->surface);
     }
     cairo_t* cr = cairo_create(buffer->surface);
     cairo_scale(cr, scale, scale);
-    if (partial) win.view->drawPartial(cr, Clock::now());
-    else win.view->draw(cr, win.width, win.height, Clock::now());
+    if (partial) {
+        win.view->drawPartial(cr, Clock::now());
+        const Rect d = win.epochDamage ? *win.epochDamage : *part;
+        const double x = std::min(d.x, part->x);
+        const double y = std::min(d.y, part->y);
+        win.epochDamage = Rect{x, y, std::max(d.right(), part->right()) - x, std::max(d.bottom(), part->bottom()) - y};
+    } else {
+        win.view->draw(cr, win.width, win.height, Clock::now());
+        ++win.epoch;
+        win.epochDamage.reset();
+    }
+    buffer->generation = win.epoch;
     cairo_destroy(cr);
     cairo_surface_flush(buffer->surface);
     if (scale != win.bufferScale) {
@@ -5078,6 +5117,13 @@ int main(int argc, char** argv) {
         app.osd.changed(OsdIndicator::Brightness, Clock::now(), osdTimeout(app));
         redrawSidebarRight(app);
     };
+    app.timer = std::make_unique<TimerService>(TimerService::Env{
+        app.persistent, app.config, app.translation, [](const std::vector<std::string>& argv) { spawnDetached(argv); },
+        [] {
+            return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::system_clock::now().time_since_epoch())
+                                            .count());
+        }});
     app.nightLight->onGammaChangeAttempt = [&app] {
         app.osd.changed(OsdIndicator::Gamma, Clock::now(), osdTimeout(app));
     };
@@ -5271,7 +5317,7 @@ int main(int argc, char** argv) {
             if ((win->needsDraw || win->controls->needsDraw()) && !win->frame && win->configured) consider(0);
         }
         if (const SidebarRightWindow* win = app.sidebarRight.get()) {
-            if ((win->needsDraw || win->view->needsDraw() || win->view->partialRect()) && !win->frame && win->configured) consider(0);
+            if ((win->needsDraw || win->view->needsDraw() || win->view->partialRect(Clock::now())) && !win->frame && win->configured) consider(0);
             consider(win->view->timeoutMs(now));
         }
         if (!app.sidebarRightOpen != !app.sidebarRight) consider(0);
@@ -5301,6 +5347,7 @@ int main(int argc, char** argv) {
         if (app.converter) consider(app.converter->timeoutMs(now));
         consider(app.overlay->timeoutMs(now));
         consider(app.brightness->timeoutMs(now));
+        if (app.timer) consider(app.timer->timeoutMs());
         if (app.overlayWindow && app.overlayWindow->grabPending) consider(msUntil(now, app.overlayWindow->grabDue));
 
         std::vector<pollfd> fds = {

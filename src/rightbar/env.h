@@ -16,6 +16,7 @@
 #include "services/nightlight.h"
 #include "notifications/popup.h"
 #include "services/notifications.h"
+#include "services/timer.h"
 #include "services/wifi.h"
 
 namespace codenamemeep {
@@ -77,6 +78,7 @@ struct RightEnv {
     std::function<NotificationPopup::Env()> notificationEnv;  // the list's icons and actions
     std::filesystem::path home;
     std::filesystem::path todoFile;  // Directories.todoPath
+    TimerService* timer = nullptr;
 };
 
 }  // namespace codenamemeep

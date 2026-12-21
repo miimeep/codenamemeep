@@ -124,20 +124,23 @@ void RightSidebar::setKeyboardFocus(bool focused) {
     ui_.dirty = true;
 }
 
-std::optional<Rect> RightSidebar::partialRect() const {
-    if (ui_.dirty || ui_.animating()) return std::nullopt;
-    return dialogs_.progressRect();
+std::optional<Rect> RightSidebar::partialRect(Clock::time_point now) const {
+    if (ui_.dirty || ui_.animating() || bottom_->animating() || (list_ && list_->needsDraw())) return std::nullopt;
+    if (dialogs_.visible()) return dialogs_.progressRect();
+    return bottom_->liveRect(now);
 }
 
 void RightSidebar::drawPartial(cairo_t* cr, Clock::time_point now) {
     ui_.cr = cr;
     ui_.now = now;
-    dialogs_.drawProgressOnly();
+    if (dialogs_.visible()) dialogs_.drawProgressOnly();
+    else bottom_->drawLive();
     ui_.cr = nullptr;
 }
 
 void RightSidebar::paste(const std::string& text) {
-    dialogs_.paste(text);
+    if (dialogs_.shown()) dialogs_.paste(text);
+    else bottom_->paste(text);
     ui_.dirty = true;
 }
 
@@ -372,6 +375,7 @@ void RightSidebar::drawCentre(const Rect& box) {
 
 void RightSidebar::key(uint32_t keysym, const std::string& text, KeyModifiers mods) {
     if (dialogs_.key(keysym, text, mods)) return;
+    if (bottom_->key(keysym, text, mods)) return;
     if (keysym == XKB_KEY_Escape) env_.close();
 }
 

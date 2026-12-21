@@ -21,6 +21,7 @@ enum class Easing {
     Spline,     // `curve`
     OutSine,    // AnimatedTabIndexPair
     InOutQuad,  // ListView's highlight move (SwipeView): SmoothedAnimation from rest
+    OutCubic,   // CircularProgress
 };
 
 struct Tween {
