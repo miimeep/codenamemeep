@@ -137,7 +137,7 @@ needed because the system does not ship the `wlr-protocols` package here.
      - While `editingCustomSize` is set, the overlay turns any press inside the sidebar
        into a commit. The flag's owner (VideoCompressor) arrives in Module 8.
    - IPC: `sidebarLeft toggle|open|close` (the QML IpcHandler), `sidebarLeft detach` (the
-     `sidebarLeftToggleDetach` shortcut, until Module 12 binds the global shortcuts), and
+     `sidebarLeftToggleDetach` shortcut; Module 12 registers the global shortcut too), and
      `sidebarLeft state`. The bar's left-side click opens and closes it.
    - Shared code moved to `src/ui/`: `types` (Rect, text styles, key modifiers), `paint`
      (rounded rects, per-corner radii, borders, shadow, Pango text with the pinned opsz,
@@ -166,7 +166,7 @@ needed because the system does not ship the `wlr-protocols` package here.
        covers open and close.
      - Pointing-hand cursor (cursor-shape-v1) and key repeat (needed only once text
        fields exist; will use timerfd).
-     - Global shortcuts (Module 12).
+     - Global shortcuts (done in Module 12).
      - The detached window uses app id and title `codenamemeep` instead of
        `org.quickshell`/`quickshell`; no rule matches either.
 
@@ -748,8 +748,8 @@ needed because the system does not ship the `wlr-protocols` package here.
      - Cursor shapes (resize diagonals, open/closed hand) are deferred, as in earlier
        modules.
      - Title button hover tooltips ("Center", "Pin", …) were deferred; added in 9b.
-     - The `overlayToggle` GlobalShortcut is deferred to Module 12; IPC `overlay toggle`
-       works now.
+     - The `overlayToggle` GlobalShortcut was deferred; Module 12 registers it. IPC
+       `overlay toggle` works as before.
      - Pinned widgets show from daemon start. The QML only registers a pin once the
        Loader has run, so after a restart it shows pinned widgets only after the
        overlay was opened once.
@@ -1032,10 +1032,9 @@ needed because the system does not ship the `wlr-protocols` package here.
       - A non-numeric init line is ignored rather than stored as NaN.
       - The inhibitor window exists only while inhibiting. QML keeps its window
         and toggles only the inhibitor.
-      - The `brightnessIncrease/Decrease` GlobalShortcuts are deferred to Module 12
-        with the other keybinds (still Module 12 after the roadmap audit). The lock
-        screen's `toggleInhibit(true)` waits for
-        a lock screen port.
+      - The `brightnessIncrease/Decrease` GlobalShortcuts were deferred; Module 12
+        registers them. The lock screen's `toggleInhibit(true)` waits for a lock
+        screen port.
     - Verified live (scratch daemon with a scratch PATH of logging stand-ins for
       `hyprctl`, `killall`, `pidof`, `hyprsunset`, `ddcutil` and `brightnessctl`):
       - The real hyprsunset, monitor brightness and gamma were never touched, and
@@ -1249,42 +1248,134 @@ Audit findings that several modules rely on:
     and `scripts/realesrgan/realesrgan-ncnn-vulkan` (with `models/`, currently
     present).
 
-12. **Global shortcuts, keybind snippet and the Super-key fix.** Makes everything
-    already ported reachable from the keyboard.
-    - Bind `hyprland_global_shortcuts_manager_v1` and register the `quickshell:NAME`
-      shortcuts (app id `quickshell`) for ported features only:
-      - `sidebarLeftToggle`, `sidebarLeftToggleDetach`, `overlayToggle`, `barToggle`
-      - `workspaceNumber` (press/release drives `superDown`, replacing the IPC
-        stand-in)
-      - `settingsToggle`, `searchToggleRelease`, `searchToggleReleaseInterrupt`
-      - Each later module registers its own (`sidebarRightToggle`,
-        `mediaControlsToggle`, `osdVolumeTrigger`/`Hide`, `regionScreenshot`,
-        `regionRecord`, …).
-      - `lock` stays unregistered (hyprlock fallback).
-      - One registration per name: if `qs` is running, report the conflict in the
-        log instead of fighting it.
-    - Super tap: until search/overview is ported, `searchToggleRelease` launches the
-      configured fallback launcher (fuzzel) on *release*, and only if no other key,
-      button or wheel event cancelled it through `searchToggleReleaseInterrupt`.
-      This is the dot-changes semantics.
-    - `docs/hyprland/codenamemeep.lua`: a drop-in, opt-in file. The user enables it
-      by adding one `require` to `custom/`; nothing in the live config is edited
-      without asking. It contains:
-      - `hl.unbind` plus rebind of the fuzzel press binds, so they no longer fire
-        on press.
-      - `qsIsAlive` equivalents rewritten to `codenamemeep ping || …`.
-      - Brightness keys to `codenamemeep brightness increment|decrement`, and
-        `settingsApp` to `codenamemeep settings open`.
-      - Autostart `codenamemeep` instead of `qs -c ii`, and the cliphist hooks
-        without the `qs` call.
-      - A comment table mapping every `quickshell:*` bind to its codenamemeep
-        status: ported, later module, or not planned (wTaskView/wStartMenu
-        (waffle), panelFamilyCycle, cheatsheet, osk, overview, session,
-        wallpaperSelector, clipboard/emoji overview, regionSearch, regionOcr,
-        screenTranslate).
-    - Memory: one protocol object plus a few dozen shortcut objects; no new fds.
-    - Tests: shortcut name table, the release-interrupt state machine, a Lua lint
-      (`luac -p` if available) of the snippet.
+12. **Global shortcuts, keybind snippet and the Super-key fix.** DONE. Everything
+    already ported is now reachable from the keyboard.
+    - `src/services/shortcuts.{h,cpp}` (pure, unit tested) and main.cpp:
+      - Binds `hyprland_global_shortcuts_manager_v1` (protocol from
+        hyprland-protocols) and registers 15 `quickshell:NAME` shortcuts with the QML
+        descriptions. Each maps its pressed/released events to the IPC command
+        that already implements the QML handler, so a bind and
+        `codenamemeep <command>` behave identically:
+        - `barToggle|Open|Close` and `sidebarLeftToggle|Open|Close`
+        - `sidebarLeftToggleDetach`, `overlayToggle`
+        - `workspaceNumber`: press is `bar superdown`, release is `bar superup`
+          (the IPC stand-in is now driven by the real key).
+        - `brightnessIncrease|Decrease`
+        - `settingsToggle` opens the Module 11 window. The rice never handled it, but
+          the dot-changes Super+Escape bind dispatches it, so that bind now works.
+        - `searchToggle`, `searchToggleRelease`, `searchToggleReleaseInterrupt`
+      - Later modules register theirs (sidebarRight, mediaControls, osdVolume,
+        region*).
+      - Never registered: `lock`, `lockFocus` (hyprlock fallback), AI/translator
+        shortcuts.
+    - Conflict safety. Registering a taken `app_id:id` is a protocol error that
+      ends the client's Wayland connection, so:
+      - Before registering, the daemon reads the taken names from Hyprland's socket
+        (`j/globalshortcuts`, no process spawned) and skips them, logging each.
+        If that reply isn't a JSON array, it registers nothing (and says so).
+      - While any live `qs`/`quickshell` process exists (a `/proc` comm scan,
+        zombies skipped, at most 8), it registers nothing. It holds a pidfd per
+        process in `poll()` and re-checks once the last one exits. So a qs
+        registering after us can never hit the error. Running qs is never
+        signalled or touched.
+      - Registration happens 1.5 s after startup and 1.5 s after the last qs
+        exits. That catches a qs started alongside the daemon (both in
+        `hyprland.start`) or restarted by Ctrl+Super+R.
+      - Limitation: starting qs by hand *while* the daemon holds the names still
+        makes that qs hit the error. Run one shell at a time.
+    - Super tap, as Overview.qml/GlobalStates (`SuperTapState`):
+      - `searchToggleRelease` press arms; its release toggles the search unless
+        `searchToggleReleaseInterrupt` (the dot-changes key/mouse/scroll hook)
+        disarmed it, in which case the release only re-arms.
+      - The overview isn't ported, so "toggle search" runs the rice's fallback,
+        `pkill fuzzel || fuzzel`. Override with `$CODENAMEMEEP_LAUNCHER`.
+    - IPC:
+      - `shortcuts state`: app id, status, launcher, armed flag, registered,
+        taken, waited-for pids.
+      - `shortcuts register`: retry now; no duplicates.
+      - `shortcuts press|release NAME`: runs a handler exactly as the compositor
+        event would, which tests the release path `hyprctl dispatch` can't send.
+      - `$CODENAMEMEEP_SHORTCUT_APPID` changes the app id, used to test with
+        `cnmtest` next to a running qs.
+    - `docs/hyprland/codenamemeep.lua`: a drop-in, opt-in file. Copy it to
+      `custom/` and add `require("custom.codenamemeep")` at the end of
+      `custom/keybinds.lua`. The live config was not edited.
+      - Super fix: `hl.unbind("SUPER + SUPER_L/R")`, then rebind only the
+        `searchToggleRelease` global. This drops the `qsIsAlive || pkill fuzzel || fuzzel`
+        *press* exec, which opened fuzzel as soon as Super went down once qs was
+        dead.
+      - Every `qsIsAlive || fallback` bind is rebuilt as global plus
+        `hyprctl -j globalshortcuts | grep -q '"quickshell:NAME"' || { fallback; }`.
+        The fallback runs only when no client handles that shortcut, so the
+        unported features keep working and the fallback retires itself when a
+        module registers the name. Covered: session/wlogout,
+        switchwall, clipboard, emoji, hyprshot, Lens, OCR, record.sh.
+        - The braces also fix an upstream precedence bug: the OCR fallback's
+          `&& tesseract` ran even when the shell handled the key.
+      - Brightness keys: `codenamemeep brightness increment|decrement ||
+        brightnessctl`.
+      - Super+I: `codenamemeep settings open || $settingsApp`.
+      - Ctrl+Super+R restarts codenamemeep. Hyprland start runs `codenamemeep`
+        (`CNM` variable for a full path).
+      - A status table of all 48 `quickshell:*` shortcuts in the rice: 15 ported,
+        12 planned with their module, 21 not planned with their fallback.
+      - Documented but not changeable from a drop-in:
+        - `hyprland/execs.lua` still autostarts `qs -c $qsConfig`. The daemon then
+          waits, so they never collide. Commenting that line out is the user's call.
+        - The cliphist hooks' trailing `qs ipc call` fails harmlessly after
+          `cliphist store`.
+        - hypridle's lock falls back to hyprlock.
+    - Verification:
+      - Build: 0 warnings (clean rebuild). 13 suites pass; new `shortcuts` covers:
+        - the table and handler mapping, and names that must stay unregistered
+        - parsing and conflict planning, including the retry case
+        - the tap, interrupt and re-arm sequences
+        - the `/proc` scan (self, prefix names, zombies, bound)
+        - the env overrides
+        - that every registered name is marked ported in the snippet, and that its
+          code (not comments) never runs `qs`/TEST_ALIVE
+      - Snippet:
+        - `luac -p`.
+        - `Hyprland --verify-config` on a scratch copy of the user's keybind files
+          plus the snippet: "config ok". A negative control proved it reports bad
+          dispatchers.
+        - A nested Hyprland on that scratch config, opened silently on workspace
+          98 and killed after reading `hyprctl binds -j`. The Super pair became
+          one global each; the four `SUPER_L/R` workspaceNumber binds survived;
+          every rewritten key has exactly one global and one exec; no `qs` binds
+          remain.
+        - The 13 generated shell commands, extracted with a Lua stub of `hl`, pass
+          `sh -n`.
+        - The `grep` predicate returns 0 for a qs-held name and 1 for an unknown
+          one.
+      - Live, scratch daemon with the bar disabled; the user's qs (pid 416889) was
+        never signalled:
+        - Default app id with qs running: status "waiting for qs to exit", nothing
+          registered, Hyprland's list unchanged.
+        - App id `cnmtest`: 15 names registered and visible in Hyprland.
+          `hyprctl dispatch hl.dsp.global("cnmtest:barToggle")` flipped `barOpen`
+          both ways; `workspaceNumber` set superHeld.
+        - With a logging launcher: tap 1 launch; Super+key 0; Super+2 keys 0;
+          tap again; `searchToggle`; 3 in total.
+        - On quit every `cnmtest:` name was freed.
+        - In a private PID namespace (`unshare -Urpf --mount-proc`) with a fake
+          `qs`: wait, then pidfd exit, then the 1.5 s grace, then registration
+          against the real list, skipping the 14 names the real qs holds.
+          `settingsToggle` registered, no protocol error, freed on quit. This run
+          found the zombie bug fixed above.
+    - Memory (scratch daemon, bar disabled, as in Module 11):
+
+      | State | RSS | Anonymous |
+      |---|---|---|
+      | Module 11 idle | 12.8 MB | 1.34 MB |
+      | Module 12 idle, waiting for qs | 12.9 MB | 1.34 MB |
+      | Module 12 idle, 15 shortcuts registered | 13.3 MB | 1.35 MB |
+
+      - That's 8 KB of anonymous memory for 15 proxies, plus code pages touched
+        by the test dispatches.
+      - 0 CPU ticks over 5 s idle, 1 thread.
+      - New fds only while waiting for qs (one pidfd each, at most 8); none once
+        registered. No timers except the one-shot grace deadline.
 13. **Animation core and first retrofits.** Before more surfaces are added.
     - A small `Animator` over the Module 11 `Tween`s, with QEasingCurve BezierSpline
       and Appearance durations. It requests `wl_surface_frame` only while a tween on
@@ -1466,8 +1557,9 @@ Audit findings that several modules rely on:
       plus `realesrgan-x4plus` and `realesrgan-x4plus-anime` models), with checksum
       shown, or to build from source (ncnn, Vulkan SDK). Nothing is downloaded
       without consent.
-    - Build with meson, install to `~/.local`, and copy the Module 12 snippet into
-      `docs/` for the user to enable.
+    - Build with meson, install to `~/.local`, and offer (never force) to copy
+      the Module 12 snippet `docs/hyprland/codenamemeep.lua` into
+      `~/.config/hypr/custom/` and print the one `require` line to add.
     - No edits to the user's Hyprland config or rice files.
 23. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths and no `qs`
     invocations remain (grep in CI), and a README documenting modules, build,

@@ -19,11 +19,12 @@ hyprland_protocols_dir = dependency('hyprland-protocols').get_variable(pkgconfig
 xdg_xml = wayland_protocols_dir / 'stable/xdg-shell/xdg-shell.xml'
 layer_xml = meson.project_source_root() / 'protocols/wlr-layer-shell-unstable-v1.xml'
 focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
+global_shortcuts_xml = hyprland_protocols_dir / 'protocols/hyprland-global-shortcuts-v1.xml'
 
 generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
 idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml, viewporter_xml, idle_inhibit_xml]
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, viewporter_xml, idle_inhibit_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -93,7 +94,8 @@ glib = dependency('glib-2.0')
 services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
-  'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp'),
+  'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
+  'src/services/shortcuts.cpp'),
   dependencies: [ui_dep, glib],
   include_directories: include_directories('src'),
 )
@@ -251,6 +253,13 @@ lighting_test = executable('lighting-test',
   dependencies: [services_dep],
 )
 test('lighting', lighting_test)
+
+shortcuts_test = executable('shortcuts-test',
+  'tests/shortcuts_test.cpp',
+  dependencies: [services_dep],
+  cpp_args: ['-DCODENAMEME_SOURCE_ROOT="@0@"'.format(meson.project_source_root())],
+)
+test('shortcuts', shortcuts_test)
 
 settings_test = executable('settings-test',
   'tests/settings_test.cpp',

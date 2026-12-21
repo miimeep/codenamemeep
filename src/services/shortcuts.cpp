@@ -1,0 +1,135 @@
+#include "services/shortcuts.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+
+#include <nlohmann/json.hpp>
+
+namespace codenamemeep {
+
+namespace fs = std::filesystem;
+
+const std::vector<ShortcutSpec>& portedShortcuts() {
+    using A = ShortcutAction;
+    // Descriptions are the QML ones (Bar.qml, SidebarLeft.qml, Overlay.qml,
+    // GlobalStates.qml, Overview.qml, Brightness.qml). settingsToggle has no
+    // handler in the rice; the dot-changes Super+Escape bind dispatches it, so
+    // it opens the Module 11 Settings window here.
+    static const std::vector<ShortcutSpec> table = {
+        {"barToggle", "Toggles bar on press", A::Command, "bar toggle", nullptr},
+        {"barOpen", "Opens bar on press", A::Command, "bar open", nullptr},
+        {"barClose", "Closes bar on press", A::Command, "bar close", nullptr},
+        {"sidebarLeftToggle", "Toggles left sidebar on press", A::Command, "sidebarLeft toggle", nullptr},
+        {"sidebarLeftOpen", "Opens left sidebar on press", A::Command, "sidebarLeft open", nullptr},
+        {"sidebarLeftClose", "Closes left sidebar on press", A::Command, "sidebarLeft close", nullptr},
+        {"sidebarLeftToggleDetach", "Detach left sidebar into a window/Attach it back", A::Command,
+         "sidebarLeft detach", nullptr},
+        {"overlayToggle", "Toggles overlay on press", A::Command, "overlay toggle", nullptr},
+        {"workspaceNumber", "Hold to show workspace numbers, release to show icons", A::Command, "bar superdown",
+         "bar superup"},
+        {"brightnessIncrease", "Increase brightness", A::Command, "brightness increment", nullptr},
+        {"brightnessDecrease", "Decrease brightness", A::Command, "brightness decrement", nullptr},
+        {"settingsToggle", "Toggles the settings window", A::Command, "settings toggle", nullptr},
+        {"searchToggle", "Toggles search on press", A::SearchToggle, nullptr, nullptr},
+        {"searchToggleRelease", "Toggles search on release", A::SearchRelease, nullptr, nullptr},
+        {"searchToggleReleaseInterrupt",
+         "Interrupts possibility of search being toggled on release. "
+         "This is necessary because GlobalShortcut.onReleased in quickshell triggers whether or not you press "
+         "something else while holding the key. "
+         "To make sure this works consistently, use binditn = MODKEYS, catchall in an automatically triggered "
+         "submap that includes everything.",
+         A::SearchInterrupt, nullptr, nullptr},
+    };
+    return table;
+}
+
+const ShortcutSpec* findShortcut(std::string_view name) {
+    for (const ShortcutSpec& spec : portedShortcuts()) {
+        if (name == spec.name) return &spec;
+    }
+    return nullptr;
+}
+
+std::optional<std::set<std::string>> parseGlobalShortcutsJson(const std::string& text) {
+    const nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
+    if (!doc.is_array()) return std::nullopt;
+    std::set<std::string> names;
+    for (const auto& entry : doc) {
+        if (!entry.is_object()) continue;
+        const auto it = entry.find("name");
+        if (it != entry.end() && it->is_string()) names.insert(it->get<std::string>());
+    }
+    return names;
+}
+
+ShortcutPlan planShortcuts(const std::string& appId, const std::set<std::string>& takenNames,
+                           const std::set<std::string>& alreadyRegistered) {
+    ShortcutPlan plan;
+    for (const ShortcutSpec& spec : portedShortcuts()) {
+        if (alreadyRegistered.count(spec.name)) continue;
+        const std::string full = appId + ":" + spec.name;
+        if (takenNames.count(full)) {
+            plan.taken.push_back(full);
+        } else {
+            plan.toRegister.push_back(&spec);
+        }
+    }
+    return plan;
+}
+
+bool SuperTapState::released() {
+    if (!mightTrigger_) {
+        mightTrigger_ = true;
+        return false;
+    }
+    return true;
+}
+
+std::vector<int> findShellPids(const fs::path& procDir, int selfPid, size_t limit) {
+    std::vector<int> pids;
+    std::error_code ec;
+    for (fs::directory_iterator it(procDir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c); })) {
+            continue;
+        }
+        const int pid = std::atoi(name.c_str());
+        if (pid == selfPid) continue;
+        std::ifstream in(it->path() / "comm");
+        std::string comm;
+        if (!std::getline(in, comm)) continue;
+        if (comm != "qs" && comm != "quickshell") continue;
+        // An exited but unreaped qs (zombie) keeps its comm; it will never
+        // register anything, so do not wait for it.
+        std::ifstream statFile(it->path() / "stat");
+        std::string stat;
+        if (std::getline(statFile, stat)) {
+            const size_t close = stat.rfind(')');
+            if (close != std::string::npos && close + 2 < stat.size()
+                && (stat[close + 2] == 'Z' || stat[close + 2] == 'X')) {
+                continue;
+            }
+        }
+        pids.push_back(pid);
+        if (pids.size() >= limit) break;
+    }
+    std::sort(pids.begin(), pids.end());
+    return pids;
+}
+
+std::string shortcutAppId(const char* env) {
+    if (!env || !*env) return kDefaultShortcutAppId;
+    const std::string value = env;
+    const bool plain = value.size() <= 64 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '.' || c == '_' || c == '-';
+    });
+    return plain ? value : kDefaultShortcutAppId;
+}
+
+std::string launcherCommand(const char* env) {
+    return env && *env ? std::string(env) : std::string(kDefaultLauncher);
+}
+
+}  // namespace codenamemeep

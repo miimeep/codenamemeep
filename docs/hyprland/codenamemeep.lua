@@ -1,0 +1,170 @@
+-- codenamemeep: drop-in Hyprland (0.57, Lua config) file for the end-4 "ii"
+-- rice. It makes the existing shell binds work with codenamemeep instead of qs.
+--
+-- Opt-in: nothing here runs until you enable it.
+--   1. cp docs/hyprland/codenamemeep.lua ~/.config/hypr/custom/codenamemeep.lua
+--   2. add this line at the end of ~/.config/hypr/custom/keybinds.lua:
+--          require("custom.codenamemeep")
+--   3. hyprctl reload
+-- It must load after hyprland/keybinds.lua (custom/keybinds.lua already does),
+-- because it replaces some of those binds (hl.unbind, then hl.bind again).
+-- To undo: delete the require line and reload.
+--
+-- What it changes:
+--   * Super key: removes the `qs ... TEST_ALIVE || pkill fuzzel || fuzzel`
+--     *press* binds on SUPER + SUPER_L/R. With qs gone that check always
+--     failed, so fuzzel opened the moment Super went down, even for Super+3.
+--     The global `quickshell:searchToggleRelease` binds stay; codenamemeep
+--     handles them like Overview.qml does: launch on release, and only if no key,
+--     click or scroll was used while Super was held (the
+--     searchToggleReleaseInterrupt hook in custom/keybinds.lua). It runs
+--     `pkill fuzzel || fuzzel` until the overview is ported; set
+--     CODENAMEMEEP_LAUNCHER to change that.
+--   * Fallbacks: every `qsIsAlive || fallback` bind now runs its fallback only
+--     when no client has registered the matching quickshell:NAME shortcut
+--     (asked via `hyprctl -j globalshortcuts`). So the fallback still works for
+--     features codenamemeep has not ported (clipboard, emoji, OCR, ...), and stops
+--     on its own once a later module registers the shortcut.
+--   * Super+I opens the codenamemeep Settings window; brightness keys use
+--     `codenamemeep brightness ...`; Ctrl+Super+R restarts codenamemeep.
+--   * Starts codenamemeep when Hyprland starts.
+--
+-- What it cannot change from here (needs your decision, see the end of file):
+--   * hyprland/execs.lua (managed by dots-hyprland) still starts `qs -c $qsConfig`.
+--     codenamemeep then registers no shortcuts until qs exits, so the two never
+--     fight over a name; but both bars would show. Comment out that one line
+--     if you want codenamemeep alone.
+--   * The two `wl-paste --watch` cliphist hooks in execs.lua end with a
+--     `qs ... ipc call cliphistService update`. `cliphist store` has already run
+--     by then, so with qs gone that call just fails; history keeps working.
+--   * hypridle's lock_cmd tries `quickshell:lock`, then hyprlock if no qs runs.
+--     codenamemeep does not register `lock` (no lock screen ported), so
+--     hyprlock keeps locking.
+
+local CNM = "codenamemeep" -- or the full path, e.g. ~/Documents/codenamemeep/build/codenamemeep
+
+local qsScripts = "$HOME/.config/quickshell/$qsConfig/scripts"
+local hyprScripts = "$HOME/.config/hypr/hyprland/scripts"
+
+-- Succeeds when some client (codenamemeep, qs, ...) registered quickshell:NAME,
+-- i.e. when the global bind on the same keys is going to be handled.
+local function handled(name)
+    return "hyprctl -j globalshortcuts | grep -q '\"quickshell:" .. name .. "\"'"
+end
+
+-- Replaces every bind on `keys` with the global bind plus, if given, a fallback
+-- that runs only when nobody handles that global. The braces keep the
+-- fallback's own && and || together.
+local function rebind(keys, name, fallback, opts, globalOpts)
+    hl.unbind(keys)
+    hl.bind(keys, hl.dsp.global("quickshell:" .. name), globalOpts or opts)
+    if fallback then
+        hl.bind(keys, hl.dsp.exec_cmd(handled(name) .. " || { " .. fallback .. "; }"), opts)
+    end
+end
+
+--##! Super key: search on release only
+rebind("SUPER + SUPER_L", "searchToggleRelease", nil, nil, { description = "Shell: Toggle search" })
+rebind("SUPER + SUPER_R", "searchToggleRelease", nil)
+
+--##! Shell fallbacks, now keyed on the shortcut being handled
+rebind("CTRL + ALT + Delete", "sessionToggle", "pkill wlogout || wlogout -p layer-shell", nil,
+    { description = "Shell: Toggle session menu" })
+rebind("CTRL + SUPER + T", "wallpaperSelectorToggle", qsScripts .. "/colors/switchwall.sh", nil,
+    { description = "Shell: Change wallpaper" })
+rebind("SUPER + V", "overviewClipboardToggle",
+    "pkill fuzzel || cliphist list | fuzzel --match-mode fzf --dmenu | cliphist decode | wl-copy", nil,
+    { description = "Utilities: Clipboard history >> clipboard" })
+rebind("SUPER + Period", "overviewEmojiToggle", "pkill fuzzel || " .. hyprScripts .. "/fuzzel-emoji.sh copy", nil,
+    { description = "Utilities: Emoji >> clipboard" })
+rebind("SUPER + SHIFT + S", "regionScreenshot",
+    "pidof slurp || hyprshot --freeze --clipboard-only --mode region --silent", nil,
+    { description = "Utilities: Screen snip" })
+rebind("SUPER + SHIFT + A", "regionSearch", "pidof slurp || " .. hyprScripts .. "/snip_to_search.sh", nil,
+    { description = "Utilities: Google Lens" })
+rebind("SUPER + SHIFT + X", "regionOcr",
+    "pidof slurp || grim -g \"$(slurp $SLURP_ARGS)\" \"/tmp/ocr_image.png\" && tesseract \"/tmp/ocr_image.png\" stdout -l $(tesseract --list-langs | awk 'NR>1{print $1}' | tr '\\\\n' '+' | sed 's/\\\\+$/\\\\n/') | wl-copy && rm \"/tmp/ocr_image.png\"",
+    nil, { description = "Utilities: Character recognition >> clipboard" })
+rebind("SUPER + SHIFT + R", "regionRecord", qsScripts .. "/videos/record.sh", { locked = true },
+    { locked = true, description = "Utilities: Record region (no sound)" })
+rebind("SUPER + ALT + R", "regionRecord", qsScripts .. "/videos/record.sh", { locked = true })
+
+--##! codenamemeep IPC instead of `qs ipc call`
+hl.unbind("XF86MonBrightnessUp")
+hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(CNM .. " brightness increment || brightnessctl s 5%+"),
+    { locked = true, repeating = true })
+hl.unbind("XF86MonBrightnessDown")
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd(CNM .. " brightness decrement || brightnessctl s 5%-"),
+    { locked = true, repeating = true })
+
+hl.unbind("SUPER + I")
+hl.bind("SUPER + I", hl.dsp.exec_cmd(CNM .. " settings open || " .. (settingsApp or "systemsettings")),
+    { description = "App: Settings app" })
+
+-- Restart: ask the daemon to quit, wait (max 1 s) for its socket to go, start it again.
+hl.unbind("CTRL + SUPER + R")
+hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd(CNM .. " quit; for i in 1 2 3 4 5 6 7 8 9 10; do "
+    .. CNM .. " ping >/dev/null 2>&1 || break; sleep 0.1; done; " .. CNM),
+    { description = "Shell: Restart widgets" })
+
+--##! Autostart
+hl.on("hyprland.start", function()
+    hl.exec_cmd(CNM)
+end)
+
+--[[ Status of every quickshell: global shortcut in the ii rice
+     (as of Module 12). "ported" = codenamemeep registers it; the binds above
+     and in hyprland/keybinds.lua work unchanged.
+--   barToggle                     ported   Super+J
+--   barOpen                       ported
+--   barClose                      ported
+--   sidebarLeftToggle             ported   Super+A / Super+B / Super+O
+--   sidebarLeftOpen               ported
+--   sidebarLeftClose              ported
+--   sidebarLeftToggleDetach       ported   Super+Alt+A
+--   overlayToggle                 ported   Super+G
+--   workspaceNumber               ported   hold Super: workspace numbers
+--   searchToggleRelease           ported   Super tap: launcher until the overview is ported
+--   searchToggleReleaseInterrupt  ported   custom/keybinds.lua key/mouse hook
+--   searchToggle                  ported   (not bound by default)
+--   brightnessIncrease            ported   (not bound; the keys use IPC above)
+--   brightnessDecrease            ported   (not bound; the keys use IPC above)
+--   settingsToggle                ported   Super+Escape (custom/keybinds.lua; the rice never handled it)
+--   mediaControlsToggle           planned  Module 15b (Super+M)
+--   mediaControlsOpen             planned  Module 15b
+--   mediaControlsClose            planned  Module 15b
+--   osdVolumeTrigger              planned  Module 16
+--   osdVolumeHide                 planned  Module 16
+--   osdTrigger                    planned  Module 16
+--   sidebarRightToggle            planned  Module 19 (Super+N)
+--   sidebarRightOpen              planned  Module 19
+--   sidebarRightClose             planned  Module 19
+--   regionScreenshot              planned  Module 20 (Super+Shift+S; hyprshot fallback until then)
+--   regionRecord                  planned  Module 20 (Super+Shift+R, Super+Alt+R; record.sh fallback)
+--   regionRecordWithSound         planned  Module 20
+--   regionSearch                  not planned  Google Lens; snip_to_search.sh fallback stays
+--   regionOcr                     not planned  tesseract fallback stays
+--   screenTranslate               not planned  translator path (out of scope)
+--   overviewWorkspacesToggle      not planned  Super+Tab, 4-finger swipe: nothing happens
+--   overviewWorkspacesClose       not planned
+--   overviewClipboardToggle       not planned  Super+V: cliphist + fuzzel fallback
+--   overviewEmojiToggle           not planned  Super+Period: fuzzel-emoji fallback
+--   sessionToggle                 not planned  Ctrl+Alt+Del: wlogout fallback
+--   sessionOpen                   not planned
+--   sessionClose                  not planned
+--   lock                          not planned  hypridle and Super+L fall back to hyprlock
+--   lockFocus                     not planned
+--   cheatsheetToggle              not planned  Super+/
+--   cheatsheetOpen                not planned
+--   cheatsheetClose               not planned
+--   oskToggle                     not planned  Super+K
+--   oskOpen                       not planned
+--   oskClose                      not planned
+--   wallpaperSelectorToggle       not planned  Ctrl+Super+T: switchwall.sh fallback
+--   wallpaperSelectorRandom       not planned  Ctrl+Super+Alt+T
+--   toggleLightDark               not planned  Ctrl+Super+Shift+D
+--   panelFamilyCycle              not planned  Ctrl+Super+P (waffle family)
+     Other qs uses left in hyprland/*.lua: Shift+Super+Alt+/ (welcome.qml) and
+     settingsApp's own first choice still start `qs -p`; they only run if you
+     press them (Super+I tries codenamemeep first).
+]]

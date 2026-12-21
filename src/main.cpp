@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -28,6 +29,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/signalfd.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -54,6 +56,7 @@
 #include "services/nightlight.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
+#include "services/shortcuts.h"
 #include "settings/settings.h"
 #include "sidebar/anime.h"
 #include "sidebar/converter.h"
@@ -72,6 +75,7 @@ using namespace codenamemeep;
 #undef namespace
 #include "xdg-shell-client-protocol.h"
 #include "hyprland-focus-grab-v1-client-protocol.h"
+#include "hyprland-global-shortcuts-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 
@@ -313,6 +317,7 @@ struct App {
     wl_subcompositor* subcompositor = nullptr;
     wp_viewporter* viewporter = nullptr;
     zwp_idle_inhibit_manager_v1* idleInhibitManager = nullptr;
+    hyprland_global_shortcuts_manager_v1* shortcutManager = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<BarWindow>> bars;
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
@@ -339,6 +344,25 @@ struct App {
     bool superHeld = false;
     bool superTimerActive = false;
     Clock::time_point superDeadline{};
+
+    // Global shortcuts (services/shortcuts.h). Registration waits
+    // kShortcutGrace after startup and after the last qs process exits, so a
+    // qs starting alongside the daemon is seen first and never collides.
+    struct GlobalShortcut {
+        App* app = nullptr;
+        const ShortcutSpec* spec = nullptr;
+        hyprland_global_shortcut_v1* handle = nullptr;
+    };
+    std::vector<std::unique_ptr<GlobalShortcut>> shortcuts;
+    std::vector<std::string> shortcutsTaken;  // held by another client: skipped
+    std::string shortcutStatus = "pending";
+    std::string shortcutAppId = kDefaultShortcutAppId;
+    std::string launcher = kDefaultLauncher;
+    std::vector<int> shellPids;    // running qs processes being waited for
+    std::vector<int> shellPidfds;  // their pidfds, in poll()
+    bool shortcutsDue = false;
+    Clock::time_point shortcutsAt{};
+    SuperTapState superTap;
 
     // SidebarLeft.qml state and the pin cursor-dodge workaround.
     SidebarLeftState sidebarLeftState;
@@ -2466,6 +2490,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
         app.subcompositor = static_cast<wl_subcompositor*>(wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
     } else if (std::strcmp(iface, wp_viewporter_interface.name) == 0) {
         app.viewporter = static_cast<wp_viewporter*>(wl_registry_bind(registry, name, &wp_viewporter_interface, 1));
+    } else if (std::strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name) == 0) {
+        app.shortcutManager = static_cast<hyprland_global_shortcuts_manager_v1*>(
+            wl_registry_bind(registry, name, &hyprland_global_shortcuts_manager_v1_interface, 1));
     } else if (std::strcmp(iface, hyprland_focus_grab_manager_v1_interface.name) == 0) {
         app.focusGrabManager = static_cast<hyprland_focus_grab_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_focus_grab_manager_v1_interface, 1));
@@ -2848,6 +2875,140 @@ std::string videoCompressorCommand(App& app, const std::string& args) {
     return "ok\n";
 }
 
+// --- Global shortcuts (hyprland-global-shortcuts-v1, services/shortcuts.h) ---
+
+// Delay before registering, at startup and after the last qs exits: a qs
+// launched alongside the daemon (both in hyprland.start) or restarted by
+// Ctrl+Super+R exists as a process well within it, so it is seen first.
+constexpr auto kShortcutGrace = std::chrono::milliseconds(1500);
+
+std::string handleCommand(App& app, const std::string& command);
+
+// GlobalStates.overviewOpen = !overviewOpen. The overview/search is not
+// ported, so the toggle runs keybinds.lua's launcher fallback instead.
+void toggleSearch(App& app) {
+    spawnDetached({"sh", "-c", app.launcher});
+}
+
+void runShortcut(App& app, const ShortcutSpec& spec, bool pressed) {
+    switch (spec.action) {
+    case ShortcutAction::Command:
+        if (const char* command = pressed ? spec.onPressed : spec.onReleased) handleCommand(app, command);
+        break;
+    case ShortcutAction::SearchToggle:
+        if (pressed) toggleSearch(app);
+        break;
+    case ShortcutAction::SearchRelease:
+        if (pressed) {
+            app.superTap.pressed();
+        } else if (app.superTap.released()) {
+            toggleSearch(app);
+        }
+        break;
+    case ShortcutAction::SearchInterrupt:
+        if (pressed) app.superTap.interrupt();
+        break;
+    }
+}
+
+void shortcutPressed(void* data, hyprland_global_shortcut_v1*, uint32_t, uint32_t, uint32_t) {
+    const auto& entry = *static_cast<App::GlobalShortcut*>(data);
+    runShortcut(*entry.app, *entry.spec, true);
+}
+
+void shortcutReleased(void* data, hyprland_global_shortcut_v1*, uint32_t, uint32_t, uint32_t) {
+    const auto& entry = *static_cast<App::GlobalShortcut*>(data);
+    runShortcut(*entry.app, *entry.spec, false);
+}
+
+const hyprland_global_shortcut_v1_listener kShortcutListener = {shortcutPressed, shortcutReleased};
+
+void closeShellWatch(App& app) {
+    for (int fd : app.shellPidfds) close(fd);
+    app.shellPidfds.clear();
+    app.shellPids.clear();
+}
+
+// Registers every ported shortcut that is still free. It never registers a
+// name another client holds (already_taken is a protocol error that would end
+// the daemon's Wayland connection), and registers nothing while a qs process
+// runs: those are watched with pidfds and the check repeats once they exit.
+void registerShortcuts(App& app) {
+    app.shortcutsDue = false;
+    closeShellWatch(app);
+    if (!app.shortcutManager) {
+        app.shortcutStatus = "unavailable (compositor has no hyprland_global_shortcuts_manager_v1)";
+        return;
+    }
+    if (app.shortcutAppId == kDefaultShortcutAppId) {
+        for (int pid : findShellPids("/proc", static_cast<int>(getpid()))) {
+            const int fd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+            if (fd < 0) continue;  // exited meanwhile
+            app.shellPids.push_back(pid);
+            app.shellPidfds.push_back(fd);
+        }
+        if (!app.shellPidfds.empty()) {
+            app.shortcutStatus = "waiting for qs to exit";
+            std::fprintf(stderr, "codenamemeep: qs is running (pid %d); global shortcuts wait until it exits\n",
+                         app.shellPids.front());
+            return;
+        }
+    }
+    const auto taken = parseGlobalShortcutsJson(hyprlandRequest(app.paths.runtimeDir, "j/globalshortcuts"));
+    if (!taken) {
+        app.shortcutStatus = "not registered: Hyprland did not list its global shortcuts";
+        std::fputs("codenamemeep: could not list Hyprland's global shortcuts; none registered "
+                   "(retry with `codenamemeep shortcuts register`)\n", stderr);
+        return;
+    }
+    std::set<std::string> mine;
+    for (const auto& entry : app.shortcuts) mine.insert(entry->spec->name);
+    const ShortcutPlan plan = planShortcuts(app.shortcutAppId, *taken, mine);
+    for (const ShortcutSpec* spec : plan.toRegister) {
+        auto entry = std::make_unique<App::GlobalShortcut>();
+        entry->app = &app;
+        entry->spec = spec;
+        entry->handle = hyprland_global_shortcuts_manager_v1_register_shortcut(
+            app.shortcutManager, spec->name, app.shortcutAppId.c_str(), spec->description, "");
+        hyprland_global_shortcut_v1_add_listener(entry->handle, &kShortcutListener, entry.get());
+        app.shortcuts.push_back(std::move(entry));
+    }
+    app.shortcutsTaken = plan.taken;
+    for (const std::string& name : plan.taken) {
+        std::fprintf(stderr, "codenamemeep: global shortcut %s is held by another client; skipped\n", name.c_str());
+    }
+    app.shortcutStatus = "registered";
+    wl_display_flush(app.display);
+}
+
+void destroyShortcuts(App& app) {
+    for (auto& entry : app.shortcuts) hyprland_global_shortcut_v1_destroy(entry->handle);
+    app.shortcuts.clear();
+}
+
+// A watched qs process exited. Once none are left, check again after the
+// grace period rather than at once, in case a restart is underway.
+void shellProcessExited(App& app, size_t index) {
+    close(app.shellPidfds[index]);
+    app.shellPidfds.erase(app.shellPidfds.begin() + static_cast<long>(index));
+    app.shellPids.erase(app.shellPids.begin() + static_cast<long>(index));
+    if (!app.shellPidfds.empty()) return;
+    app.shortcutStatus = "pending";
+    app.shortcutsDue = true;
+    app.shortcutsAt = Clock::now() + kShortcutGrace;
+}
+
+std::string shortcutsSummary(const App& app) {
+    std::string out = "appId=" + app.shortcutAppId + "\nstatus=" + app.shortcutStatus + "\nlauncher=" + app.launcher
+        + "\nsuperTapArmed=" + boolText(app.superTap.armed()) + "\nregistered=" + std::to_string(app.shortcuts.size());
+    for (const auto& entry : app.shortcuts) out += std::string(" ") + entry->spec->name;
+    out += "\ntaken=" + std::to_string(app.shortcutsTaken.size());
+    for (const std::string& name : app.shortcutsTaken) out += " " + name;
+    out += "\nwaitingFor=";
+    for (size_t i = 0; i < app.shellPids.size(); ++i) out += (i ? " " : "") + std::to_string(app.shellPids[i]);
+    return out + "\n";
+}
+
 std::string handleCommand(App& app, const std::string& command) {
     if (command == "ping") return "pong\n";
     if (command == "version") return std::string("codenamemeep ") + kVersion + "\n";
@@ -2856,6 +3017,22 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
     if (command == "foundation") return foundationSummary(app);
+
+    // Global shortcuts. `shortcuts press|release NAME` runs a ported
+    // shortcut's handler exactly as the compositor event would.
+    if (command == "shortcuts state") return shortcutsSummary(app);
+    if (command == "shortcuts register") {
+        registerShortcuts(app);
+        return shortcutsSummary(app);
+    }
+    if (command.rfind("shortcuts press ", 0) == 0 || command.rfind("shortcuts release ", 0) == 0) {
+        const bool pressed = command.rfind("shortcuts press ", 0) == 0;
+        const std::string name = trimLine(command.substr(pressed ? 16 : 18));
+        const ShortcutSpec* spec = findShortcut(name);
+        if (!spec) return "error: unknown shortcut " + name + "\n";
+        runShortcut(app, *spec, pressed);
+        return "ok\n";
+    }
 
     // Overlay.qml IpcHandler { target: "overlay" } (+ state and the
     // taskbar's WidgetButton actions for scripting/tests).
@@ -3181,7 +3358,12 @@ void printUsage() {
         "  nightlight state | nightlight toggle | nightlight on | nightlight off | nightlight gamma N\n"
         "  idle state | idle toggle | idle on | idle off\n"
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
-        "  sysinfo\n");
+        "  sysinfo\n"
+        "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
+        "\n"
+        "environment:\n"
+        "  CODENAMEMEEP_SHORTCUT_APPID   global shortcut app id (default quickshell)\n"
+        "  CODENAMEMEEP_LAUNCHER         command for a Super tap (default: pkill fuzzel || fuzzel)\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -3302,6 +3484,10 @@ int main(int argc, char** argv) {
 
     connectHyprland(app);
     if (app.hyprEventsFd < 0) app.hyprRetry = Clock::now() + kHyprlandReconnect;
+    app.shortcutAppId = shortcutAppId(std::getenv("CODENAMEMEEP_SHORTCUT_APPID"));
+    app.launcher = launcherCommand(std::getenv("CODENAMEMEEP_LAUNCHER"));
+    app.shortcutsDue = true;
+    app.shortcutsAt = Clock::now() + kShortcutGrace;
     refreshHyprland(app);
     pollResources(app);
     app.netlinkFd = openNetlinkRouteSocket();
@@ -3402,6 +3588,7 @@ int main(int argc, char** argv) {
             connectHyprland(app);
             if (app.hyprEventsFd < 0) app.hyprRetry = now + kHyprlandReconnect;
         }
+        if (app.shortcutsDue && now >= app.shortcutsAt) registerShortcuts(app);
         if (app.hyprDirty && app.hyprEventsFd >= 0) refreshHyprland(app);
         if (app.networkDirty && now >= app.networkDue) {
             app.network = readNetworkInfo();
@@ -3444,6 +3631,7 @@ int main(int argc, char** argv) {
         consider(msUntil(now, app.nextResourcePoll));
         if (app.superTimerActive) consider(msUntil(now, app.superDeadline));
         if (app.hyprEventsFd < 0) consider(msUntil(now, app.hyprRetry));
+        if (app.shortcutsDue) consider(msUntil(now, app.shortcutsAt));
         if (app.networkDirty) consider(msUntil(now, app.networkDue));
         if (app.audioDirty) consider(msUntil(now, app.audioDue));
         for (auto& bar : app.bars) {
@@ -3497,6 +3685,8 @@ int main(int argc, char** argv) {
         for (const auto& seat : app.seats) fds.push_back({seat->dropFd, POLLIN, 0});
         const size_t fetchFds = fds.size();
         app.nightLightFetch.appendPollFds(fds);
+        const size_t shellFds = fds.size();
+        for (int fd : app.shellPidfds) fds.push_back({fd, POLLIN, 0});
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -3537,6 +3727,10 @@ int main(int argc, char** argv) {
             }
             app.brightness->dispatch(fds, brightnessFds);
         }
+        for (size_t i = app.shellPidfds.size(); i-- > 0;) {
+            const pollfd& p = fds[shellFds + i];
+            if (p.fd == app.shellPidfds[i] && (p.revents & (POLLIN | POLLHUP | POLLERR))) shellProcessExited(app, i);
+        }
         if (fds[1].revents & POLLIN) ipcReady(app, ipcFd);
         if (fds[2].revents & POLLIN) app.running = false;
         if (fds[3].revents & (POLLIN | POLLHUP | POLLERR)) consumeHyprlandEvents(app);
@@ -3568,6 +3762,9 @@ int main(int argc, char** argv) {
     destroyOverlayWindow(app);
     destroyIdleWindow(app);
     destroySettingsWindow(app);
+    destroyShortcuts(app);
+    closeShellWatch(app);
+    if (app.shortcutManager) hyprland_global_shortcuts_manager_v1_destroy(app.shortcutManager);
     app.brightness.reset();  // ends running brightness jobs
     app.overlay.reset();  // ends a running image download
     for (auto& bar : app.bars) destroyBarWindow(app, *bar);
