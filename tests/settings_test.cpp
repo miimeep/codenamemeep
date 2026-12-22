@@ -414,8 +414,9 @@ void testInterfacePage() {
     page->setViewport({100, 50, 900, 20000});  // everything on screen
     const std::vector<FormItem>& items = page->items();
     // codenamemeep's Cursor section first, then the rice's sections.
-    CHECK(items.size() == 14);
-    CHECK(items[0].text == "Cursor" && items[1].text == "Cheat sheet" && items.back().text == "Fonts");
+    CHECK(items.size() == 15);
+    CHECK(items[0].text == "Cursor" && items[1].text == "Cheat sheet" && items[2].text == "Panel style" &&
+          items.back().text == "Fonts");
 
     // The Super key chips wrap onto a second line; each line's ends are rounded.
     const FormItem* superKey = findItem(items, "cheatsheet.superKey");

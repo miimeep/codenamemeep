@@ -68,6 +68,11 @@ struct BarInputs {
     std::vector<const TrayItem*> trayUnpinned;
     bool trayAny = false;
     bool trayOverflowOpen = false;
+
+    // WeatherBar (bar.weather.enable): Weather.data's symbol and temperature.
+    bool weatherShown = false;
+    std::string weatherSymbol = "cloud";
+    std::string weatherTemp = "--°";
 };
 
 enum class UtilKind { ScreenSnip, ScreenRecord, ColorPicker, Keyboard, Mic, DarkMode, PerformanceProfile };
@@ -175,6 +180,13 @@ struct BarLayout {
     bool traySeparatorVisible = false;
     Rect traySeparator;
     Rect rightButton;
+    // WeatherBar in its BarGroup, at the far end of the right side's RTL row
+    // (after the filler), 4 px from the middle section.
+    bool weatherVisible = false;
+    Rect weatherGroup;   // the BarGroup (its background is 4 px shorter at each edge)
+    Rect weatherButton;  // the MouseArea
+    Rect weatherIcon;
+    Rect weatherText;
     std::vector<Indicator> indicators;
     // NotificationUnreadCount's notifPing: the dot, or the count in it.
     Rect notificationPing;
@@ -207,6 +219,7 @@ enum class BarRegion {
     TrayOverflow,
     TrayItem,  // index: in BarInputs::trayPinned
     KeyboardLayout,  // the layout code among the right button's indicators: the layout menu
+    Weather,         // WeatherBar: hover popup, right click refreshes
 };
 
 struct BarHit {

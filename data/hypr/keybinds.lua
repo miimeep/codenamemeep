@@ -50,6 +50,7 @@ end
 hl.bind("SUPER + Tab", shell("overviewWorkspacesToggle"), { description = "Shell: Toggle overview" })
 hl.bind("SUPER + V", shell("overviewClipboardToggle"), { description = "Utilities: Clipboard history >> clipboard" })
 hl.bind("SUPER + Period", shell("overviewEmojiToggle"), { description = "Utilities: Emoji >> clipboard" })
+hl.bind("CTRL + SUPER + P", shell("panelFamilyCycle"), { description = "Shell: Cycle panel family (ii / Windows-like waffle)" })
 hl.bind("SUPER + A", shell("sidebarLeftToggle"), { description = "Shell: Toggle left sidebar" })
 hl.bind("SUPER + ALT + A", shell("sidebarLeftToggleDetach"))
 hl.bind("SUPER + B", shell("sidebarLeftToggle"))

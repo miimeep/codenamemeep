@@ -24,6 +24,7 @@ class SettingsStore;
 enum class ResultIcon { None, Material, Text, System };
 
 struct LauncherResult {
+    std::string id;  // an app's desktop entry id
     std::string type;
     std::string name;
     std::string iconName;

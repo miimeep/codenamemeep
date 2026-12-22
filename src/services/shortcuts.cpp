@@ -21,6 +21,7 @@ const std::vector<ShortcutSpec>& portedShortcuts() {
         {"barToggle", "Toggles bar on press", A::Command, "bar toggle", nullptr},
         {"barOpen", "Opens bar on press", A::Command, "bar open", nullptr},
         {"barClose", "Closes bar on press", A::Command, "bar close", nullptr},
+        {"panelFamilyCycle", "Cycles panel family", A::Command, "panelFamily cycle", nullptr},
         {"sidebarLeftToggle", "Toggles left sidebar on press", A::Command, "sidebarLeft toggle", nullptr},
         {"sidebarLeftOpen", "Opens left sidebar on press", A::Command, "sidebarLeft open", nullptr},
         {"sidebarLeftClose", "Closes left sidebar on press", A::Command, "sidebarLeft close", nullptr},

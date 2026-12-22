@@ -275,6 +275,7 @@ std::vector<LauncherResult> LauncherSearch::appResults(const std::string& search
     for (int index : order) {
         const DesktopApp& app = (*apps_)[static_cast<size_t>(index)];
         LauncherResult r;
+        r.id = app.id;
         r.type = "App";
         r.name = app.name;
         r.iconName = app.icon;

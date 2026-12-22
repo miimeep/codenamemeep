@@ -92,6 +92,19 @@
 #include "services/dbusmenu.h"
 #include "services/tray.h"
 #include "services/wallpaper.h"
+#include "services/weather.h"
+#include "ui/panelview.h"
+#include "dock/dock.h"
+#include "background/widgets.h"
+#include "rightbar/quickpanel.h"
+#include "waffle/actioncenter.h"
+#include "waffle/kit.h"
+#include "waffle/notificationcenter.h"
+#include "waffle/startmenu.h"
+#include "waffle/taskbar.h"
+
+#include <langinfo.h>
+#include <strings.h>
 #include "settings/settings.h"
 #include "sidebar/anime.h"
 #include "sidebar/converter.h"
@@ -184,7 +197,7 @@ struct Output {
 };
 
 enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner, TrayPopup,
-                         ToolTip, TrayMenu, Overview, Region, HoverPopup, Osk, Session, Cheatsheet };
+                         ToolTip, TrayMenu, Overview, Region, HoverPopup, Osk, Session, Cheatsheet, Panel };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -299,6 +312,26 @@ struct SessionWindow : Surface {
     bool closed = false;
     bool keyboardFocus = false;
     std::unique_ptr<SessionView> view;
+};
+
+// A PanelView on a layer surface (ui/panelview.h): the dock, the background
+// widgets, the waffle family's panels. One per (id, output).
+enum class PanelId { Dock, ClockWidget, WeatherWidget, WaffleBar, StartMenu, ActionCenter, NotificationCenter };
+
+struct PanelWindow : Surface {
+    PanelWindow() : Surface(SurfaceKind::Panel) {}
+    PanelId id = PanelId::Dock;
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    std::unique_ptr<PanelView> view;
+    PanelLayer applied;
+    bool appliedOnce = false;
+    bool closed = false;
+    bool keyboardFocus = false;
+    hyprland_focus_grab_v1* grab = nullptr;
+    std::vector<wl_surface*> grabSurfaces;
+    std::unique_ptr<ChildProcess> job;  // background widgets: least_busy_region.py
+    std::string jobKey;                 // what it was run for
 };
 
 // Cheatsheet.qml's PanelWindow (quickshell:cheatsheet): the whole focused
@@ -875,6 +908,16 @@ struct App {
     std::optional<std::string> overviewPendingQuery;
     unsigned songRecSeen = 0;
     std::unique_ptr<SongRec> songRec;  // with its first toggle
+    std::unique_ptr<WeatherService> weather;  // while something shows the weather
+    std::vector<std::unique_ptr<PanelWindow>> panels;
+    uint64_t redrawSerial = 1;     // markRedraw(): something the panels show may have changed
+    uint64_t panelsSerial = 0;     // the last one syncPanels() took in
+    std::optional<bool> dockPinned;  // Dock.qml root.pinned (dock.pinnedOnStartup at first)
+    bool panelIconsLoaded = false;   // the icon resolver was made for a panel
+    // The waffle family: GlobalStates.searchOpen is its Start menu (ii's is the overview).
+    bool searchOpen = false;
+    std::optional<std::string> startPendingQuery;  // a prefix for the next Start
+    std::unique_ptr<WaffleKit> waffleKit;
     std::unique_ptr<Wifi> wifi;
     std::unique_ptr<Bluez> bluez;
     std::string bluetoothRestoredAdapter;  // the adapter the saved Powered state went to
@@ -907,11 +950,15 @@ struct App {
     long long timeKey = -1;
 };
 
+bool waffleFamily(const App& app);
+
 void redrawSidebarRight(App& app) {
     if (app.sidebarRight) app.sidebarRight->view->requestRedraw();
+    for (auto& panel : app.panels) panel->view->needsDraw = true;  // the waffle panels show the same state
 }
 
 void markRedraw(App& app) {
+    ++app.redrawSerial;
     for (auto& bar : app.bars) bar->needsDraw = true;
     if (app.sidebarLeft) app.sidebarLeft->needsDraw = true;
     if (app.overlay) app.overlay->markAllDirty();
@@ -969,6 +1016,13 @@ BarInputs inputsFor(const App& app, const BarWindow& bar) {
         in.trayUnpinned = split.unpinned;
         in.trayAny = !app.tray->items().empty();
         in.trayOverflowOpen = app.trayOverflowOpen && app.trayOverflowOutput == bar.output;
+    }
+    if (app.config.getBool("bar.weather.enable", false)) {
+        in.weatherShown = true;
+        if (app.weather && app.weather->data().valid) {
+            in.weatherSymbol = weatherSymbol(app.weather->data().wCode);
+            in.weatherTemp = app.weather->data().temp;
+        }
     }
     if (const MprisPlayer* player = app.mpris ? app.mpris->active() : nullptr) {
         // Media.qml's position Timer runs at resources.updateInterval, which
@@ -1274,7 +1328,7 @@ void destroyBarWindow(App& app, BarWindow& bar) {
 // Bar.qml Variants + LazyLoader: one window per allowed screen while
 // GlobalStates.barOpen && !GlobalStates.screenLocked.
 void syncBars(App& app) {
-    const bool active = app.barOpen && !app.screenLocked;
+    const bool active = app.barOpen && !app.screenLocked && !waffleFamily(app);  // waffle: its taskbar
     for (auto it = app.bars.begin(); it != app.bars.end();) {
         BarWindow& bar = **it;
         const bool keep = active && bar.output && screenAllowed(app.config, bar.output->name);
@@ -1460,6 +1514,42 @@ void updateWallpaper(App& app, WallpaperWindow& win, Clock::time_point now) {
 void destroyWallpaper(WallpaperWindow& win) {
     destroyWallpaperSurface(win);
     dropWallpaperDecode(win);
+}
+
+// shell.qml's panel families: "ii" (the default) or "waffle".
+bool waffleFamily(const App& app) {
+    return app.config.getString("panelFamily", "ii") == "waffle";
+}
+
+void redrawBackgroundWidgets(App& app);
+
+void weatherChanged(App& app) {
+    markRedraw(app);
+    redrawBackgroundWidgets(app);
+}
+
+// Weather.qml exists while something shows it: the bar's group (ii family)
+// or the background weather widget (ii family). The service and its curl go
+// with the last of them.
+void syncWeather(App& app, Clock::time_point now) {
+    const bool ii = !waffleFamily(app);
+    const bool active = ii && (app.config.getBool("bar.weather.enable", false)
+                               || app.config.getBool("background.widgets.weather.enable", false));
+    if (!active) {
+        if (app.weather) {
+            app.weather.reset();
+            weatherChanged(app);
+        }
+        return;
+    }
+    if (!app.weather) {
+        app.weather = std::make_unique<WeatherService>([&app] {
+            return formatDateTime(std::time(nullptr), app.config.getString("time.format", "hh:mm")) + " \u2022 "
+                 + formatDateTime(std::time(nullptr), app.config.getString("time.dateFormat", "ddd, dd/MM"));
+        });
+    }
+    app.weather->configure(WeatherConfig::read(app.config), true, now);
+    app.weather->tick(now);
 }
 
 // Variants over Quickshell.screens. Cheap when nothing changed, so it runs on
@@ -1747,7 +1837,7 @@ void destroySidebarLeft(App& app) {
 // Loader/visible semantics: the window exists only while open, and is
 // rebuilt when switching between attached and detached.
 void syncSidebarLeft(App& app) {
-    const bool wanted = app.sidebarLeftOpen;
+    const bool wanted = app.sidebarLeftOpen && !waffleFamily(app);  // waffle: the action centre instead
     if (app.sidebarLeft && (!wanted || app.sidebarLeft->detached != app.sidebarLeftState.detach)) {
         destroySidebarLeft(app);
     }
@@ -2897,6 +2987,233 @@ void drawSessionWindow(App& app) {
     win.view->needsDraw = false;
 }
 
+// ---------------------------------------------------------------- panels
+
+void panelLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<PanelWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    if (width != win.width || height != win.height || !win.configured) win.view->setSize(width, height);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void panelLayerClosed(void* data, zwlr_layer_surface_v1*) { static_cast<PanelWindow*>(data)->closed = true; }
+const zwlr_layer_surface_v1_listener kPanelLayerListener = {panelLayerConfigure, panelLayerClosed};
+
+void panelGrabCleared(void* data, hyprland_focus_grab_v1*) {
+    auto& win = *static_cast<PanelWindow*>(data);
+    hyprland_focus_grab_v1_destroy(win.grab);
+    win.grab = nullptr;
+    win.grabSurfaces.clear();
+    win.view->focusLost();
+    win.needsDraw = true;
+}
+const hyprland_focus_grab_v1_listener kPanelGrabListener = {panelGrabCleared};
+
+PanelWindow* findPanel(App& app, PanelId id, const Output* output = nullptr) {
+    for (auto& panel : app.panels) {
+        if (panel->id == id && (!output || panel->output == output)) return panel.get();
+    }
+    return nullptr;
+}
+
+zwlr_layer_shell_v1_layer layerValue(PanelLayer::Layer layer) {
+    switch (layer) {
+    case PanelLayer::Layer::Background: return ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND;
+    case PanelLayer::Layer::Bottom: return ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
+    case PanelLayer::Layer::Top: return ZWLR_LAYER_SHELL_V1_LAYER_TOP;
+    case PanelLayer::Layer::Overlay: return ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
+    }
+    return ZWLR_LAYER_SHELL_V1_LAYER_TOP;
+}
+
+void syncKeyboards(App& app);
+
+// Applies the view's layer-shell state when it changed; true if committed.
+bool applyPanelLayer(App& app, PanelWindow& win) {
+    const PanelLayer want = win.view->layer();
+    if (win.appliedOnce && want == win.applied) return false;
+    const PanelLayer old = win.applied;
+    if (win.appliedOnce && want.layer != old.layer
+        && zwlr_layer_surface_v1_get_version(win.layer) >= ZWLR_LAYER_SURFACE_V1_SET_LAYER_SINCE_VERSION) {
+        zwlr_layer_surface_v1_set_layer(win.layer, layerValue(want.layer));
+    }
+    if (!win.appliedOnce || want.anchor != old.anchor) zwlr_layer_surface_v1_set_anchor(win.layer, want.anchor);
+    if (!win.appliedOnce || want.width != old.width || want.height != old.height) {
+        zwlr_layer_surface_v1_set_size(win.layer, static_cast<uint32_t>(std::max(0, want.width)),
+                                       static_cast<uint32_t>(std::max(0, want.height)));
+    }
+    if (!win.appliedOnce || want.marginTop != old.marginTop || want.marginRight != old.marginRight
+        || want.marginBottom != old.marginBottom || want.marginLeft != old.marginLeft) {
+        zwlr_layer_surface_v1_set_margin(win.layer, want.marginTop, want.marginRight, want.marginBottom,
+                                         want.marginLeft);
+    }
+    if (!win.appliedOnce || want.exclusiveZone != old.exclusiveZone) {
+        zwlr_layer_surface_v1_set_exclusive_zone(win.layer, want.exclusiveZone);
+    }
+    if (!win.appliedOnce || want.keyboard != old.keyboard) {
+        uint32_t mode = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+        if (want.keyboard == PanelLayer::Keyboard::Exclusive) mode = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
+        if (want.keyboard == PanelLayer::Keyboard::OnDemand) mode = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND;
+        zwlr_layer_surface_v1_set_keyboard_interactivity(win.layer, mode);
+    }
+    if (!win.appliedOnce || want.inputEverywhere != old.inputEverywhere || want.input != old.input) {
+        if (want.inputEverywhere) {
+            wl_surface_set_input_region(win.surface, nullptr);
+        } else {
+            wl_region* region = wl_compositor_create_region(app.compositor);
+            for (const Rect& r : want.input) {
+                const auto x = static_cast<int32_t>(std::floor(r.x));
+                const auto y = static_cast<int32_t>(std::floor(r.y));
+                wl_region_add(region, x, y, static_cast<int32_t>(std::ceil(r.right())) - x,
+                              static_cast<int32_t>(std::ceil(r.bottom())) - y);
+            }
+            wl_surface_set_input_region(win.surface, region);
+            wl_region_destroy(region);
+        }
+    }
+    const bool keyboardChanged = !win.appliedOnce || want.keyboard != old.keyboard;
+    win.applied = want;
+    win.appliedOnce = true;
+    wl_surface_commit(win.surface);
+    if (keyboardChanged) syncKeyboards(app);
+    return true;
+}
+
+PanelWindow* createPanel(App& app, PanelId id, Output* output, std::unique_ptr<PanelView> view, const char* name) {
+    if (!app.layerShell || !view) return nullptr;
+    auto win = std::make_unique<PanelWindow>();
+    win->app = &app;
+    win->id = id;
+    win->output = output;
+    win->view = std::move(view);
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output ? output->output : nullptr,
+                                                       layerValue(win->view->layer().layer), name);
+    zwlr_layer_surface_v1_add_listener(win->layer, &kPanelLayerListener, win.get());
+    PanelWindow* raw = win.get();
+    app.panels.push_back(std::move(win));
+    applyPanelLayer(app, *raw);
+    return raw;
+}
+
+void destroyPanel(App& app, PanelWindow* win) {
+    const auto it = std::find_if(app.panels.begin(), app.panels.end(), [win](const auto& p) { return p.get() == win; });
+    if (it == app.panels.end()) return;
+    for (auto& seat : app.seats) {
+        if (seat->focus == win) seat->focus = nullptr;
+        if (seat->keyboardFocus == win) seat->keyboardFocus = nullptr;
+    }
+    win->view->closed();
+    // Other panels' grabs that include this surface (a taskbar) let go of it first.
+    for (auto& other : app.panels) {
+        auto& list = other->grabSurfaces;
+        const auto at = std::find(list.begin(), list.end(), win->surface);
+        if (other.get() == win || !other->grab || at == list.end()) continue;
+        hyprland_focus_grab_v1_remove_surface(other->grab, win->surface);
+        hyprland_focus_grab_v1_commit(other->grab);
+        list.erase(at);
+    }
+    if (win->grab) hyprland_focus_grab_v1_destroy(win->grab);
+    if (win->frame) wl_callback_destroy(win->frame);
+    if (win->layer) zwlr_layer_surface_v1_destroy(win->layer);
+    win->buffers.clear();
+    if (win->surface) wl_surface_destroy(win->surface);
+    const bool keyboard = win->applied.keyboard != PanelLayer::Keyboard::None;
+    app.panels.erase(it);
+    if (keyboard) syncKeyboards(app);
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// Panels with a focus grab: the panel itself, plus the waffle taskbars so
+// that clicking their buttons toggles instead of dismissing first.
+void syncPanelGrabs(App& app) {
+    for (auto& panel : app.panels) {
+        PanelWindow& win = *panel;
+        if (!win.applied.focusGrab || !win.configured || !app.focusGrabManager) {
+            if (win.grab) {
+                hyprland_focus_grab_v1_destroy(win.grab);
+                win.grab = nullptr;
+                win.grabSurfaces.clear();
+            }
+            continue;
+        }
+        std::vector<wl_surface*> desired{win.surface};
+        for (auto& other : app.panels) {
+            if (other->id == PanelId::WaffleBar && other->surface) desired.push_back(other->surface);
+        }
+        if (win.grab && desired == win.grabSurfaces) continue;
+        if (!win.grab) {
+            win.grab = hyprland_focus_grab_manager_v1_create_grab(app.focusGrabManager);
+            hyprland_focus_grab_v1_add_listener(win.grab, &kPanelGrabListener, &win);
+            win.grabSurfaces.clear();
+        }
+        for (wl_surface* s : win.grabSurfaces) {
+            if (std::find(desired.begin(), desired.end(), s) == desired.end()) hyprland_focus_grab_v1_remove_surface(win.grab, s);
+        }
+        for (wl_surface* s : desired) {
+            if (std::find(win.grabSurfaces.begin(), win.grabSurfaces.end(), s) == win.grabSurfaces.end()) {
+                hyprland_focus_grab_v1_add_surface(win.grab, s);
+            }
+        }
+        hyprland_focus_grab_v1_commit(win.grab);
+        win.grabSurfaces = std::move(desired);
+    }
+}
+
+void drawPanel(App& app, PanelWindow& win, Clock::time_point now) {
+    applyPanelLayer(app, win);
+    if (win.view->needsDraw || win.view->timeoutMs(now) == 0) win.needsDraw = true;
+    if (!win.needsDraw || !win.configured || win.frame || win.width == 0 || win.height == 0) return;
+    const int32_t scale = win.output ? std::max(1, win.output->scale) : 1;
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    win.view->needsDraw = false;
+    win.view->draw(cr, now);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+}
+
+void drawPanels(App& app, Clock::time_point now) {
+    for (size_t i = 0; i < app.panels.size(); ++i) drawPanel(app, *app.panels[i], now);
+    syncPanelGrabs(app);
+    if (app.panelIconsLoaded) {
+        app.panelIconsLoaded = false;
+        dropIconResolver(app);
+    }
+}
+
+int panelsTimeoutMs(const App& app, Clock::time_point now) {
+    int timeout = -1;
+    for (const auto& panel : app.panels) {
+        if (panel->frame) continue;  // the frame callback wakes us
+        const int t = panel->view->needsDraw ? 0 : panel->view->timeoutMs(now);
+        if (t >= 0 && (timeout < 0 || t < timeout)) timeout = t;
+    }
+    return timeout;
+}
+
 // ---------------------------------------------------------------- cheatsheet
 
 void cheatsheetLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
@@ -3017,6 +3334,7 @@ HoverPopupContent hoverPopupContent(App& app, HoverPopupKind kind) {
         todo.load();
         return clockPopupContent(std::time(nullptr), readUptimeSeconds(), todo.list(), app.translation);
     }
+    case HoverPopupKind::Weather:  // layoutWeatherPopup
     case HoverPopupKind::None: break;
     }
     return {};
@@ -3037,8 +3355,13 @@ void syncHoverPopup(App& app) {
     if (app.hoverPopup && app.hoverPopup->kind == app.barHover && now - app.hoverPopup->builtAt < std::chrono::seconds(1)) {
         return;
     }
-    const HoverPopupContent content = hoverPopupContent(app, app.barHover);
-    HoverPopupLayout layout = layoutHoverPopup(content, app.theme, app.renderer->textMeasurer());
+    HoverPopupLayout layout;
+    if (app.barHover == HoverPopupKind::Weather) {
+        layout = layoutWeatherPopup(app.weather ? app.weather->data() : WeatherData{}, app.theme,
+                                    app.renderer->textMeasurer(), app.translation);
+    } else {
+        layout = layoutHoverPopup(hoverPopupContent(app, app.barHover), app.theme, app.renderer->textMeasurer());
+    }
     std::string texts;
     for (const PopupOp& op : layout.ops) texts += op.text + '\x1f';
     const auto w = static_cast<uint32_t>(std::ceil(layout.windowWidth));
@@ -3592,6 +3915,9 @@ void barPopupHover(App& app, BarWindow& bar) {
         } else if (hit.region == BarRegion::Clock) {
             kind = HoverPopupKind::Clock;
             target = layout.clock;
+        } else if (hit.region == BarRegion::Weather) {
+            kind = HoverPopupKind::Weather;
+            target = layout.weatherButton;
         }
     }
     if (kind == HoverPopupKind::None && app.barHoverOutput != bar.output) return;  // another bar's hover
@@ -3966,6 +4292,14 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
                 app.sidebarRightOpen = !app.sidebarRightOpen;
             }
             break;
+        case BarRegion::Weather:
+            // WeatherBar: a right press refreshes (and is passed on); a left one is swallowed.
+            if (button == BTN_RIGHT && app.weather) {
+                app.weather->refresh(Clock::now());
+                spawnDetached({"notify-send", app.translation.tr("Weather"),
+                               app.translation.tr("Refreshing (manually triggered)"), "-a", "Shell"});
+            }
+            break;
         case BarRegion::KeyboardLayout:
             // The layout menu; right click still opens the sidebar.
             if (button == BTN_LEFT) {
@@ -4058,6 +4392,7 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
         case BarRegion::RightSide:
         case BarRegion::RightSidebarButton:
         case BarRegion::KeyboardLayout:
+        case BarRegion::Weather:
         case BarRegion::TrayOverflow:  // the tray takes no wheel: barRightSideMouseArea's
         case BarRegion::TrayItem:
             changeVolume(app, delta < 0);
@@ -4085,6 +4420,7 @@ void trackBarScroll(App& app, BarWindow& bar) {
         const BarHit hit = hitTestBar(layoutFor(app, bar, inputsFor(app, bar)), bar.pointerX, bar.pointerY);
         if (hit.region == BarRegion::RightSide || hit.region == BarRegion::RightSidebarButton
             || hit.region == BarRegion::KeyboardLayout || hit.region == BarRegion::TrayOverflow
+            || hit.region == BarRegion::Weather
             || hit.region == BarRegion::TrayItem) {
             return;
         }
@@ -4913,14 +5249,9 @@ void ensureBluez(App& app) {
     app.bluez->open();
 }
 
-void createSidebarRight(App& app) {
-    // PanelWindow without a screen: the focused output.
-    Output* output = nullptr;
-    const std::string focused = focusedMonitorName(app);
-    for (auto& o : app.outputs) {
-        if (o->done && (!output || o->name == focused)) output = o.get();
-    }
-    if (!output) return;
+// What the right sidebar's parts need, for a window on `output`; also the
+// waffle action centre's toggles.
+RightEnv rightEnv(App& app, const Output& output) {
     const auto changed = [&app] { redrawSidebarRight(app); };
     if (!app.wifi) {
         app.wifi = std::make_unique<Wifi>(changed);
@@ -4930,11 +5261,10 @@ void createSidebarRight(App& app) {
     }
     app.wifi->refresh();
     ensureBluez(app);
-    app.notifications->setSidebarOpen(true);
 
     RightEnv env{app.theme, app.translation, app.config, app.persistent, app.network, app.bluetooth, app.audio, app.oskOpen,
                  app.idle, *app.nightLight, *app.brightness, *app.notifications, *app.wifi, *app.bluez, *app.toggles,
-                 output->name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
+                 output.name, app.paths.iconsDir(), app.systemInfo.distroIcon, riceShellDir(app),
                  {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, app.paths.home,
                  app.paths.stateDir() / "user" / "todo.json", app.timer.get()};
     env.close = [&app] { app.sidebarRightOpen = false; };
@@ -4964,6 +5294,19 @@ void createSidebarRight(App& app) {
         app.pasteTarget = PasteTarget::SidebarRight;
         requestPaste(app);
     };
+    return env;
+}
+
+void createSidebarRight(App& app) {
+    // PanelWindow without a screen: the focused output.
+    Output* output = nullptr;
+    const std::string focused = focusedMonitorName(app);
+    for (auto& o : app.outputs) {
+        if (o->done && (!output || o->name == focused)) output = o.get();
+    }
+    if (!output) return;
+    RightEnv env = rightEnv(app, *output);
+    app.notifications->setSidebarOpen(true);
 
     auto win = std::make_unique<SidebarRightWindow>();
     win->app = &app;
@@ -4986,9 +5329,10 @@ void createSidebarRight(App& app) {
 void syncSidebarRight(App& app, Clock::time_point now) {
     if (app.sidebarRight && app.sidebarRight->closed) app.sidebarRightOpen = false;
     const bool was = app.sidebarRight != nullptr;
-    if (was && !app.sidebarRightOpen) destroySidebarRight(app);
-    if (app.sidebarRightOpen && !app.sidebarRight) createSidebarRight(app);
-    if (!app.sidebarRight) app.sidebarRightOpen = false;
+    const bool waffle = waffleFamily(app);  // the notification centre instead
+    if (was && (!app.sidebarRightOpen || waffle)) destroySidebarRight(app);
+    if (app.sidebarRightOpen && !waffle && !app.sidebarRight) createSidebarRight(app);
+    if (!app.sidebarRight && !waffle) app.sidebarRightOpen = false;
     if (was != (app.sidebarRight != nullptr)) markRedraw(app);  // the bar button's toggled look
     if (app.nightLight->generation() != app.nightLightSeen) {
         app.nightLightSeen = app.nightLight->generation();
@@ -5141,6 +5485,7 @@ void destroyOverview(App& app) {
 // it is drawn at; the buffer goes with the frame.
 struct PreviewCapture {
     App* app = nullptr;
+    const PanelWindow* panel = nullptr;  // for that panel (the dock, the taskbar), not the overview
     hyprland_toplevel_export_frame_v1* frame = nullptr;
     std::string address;
     int targetW = 1;
@@ -5275,7 +5620,18 @@ void finishPreview(App& app, cairo_surface_t* result) {
     const std::string address = app.previewCapture->address;
     const int w = app.previewCapture->targetW;
     const int h = app.previewCapture->targetH;
+    const PanelWindow* panel = app.previewCapture->panel;
     destroyPreviewCapture(app);
+    if (panel) {
+        const auto it = std::find_if(app.panels.begin(), app.panels.end(), [panel](const auto& p) { return p.get() == panel; });
+        if (it != app.panels.end()) {
+            (*it)->view->setPreview(address, result);
+            (*it)->needsDraw = true;
+        } else if (result) {
+            cairo_surface_destroy(result);
+        }
+        return;
+    }
     if (app.overview) {
         OverviewWindow::Preview& p = app.overview->previews[address];
         if (p.surface) cairo_surface_destroy(p.surface);
@@ -5443,6 +5799,15 @@ void createOverview(App& app) {
 
 // overviewScope.toggleClipboard / toggleEmojis
 void toggleOverviewQuery(App& app, const std::string& prefix) {
+    if (waffleFamily(app)) {  // WaffleStartMenu: Start with the prefix typed
+        if (app.searchOpen) {
+            app.searchOpen = false;
+        } else {
+            app.startPendingQuery = prefix;
+            app.searchOpen = true;
+        }
+        return;
+    }
     if (app.overviewOpen && app.overviewKeepSearch) {
         app.overviewOpen = false;
         return;
@@ -5974,6 +6339,9 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     for (auto& bar : app.bars) {
         if (bar->surface == surface) return bar.get();
     }
+    for (auto& panel : app.panels) {
+        if (panel->surface == surface) return panel.get();
+    }
     if (app.sidebarLeft && app.sidebarLeft->surface == surface) return app.sidebarLeft.get();
     if (app.settings && app.settings->surface == surface) return app.settings.get();
     if (app.media && app.media->surface == surface) return app.media.get();
@@ -6013,6 +6381,12 @@ void enterOffset(App& app, Surface& target, wl_surface* surface) {
 }
 
 void pointerMoved(App& app, Surface& target) {
+    if (target.kind == SurfaceKind::Panel) {
+        PanelView& view = *static_cast<PanelWindow&>(target).view;
+        if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
+        else view.pointerLeave();
+        return;
+    }
     if (target.kind == SurfaceKind::Settings) {
         auto& win = static_cast<SettingsSurface&>(target);
         if (target.pointerInside) win.window->pointerMotion(target.pointerX, target.pointerY);
@@ -6133,6 +6507,12 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
     Surface& target = *seat.focus;
     const bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
     target.pointerPressed = pressed;
+    if (target.kind == SurfaceKind::Panel) {
+        PanelView& view = *static_cast<PanelWindow&>(target).view;
+        if (pressed) view.press(target.pointerX, target.pointerY, button);
+        else view.release(target.pointerX, target.pointerY, button);
+        return;
+    }
     if (target.kind == SurfaceKind::Bar) {
         auto& bar = static_cast<BarWindow&>(target);
         if (button == BTN_LEFT) {
@@ -6228,6 +6608,10 @@ void pointerFrame(void* data, wl_pointer*) {
     const double steps = focus->axisDiscrete;
     const double stepsX = focus->axisDiscreteX;
     focus->axisAccumulator = focus->axisAccumulatorX = focus->axisDiscrete = focus->axisDiscreteX = 0;
+    if (focus->kind == SurfaceKind::Panel) {
+        static_cast<PanelWindow&>(*focus).view->scroll(deltaX, delta, steps != 0 ? steps : stepsX);
+        return;
+    }
     if (focus->kind == SurfaceKind::Bar) {
         if (delta != 0) handleScroll(*seat.app, static_cast<BarWindow&>(*focus), delta);
         markRedraw(*seat.app);
@@ -6321,6 +6705,10 @@ void keyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint3
 }
 
 void setSidebarKeyboardFocus(Surface* target, bool focused) {
+    if (target && target->kind == SurfaceKind::Panel) {
+        static_cast<PanelWindow*>(target)->keyboardFocus = focused;
+        return;
+    }
     if (target && target->kind == SurfaceKind::Session) {
         static_cast<SessionWindow*>(target)->keyboardFocus = focused;
         return;
@@ -6375,6 +6763,11 @@ void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
 
 // Focused item first (the Anime TextArea and page), then the sidebar's keys.
 void sidebarKey(Seat& seat, uint32_t key) {
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Panel) {
+        static_cast<PanelWindow&>(*seat.keyboardFocus)
+            .view->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
+        return;
+    }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Cheatsheet) {
         static_cast<CheatsheetWindow&>(*seat.keyboardFocus).view->key(seat.xkb->keysym(key));
         return;
@@ -6691,7 +7084,10 @@ void syncKeyboards(App& app) {
     const bool wanted = app.sidebarLeft != nullptr || app.sidebarRight != nullptr || app.settings != nullptr
                      || app.session != nullptr || app.cheatsheet != nullptr
                      || app.overview != nullptr || !app.regions.empty()
-                     || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
+                     || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None)
+                     || std::any_of(app.panels.begin(), app.panels.end(), [](const auto& panel) {
+                            return panel->applied.keyboard != PanelLayer::Keyboard::None;
+                        });
     for (auto& seat : app.seats) {
         const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
         if (wanted && can && !seat->keyboard) {
@@ -6845,6 +7241,640 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
 }
 
 const wl_registry_listener kRegistryListener = {registryGlobal, registryRemove};
+
+// ---------------------------------------------------------------- dock
+
+// The logical size of a screen.
+std::pair<double, double> logicalOutputSize(const Output& output) {
+    const bool rotated = (output.transform & 1) != 0;
+    const int scale = std::max(1, output.scale);
+    return {static_cast<double>(rotated ? output.modeHeight : output.modeWidth) / scale,
+            static_cast<double>(rotated ? output.modeWidth : output.modeHeight) / scale};
+}
+
+std::vector<std::string> configStrings(const App& app, std::string_view key) {
+    std::vector<std::string> out;
+    if (const auto* list = app.config.find(key); list && list->is_array()) {
+        for (const auto& item : *list) {
+            if (item.is_string()) out.push_back(item.get<std::string>());
+        }
+    }
+    return out;
+}
+
+// A picture of an app icon for the panels: AppSearch.guessIcon, then
+// Quickshell.iconPath(name, "image-missing").
+cairo_surface_t* loadAppIcon(App& app, const std::string& appId, int pixels) {
+    app.panelIconsLoaded = true;
+    AppIconResolver& icons = iconResolver(app);
+    const std::string name = icons.guessIcon(appId);
+    const auto file = icons.iconPath(name, pixels);
+    if (!file) return nullptr;
+    return loadIconSurface(*file, pixels, app.paths.cacheHome / "codenamemeep" / "icons", icons.svgStyle());
+}
+
+// desktopEntry.execute() for a window class (DesktopEntries.heuristicLookup).
+void launchAppId(App& app, const std::string& appId) {
+    const std::string id = iconResolver(app).desktopId(appId);
+    app.panelIconsLoaded = true;
+    if (id.empty()) return;
+    const std::vector<DesktopApp> apps = loadDesktopApps(xdgDataDirs(app.paths.home), environmentLocale());
+    for (const DesktopApp& entry : apps) {
+        if (entry.id != id || entry.command.empty()) continue;
+        if (entry.runInTerminal) {
+            const std::string terminal = app.config.getString("apps.terminal", "kitty -1");
+            std::string joined;
+            for (const std::string& arg : entry.command) joined += (joined.empty() ? "" : " ") + arg;
+            spawnDetached({"bash", "-c", terminal + " -e '" + shellSingleQuoteEscape(joined) + "'"});
+        } else {
+            spawnDetached(entry.command, entry.workingDirectory);
+        }
+        return;
+    }
+}
+
+// TaskbarApps.togglePin
+void togglePinnedApp(App& app, std::string_view key, const std::string& appId) {
+    std::vector<std::string> pinned = configStrings(app, key);
+    const auto it = std::find_if(pinned.begin(), pinned.end(), [&](const std::string& p) {
+        std::string a = p, b = appId;
+        std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return a == b;
+    });
+    if (it != pinned.end()) pinned.erase(it);
+    else pinned.push_back(appId);
+    app.config.set(key, nlohmann::json(pinned));
+    configChanged(app);
+}
+
+std::vector<TaskbarApp> currentTaskbarApps(const App& app) {
+    const std::string active = app.hypr.activeWindow ? app.hypr.activeWindow->address : std::string();
+    return taskbarApps(configStrings(app, "dock.pinnedApps"), configStrings(app, "dock.ignoredAppRegexes"),
+                       app.hypr.windows, active);
+}
+
+std::unique_ptr<DockView> makeDock(App& app, const Output& output) {
+    if (!app.dockPinned) app.dockPinned = app.config.getBool("dock.pinnedOnStartup", false);
+    DockView::Env env{app.theme, app.renderer->textMeasurer(), app.translation, {}, {}, {}, {}, {}, {}, {}};
+    env.loadIcon = [&app](const std::string& id, int pixels) { return loadAppIcon(app, id, pixels); };
+    env.focusWindow = [&app](const std::string& address) {
+        hyprlandDispatch(app.paths.runtimeDir, "hl.dsp.focus({window = \"address:" + address + "\"})");
+    };
+    env.closeWindow = [&app](const std::string& address) {
+        hyprlandDispatch(app.paths.runtimeDir, "hl.dsp.window.close({window = \"address:" + address + "\"})");
+    };
+    env.launch = [&app](const std::string& id) { launchAppId(app, id); };
+    env.togglePin = [&app](const std::string& id) { togglePinnedApp(app, "dock.pinnedApps", id); };
+    env.toggleOverview = [&app] { app.overviewOpen = !app.overviewOpen; };
+    env.setPinned = [&app](bool pinned) {
+        app.dockPinned = pinned;
+        ++app.redrawSerial;
+    };
+    auto view = std::make_unique<DockView>(std::move(env), DockConfig::read(app.config), *app.dockPinned, output.scale);
+    view->setScreenWidth(logicalOutputSize(output).first);
+    view->setApps(currentTaskbarApps(app));
+    view->setNothingFocused(!app.hypr.activeWindow);
+    return view;
+}
+
+// One window snapshot at a time, shared with the overview's previews.
+void startPanelPreview(App& app) {
+    if (app.previewCapture || !app.toplevelExport) return;
+    for (auto& panel : app.panels) {
+        const PreviewRequest want = panel->view->wantedPreview();
+        if (want.address.empty()) continue;
+        const unsigned long handle = std::strtoul(want.address.c_str(), nullptr, 16);
+        if (handle == 0) {
+            panel->view->setPreview(want.address, nullptr);
+            continue;
+        }
+        auto capture = std::make_unique<PreviewCapture>();
+        capture->app = &app;
+        capture->panel = panel.get();
+        capture->address = want.address;
+        capture->targetW = std::max(1, want.width);
+        capture->targetH = std::max(1, want.height);
+        capture->frame = hyprland_toplevel_export_manager_v1_capture_toplevel(app.toplevelExport, 0,
+                                                                             static_cast<uint32_t>(handle));
+        hyprland_toplevel_export_frame_v1_add_listener(capture->frame, &kPreviewListener, capture.get());
+        app.previewCapture = std::move(capture);
+        return;
+    }
+}
+
+void syncDocks(App& app, bool changed) {
+    const bool active = !waffleFamily(app) && app.config.getBool("dock.enable", false) && !app.screenLocked;
+    for (size_t i = app.panels.size(); i-- > 0;) {
+        PanelWindow* win = app.panels[i].get();
+        if (win->id != PanelId::Dock) continue;
+        const bool keep = active && win->output && win->output->done && !win->closed;
+        if (!keep) destroyPanel(app, win);
+    }
+    if (!active) return;
+    for (auto& output : app.outputs) {
+        if (!output->done) continue;
+        PanelWindow* win = findPanel(app, PanelId::Dock, output.get());
+        if (!win) {
+            createPanel(app, PanelId::Dock, output.get(), makeDock(app, *output), "quickshell:dock");
+            continue;
+        }
+        auto& view = static_cast<DockView&>(*win->view);
+        view.setScale(output->scale);
+        view.setScreenWidth(logicalOutputSize(*output).first);
+        if (changed) {
+            view.setConfig(DockConfig::read(app.config));
+            view.setPinned(app.dockPinned.value_or(false));
+            view.setApps(currentTaskbarApps(app));
+            view.setNothingFocused(!app.hypr.activeWindow);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- background widgets
+
+void redrawBackgroundWidgets(App& app) {
+    for (auto& panel : app.panels) {
+        if (panel->id != PanelId::WeatherWidget) continue;
+        const WeatherData data = app.weather ? app.weather->data() : WeatherData{};
+        static_cast<WeatherWidgetView&>(*panel->view).setWeather(data.temp, weatherSymbol(data.wCode));
+        panel->needsDraw = true;
+    }
+}
+
+// AbstractBackgroundWidget.wallpaperPath: the thumbnail of a video.
+std::string widgetWallpaperPath(const App& app) {
+    const std::string path = app.config.getString("background.wallpaperPath");
+    for (const char* ext : {".mp4", ".webm", ".mkv", ".avi", ".mov"}) {
+        const std::string e = ext;
+        if (path.size() >= e.size() && path.compare(path.size() - e.size(), e.size(), e) == 0) {
+            return app.config.getString("background.thumbnailPath");
+        }
+    }
+    return path;
+}
+
+// leastBusyRegionProc, again whenever the wallpaper, the screen or the
+// strategy changed.
+void syncWidgetRegion(App& app, PanelWindow& win, const std::string& strategy) {
+    auto& view = static_cast<BackgroundWidgetView&>(*win.view);
+    if (!view.needsRegion()) {
+        win.job.reset();
+        win.jobKey.clear();
+        return;
+    }
+    const auto [w, h] = logicalOutputSize(*win.output);
+    const std::string wallpaper = widgetWallpaperPath(app);
+    const std::string key = strategy + '\n' + wallpaper + '\n' + std::to_string(std::lround(w)) + 'x'
+                            + std::to_string(std::lround(h));
+    if (key == win.jobKey || wallpaper.empty()) return;
+    win.jobKey = key;
+    std::vector<std::string> argv = {
+        (riceShellDir(app) / "scripts" / "images" / "least-busy-region-venv.sh").string(),
+        "--screen-width", std::to_string(std::lround(w)), "--screen-height", std::to_string(std::lround(h)),
+        "--width", "300", "--height", "300", "--horizontal-padding", "200", "--vertical-padding", "200", wallpaper};
+    if (strategy == "mostBusy") argv.push_back("--busiest");
+    win.job = std::make_unique<ChildProcess>();
+    if (!win.job->start(argv, true)) win.job.reset();
+}
+
+std::unique_ptr<BackgroundWidgetView> makeBackgroundWidget(App& app, PanelId id) {
+    BackgroundWidgetView::Env env{app.theme, app.renderer->textMeasurer(), app.translation, {}};
+    const std::string key = id == PanelId::ClockWidget ? "background.widgets.clock." : "background.widgets.weather.";
+    env.savePosition = [&app, key](double x, double y) {
+        app.config.set(key + "x", std::round(x));
+        app.config.set(key + "y", std::round(y));
+        configChanged(app);
+    };
+    if (id == PanelId::ClockWidget) {
+        return std::make_unique<ClockWidgetView>(std::move(env), ClockWidgetConfig::read(app.config));
+    }
+    auto view = std::make_unique<WeatherWidgetView>(std::move(env), WeatherWidgetConfig::read(app.config));
+    const WeatherData data = app.weather ? app.weather->data() : WeatherData{};
+    view->setWeather(data.temp, weatherSymbol(data.wCode));
+    return view;
+}
+
+void syncBackgroundWidgets(App& app, bool changed, Clock::time_point) {
+    const bool ii = !waffleFamily(app);
+    const ClockWidgetConfig clock = ClockWidgetConfig::read(app.config);
+    const WeatherWidgetConfig weather = WeatherWidgetConfig::read(app.config);
+    const auto wanted = [&](PanelId id) {
+        if (!ii || app.screenLocked) return false;
+        return id == PanelId::ClockWidget ? clock.shown() : weather.enable;
+    };
+    for (size_t i = app.panels.size(); i-- > 0;) {
+        PanelWindow* win = app.panels[i].get();
+        if (win->id != PanelId::ClockWidget && win->id != PanelId::WeatherWidget) continue;
+        if (!wanted(win->id) || !win->output || !win->output->done || win->closed) destroyPanel(app, win);
+    }
+    for (PanelId id : {PanelId::ClockWidget, PanelId::WeatherWidget}) {
+        if (!wanted(id)) continue;
+        for (auto& output : app.outputs) {
+            if (!output->done) continue;
+            PanelWindow* win = findPanel(app, id, output.get());
+            if (!win) {
+                auto view = makeBackgroundWidget(app, id);
+                const auto [w, h] = logicalOutputSize(*output);
+                view->setScreen(w, h);
+                win = createPanel(app, id, output.get(), std::move(view), "quickshell:backgroundWidget");
+                if (!win) continue;
+            }
+            auto& view = static_cast<BackgroundWidgetView&>(*win->view);
+            const auto [w, h] = logicalOutputSize(*output);
+            view.setScreen(w, h);
+            if (changed) {
+                if (id == PanelId::ClockWidget) static_cast<ClockWidgetView&>(view).setConfig(clock);
+                else static_cast<WeatherWidgetView&>(view).setConfig(weather);
+            }
+            syncWidgetRegion(app, *win, id == PanelId::ClockWidget ? clock.placement : weather.placement);
+        }
+    }
+}
+
+// The jobs' output: the widget's place and the wallpaper's colour there.
+void widgetJobDone(PanelWindow& win) {
+    const std::string output = win.job->takeOutput();
+    const bool ok = win.job->exitCode() == 0;
+    win.job.reset();
+    if (!ok) return;
+    if (const auto region = parseRegionJson(output)) {
+        static_cast<BackgroundWidgetView&>(*win.view).setRegion(*region);
+        win.needsDraw = true;
+    }
+}
+
+// ---------------------------------------------------------------- waffle
+
+// Qt.locale().firstDayOfWeek: glibc's week-1stday is a Sunday (19971130) for
+// every locale it ships, so first_weekday counts from Sunday = 1.
+int firstDayOfWeek() {
+    const char* first = nl_langinfo(_NL_TIME_FIRST_WEEKDAY);
+    const int day = first ? static_cast<unsigned char>(*first) : 2;
+    return ((day - 1) % 7 + 7) % 7;
+}
+
+
+// The waffle family's shared looks and icons: there while any of its panels is.
+WaffleKit& waffleKit(App& app) {
+    if (!app.waffleKit) {
+        app.waffleKit = std::make_unique<WaffleKit>(
+            app.theme, app.renderer->textMeasurer(), app.translation, app.config, app.paths.iconsDir(),
+            [&app](const std::string& name, int pixels) { return loadAppIcon(app, name, pixels); });
+    }
+    return *app.waffleKit;
+}
+
+bool anyWafflePanel(const App& app) {
+    return std::any_of(app.panels.begin(), app.panels.end(), [](const auto& p) {
+        return p->id == PanelId::WaffleBar || p->id == PanelId::StartMenu || p->id == PanelId::ActionCenter ||
+               p->id == PanelId::NotificationCenter;
+    });
+}
+
+// Config.options.apps[key] through bash, as the waffle menus run them.
+void runConfigApp(App& app, const std::string& key) {
+    static const std::map<std::string, std::string> fallback = {
+        {"terminal", "kitty -1"}, {"taskManager", "plasma-systemmonitor --page-name Processes"},
+        {"network", "kitty -1 fish -c nmtui"}, {"bluetooth", "kcmshell6 kcm_bluetooth"},
+        {"volumeMixer", "pavucontrol-qt"}, {"fileManager", "dolphin"}};
+    const auto it = fallback.find(key);
+    const std::string command = app.config.getString("apps." + key, it != fallback.end() ? it->second : "");
+    if (!command.empty()) spawnDetached({"bash", "-c", command});
+}
+
+WaffleAppInfo waffleAppInfo(App& app, const std::string& appId) {
+    WaffleAppInfo info;
+    const std::string id = iconResolver(app).desktopId(appId);
+    app.panelIconsLoaded = true;
+    info.launch = [&app, appId] { launchAppId(app, appId); };
+    if (id.empty()) return info;
+    for (const DesktopApp& entry : loadDesktopApps(xdgDataDirs(app.paths.home), environmentLocale())) {
+        if (entry.id != id) continue;
+        info.name = entry.name;
+        info.icon = entry.icon;
+        for (const DesktopAction& action : entry.actions) {
+            const std::vector<std::string> command = action.command;
+            const std::string dir = entry.workingDirectory;
+            info.actions.push_back({action.name, action.icon.empty() ? entry.icon : action.icon,
+                                    [command, dir] { if (!command.empty()) spawnDetached(command, dir); }});
+        }
+        break;
+    }
+    return info;
+}
+
+WaffleBarState waffleBarState(App& app) {
+    WaffleBarState s;
+    for (TaskbarApp& a : currentTaskbarApps(app)) {
+        if (!a.separator) s.apps.push_back(std::move(a));
+    }
+    const std::time_t now = app.now ? app.now : std::time(nullptr);
+    s.time = formatDateTime(now, app.config.getString("time.format", "hh:mm"));
+    s.date = formatDateTime(now, app.config.getString("time.dateFormat", "ddd, dd/MM"));
+    s.tooltipDate = formatDateTime(now, "dddd, MMMM d, yyyy");
+    s.silent = app.notifications && app.notifications->silent();
+    s.network = app.network;
+    s.audio = app.audio;
+    s.battery = app.battery;
+    s.startOpen = app.searchOpen;
+    s.actionCenterOpen = app.sidebarLeftOpen;
+    s.notificationCenterOpen = app.sidebarRightOpen;
+    s.overviewOpen = app.overviewOpen;
+    if (app.tray) {
+        const TraySplit split = traySplit(app);
+        s.trayPinned = split.pinned;
+        s.trayUnpinned = split.unpinned;
+    }
+    return s;
+}
+
+std::unique_ptr<WaffleBarView> makeWaffleBar(App& app) {
+    WaffleBarView::Env env;
+    env.toggleStart = [&app] { app.searchOpen = !app.searchOpen; ++app.redrawSerial; };
+    env.toggleOverview = [&app] { app.overviewOpen = !app.overviewOpen; ++app.redrawSerial; };
+    env.toggleActionCenter = [&app] { app.sidebarLeftOpen = !app.sidebarLeftOpen; ++app.redrawSerial; };
+    env.toggleNotificationCenter = [&app] { app.sidebarRightOpen = !app.sidebarRightOpen; ++app.redrawSerial; };
+    env.focusWindow = [&app](const std::string& address) {
+        hyprlandDispatch(app.paths.runtimeDir, "hl.dsp.focus({window = \"address:" + address + "\"})");
+    };
+    env.closeWindow = [&app](const std::string& address) {
+        hyprlandDispatch(app.paths.runtimeDir, "hl.dsp.window.close({window = \"address:" + address + "\"})");
+    };
+    env.togglePin = [&app](const std::string& id) { togglePinnedApp(app, "dock.pinnedApps", id); };
+    env.appInfo = [&app](const std::string& id) { return waffleAppInfo(app, id); };
+    env.runConfigApp = [&app](const std::string& key) { runConfigApp(app, key); };
+    env.openSettings = [&app] {
+        if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
+    };
+    env.openFiles = [&app] { runConfigApp(app, "fileManager"); };
+    env.volumeStep = [&app](int steps) {
+        setVolume(app, true, std::clamp(app.audio.sinkVolume + steps * 0.05, 0.0, 1.0));
+    };
+    env.trayIcon = [&app](const TrayItem& item, int pixels) -> cairo_surface_t* {
+        TrayIcons* icons = trayIcons(app);
+        return icons ? icons->get(item, pixels, trayTint(app)) : nullptr;
+    };
+    env.trayClick = [&app](const TrayItem& item, uint32_t button) {
+        if (!app.tray) return;
+        if (button == BTN_LEFT) app.tray->activate(item.key(), 0, 0);
+        else if (button == BTN_MIDDLE) app.tray->secondaryActivate(item.key(), 0, 0);
+    };
+    env.trayTitle = [](const TrayItem& item) { return item.tooltipTitle.empty() ? item.title : item.tooltipTitle; };
+    auto view = std::make_unique<WaffleBarView>(waffleKit(app), std::move(env));
+    view->setState(waffleBarState(app));
+    return view;
+}
+
+std::unique_ptr<StartMenuView> makeStartMenu(App& app, const Output& output) {
+    StartMenuView::Env env;
+    env.makeSearch = [&app] {
+        return std::make_unique<LauncherSearch>(LauncherConfig::read(app.config), launcherEnv(app));
+    };
+    for (DesktopApp& entry : loadDesktopApps(xdgDataDirs(app.paths.home), environmentLocale())) {
+        env.apps.push_back({entry.id, entry.name, entry.icon, std::move(entry.categories)});
+    }
+    std::sort(env.apps.begin(), env.apps.end(), [](const StartApp& a, const StartApp& b) {
+        return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(), [](char x, char y) {
+            return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+        });
+    });
+    env.pinnedStart = [&app] { return configStrings(app, "launcher.pinnedApps"); };
+    env.pinnedTaskbar = [&app](const std::string& id) {
+        for (const std::string& p : configStrings(app, "dock.pinnedApps")) {
+            if (strcasecmp(p.c_str(), id.c_str()) == 0) return true;
+        }
+        return false;
+    };
+    env.launch = [&app](const std::string& id) { launchAppId(app, id); };
+    env.togglePinStart = [&app](const std::string& id) { togglePinnedApp(app, "launcher.pinnedApps", id); };
+    env.togglePinTaskbar = [&app](const std::string& id) { togglePinnedApp(app, "dock.pinnedApps", id); };
+    env.moveStart = [&app](const std::string& id, int where) {
+        std::vector<std::string> pinned = configStrings(app, "launcher.pinnedApps");
+        const auto it = std::find(pinned.begin(), pinned.end(), id);
+        if (it == pinned.end()) return;
+        const size_t i = static_cast<size_t>(it - pinned.begin());
+        if (where == 0) std::rotate(pinned.begin(), it, it + 1);
+        else if (where < 0 && i > 0) std::swap(pinned[i], pinned[i - 1]);
+        else if (where > 0 && i + 1 < pinned.size()) std::swap(pinned[i], pinned[i + 1]);
+        app.config.set("launcher.pinnedApps", nlohmann::json(pinned));
+        configChanged(app);
+    };
+    env.close = [&app] { app.searchOpen = false; ++app.redrawSerial; };
+    env.lock = [] { spawnDetached({"loginctl", "lock-session"}); };
+    env.suspend = [] { spawnDetached({"bash", "-c", "systemctl suspend || loginctl suspend"}); };
+    env.poweroff = [] { spawnDetached({"bash", "-c", "systemctl poweroff || loginctl poweroff"}); };
+    env.reboot = [] { spawnDetached({"bash", "-c", "systemctl reboot || loginctl reboot"}); };
+    const char* user = std::getenv("USER");
+    env.userName = user ? user : "";
+    env.initialQuery = app.startPendingQuery.value_or("");
+    app.startPendingQuery.reset();
+    auto view = std::make_unique<StartMenuView>(waffleKit(app), std::move(env));
+    view->setScreenHeight(logicalOutputSize(output).second);
+    return view;
+}
+
+// The quick toggles' models, the right sidebar's, without its window.
+struct WaffleToggles {
+    PanelUi ui;
+    RightEnv env;
+    QuickPanel panel;
+    WaffleToggles(App& app, RightEnv e, std::function<void(RightDialog)> dialog)
+        : ui(app.theme, app.translation), env(std::move(e)), panel(ui, env, std::move(dialog)) {}
+};
+
+std::unique_ptr<ActionCenterView> makeActionCenter(App& app, const Output& output) {
+    const std::string screen = output.name;
+    RightEnv right = rightEnv(app, output);
+    right.close = [&app] { app.sidebarLeftOpen = false; };
+    auto toggles = std::make_shared<WaffleToggles>(app, std::move(right), [&app](RightDialog d) {
+        // The stacked pages are not ported: their tools instead.
+        app.sidebarLeftOpen = false;
+        if (d == RightDialog::Wifi) runConfigApp(app, "network");
+        else if (d == RightDialog::Bluetooth) runConfigApp(app, "bluetooth");
+        else if (d == RightDialog::AudioOutput || d == RightDialog::AudioInput) runConfigApp(app, "volumeMixer");
+        else if (d == RightDialog::NightLight) {
+            app.config.set("light.night.automatic", !app.config.getBool("light.night.automatic", true));
+            configChanged(app);
+        }
+    });
+    ActionCenterView::Env env;
+    env.toggleTypes = [&app] {
+        const auto* list = app.config.find("waffles.actionCenter.toggles");
+        if (!list || !list->is_array()) {
+            return std::vector<std::string>{"network", "bluetooth", "easyEffects", "powerProfile", "idleInhibitor",
+                                            "nightLight", "darkMode", "antiFlashbang", "cloudflareWarp", "mic",
+                                            "musicRecognition", "notifications", "onScreenKeyboard", "gameMode",
+                                            "screenSnip", "colorPicker"};
+        }
+        std::vector<std::string> out;
+        for (const auto& v : *list) {
+            if (v.is_string()) out.push_back(v.get<std::string>());
+        }
+        return out;
+    };
+    env.toggle = [toggles](const std::string& type) { return toggles->panel.toggle(type); };
+    env.state = [&app] {
+        WaffleToggleState s;
+        s.network = app.network;
+        s.bluetooth = app.bluetooth;
+        s.audio = app.audio;
+        s.nightLight = app.nightLight->temperatureActive();
+        s.silent = app.notifications->silent();
+        s.osk = app.oskOpen;
+        s.powerProfile = app.toggles ? app.toggles->powerProfile() : "balanced";
+        return s;
+    };
+    env.brightness = [&app, screen] {
+        Brightness::Monitor* m = app.brightness->monitor(screen);
+        return m && m->ready ? m->brightness : -1.0;
+    };
+    env.setBrightness = [&app, screen](double v) { app.brightness->set(screen, v); };
+    env.audio = [&app] { return app.audio; };
+    env.setVolume = [&app](double v) { setVolume(app, true, v); };
+    env.toggleMute = [] { spawnDetached({"wpctl", "set-mute", "@DEFAULT_SINK@", "toggle"}); };
+    env.openMixer = [&app] {
+        app.sidebarLeftOpen = false;
+        runConfigApp(app, "volumeMixer");
+    };
+    env.battery = [&app] { return app.battery; };
+    env.player = [&app]() -> const MprisPlayer* { return app.mpris ? app.mpris->active() : nullptr; };
+    env.playerApp = [&app](const MprisPlayer& p) {
+        // MprisPlayer.desktopEntry: the bus name's last part.
+        std::string id = p.name;
+        if (const size_t dot = id.rfind('.'); dot != std::string::npos) id = id.substr(dot + 1);
+        if (const size_t inst = id.find(".instance"); inst != std::string::npos) id = id.substr(0, inst);
+        const WaffleAppInfo info = waffleAppInfo(app, id);
+        return std::pair<std::string, std::string>{info.name, info.icon};
+    };
+    env.media = [&app](int what) {
+        if (!app.mpris) return;
+        if (what < 0) app.mpris->previous();
+        else if (what > 0) app.mpris->next();
+        else app.mpris->togglePlaying();
+    };
+    env.openSettings = [&app] {
+        app.sidebarLeftOpen = false;
+        if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
+    };
+    env.close = [&app] { app.sidebarLeftOpen = false; ++app.redrawSerial; };
+    return std::make_unique<ActionCenterView>(waffleKit(app), std::move(env));
+}
+
+std::unique_ptr<NotificationCenterView> makeNotificationCenter(App& app) {
+    NotificationCenterView::Env env;
+    env.notifications = app.notifications.get();
+    env.format = [](std::time_t t, const std::string& pattern) { return formatDateTime(t, pattern); };
+    env.firstDayOfWeek = firstDayOfWeek();
+    env.force2CharDayOfWeek = app.config.getBool("waffles.calendar.force2CharDayOfWeek", true);
+    env.focusRunning = [&app] { return app.timer && app.timer->pomodoroRunning(); };
+    env.focusMinutes = [&app] { return app.timer ? app.timer->focusTime() / 60 : 25; };
+    env.changeFocus = [&app](int minutes) {
+        const int focus = app.config.getInt("time.pomodoro.focus", 1500) + minutes * 60;
+        app.config.set("time.pomodoro.focus", std::max(60, focus));
+        configChanged(app);
+    };
+    env.startFocus = [&app] {
+        if (app.timer) app.timer->togglePomodoro();
+    };
+    env.endFocus = [&app] {
+        if (!app.timer) return;
+        app.timer->togglePomodoro();
+        app.timer->resetPomodoro();
+    };
+    env.close = [&app] { app.sidebarRightOpen = false; ++app.redrawSerial; };
+    env.linkColor = [&app] { return app.theme.color("colPrimary").hex(); };
+    app.notifications->setSidebarOpen(true);
+    return std::make_unique<NotificationCenterView>(waffleKit(app), std::move(env));
+}
+
+// Like a Loader on each state: the panel exists while open, and a little
+// longer for its closing animation.
+template <typename View>
+void syncWafflePopup(App& app, PanelId id, bool wanted, const char* name,
+                     const std::function<std::unique_ptr<View>(Output&)>& make) {
+    PanelWindow* win = findPanel(app, id);
+    if (win && (win->closed || !win->output || !win->output->done)) {
+        destroyPanel(app, win);
+        win = nullptr;
+        wanted = false;
+    }
+    if (win) {
+        auto& view = static_cast<View&>(*win->view);
+        if (!wanted) view.beginClose();
+        if (!wanted && view.done(Clock::now())) {
+            destroyPanel(app, win);
+            if (id == PanelId::NotificationCenter && app.notifications) app.notifications->setSidebarOpen(false);
+        }
+        return;
+    }
+    if (!wanted) return;
+    Output* output = focusedOutput(app);
+    if (!output) return;
+    createPanel(app, id, output, make(*output), name);
+}
+
+void syncWaffle(App& app, bool changed) {
+    const bool waffle = waffleFamily(app);
+    if (!waffle) {
+        app.searchOpen = false;
+        for (size_t i = app.panels.size(); i-- > 0;) {
+            const PanelId id = app.panels[i]->id;
+            if (id == PanelId::WaffleBar || id == PanelId::StartMenu || id == PanelId::ActionCenter ||
+                id == PanelId::NotificationCenter) {
+                destroyPanel(app, app.panels[i].get());
+            }
+        }
+        app.waffleKit.reset();
+        return;
+    }
+    if (changed && app.waffleKit) app.waffleKit->refresh();
+    // The taskbars: one per screen, while barOpen.
+    const bool bars = app.barOpen && !app.screenLocked;
+    for (size_t i = app.panels.size(); i-- > 0;) {
+        PanelWindow* win = app.panels[i].get();
+        if (win->id != PanelId::WaffleBar) continue;
+        const bool keep = bars && win->output && win->output->done && !win->closed &&
+                          screenAllowed(app.config, win->output->name);
+        if (!keep) destroyPanel(app, win);
+    }
+    if (bars) {
+        for (auto& output : app.outputs) {
+            if (!output->done || !screenAllowed(app.config, output->name)) continue;
+            PanelWindow* win = findPanel(app, PanelId::WaffleBar, output.get());
+            if (!win) {
+                win = createPanel(app, PanelId::WaffleBar, output.get(), makeWaffleBar(app), "quickshell:bar");
+                if (!win) continue;
+            }
+            auto& view = static_cast<WaffleBarView&>(*win->view);
+            view.setScale(output->scale);
+            if (changed) view.setState(waffleBarState(app));
+        }
+    }
+    const bool locked = app.screenLocked;
+    syncWafflePopup<StartMenuView>(app, PanelId::StartMenu, app.searchOpen && !locked, "quickshell:wStartMenu",
+                                   [&app](Output& o) { return makeStartMenu(app, o); });
+    syncWafflePopup<ActionCenterView>(app, PanelId::ActionCenter, app.sidebarLeftOpen && !locked,
+                                      "quickshell:actionCenter", [&app](Output& o) { return makeActionCenter(app, o); });
+    syncWafflePopup<NotificationCenterView>(app, PanelId::NotificationCenter, app.sidebarRightOpen && !locked,
+                                            "quickshell:notificationCenter",
+                                            [&app](Output&) { return makeNotificationCenter(app); });
+    if (!anyWafflePanel(app)) app.waffleKit.reset();
+}
+
+// The panels' surfaces follow the config and the panel family; only what is
+// shown exists.
+void syncPanels(App& app, Clock::time_point now) {
+    const bool changed = app.panelsSerial != app.redrawSerial;
+    app.panelsSerial = app.redrawSerial;
+    syncDocks(app, changed);
+    syncBackgroundWidgets(app, changed, now);
+    syncWaffle(app, changed);
+    startPanelPreview(app);
+    if (changed) {
+        for (auto& panel : app.panels) panel->view->needsDraw = true;
+    }
+}
 
 // ---------------------------------------------------------------- services
 
@@ -7362,9 +8392,11 @@ void ensureCliphistWatchers(App& app) {
 
 std::string handleCommand(App& app, const std::string& command);
 
-// GlobalStates.overviewOpen = !overviewOpen
+// GlobalStates.overviewOpen = !overviewOpen; the waffle family's Start menu
+// takes searchToggle instead (WaffleStartMenu.qml).
 void toggleSearch(App& app) {
-    app.overviewOpen = !app.overviewOpen;
+    if (waffleFamily(app)) app.searchOpen = !app.searchOpen;
+    else app.overviewOpen = !app.overviewOpen;
 }
 
 void runShortcut(App& app, const ShortcutSpec& spec, bool pressed) {
@@ -7386,7 +8418,10 @@ void runShortcut(App& app, const ShortcutSpec& spec, bool pressed) {
         if (pressed) app.superTap.interrupt();
         break;
     case ShortcutAction::SearchClose:
-        if (pressed) app.overviewOpen = false;
+        if (pressed) {
+            app.overviewOpen = false;
+            app.searchOpen = false;
+        }
         break;
     case ShortcutAction::ClipboardToggle:
     case ShortcutAction::EmojiToggle:
@@ -7712,6 +8747,21 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // shell.qml IpcHandler { target: "panelFamily" } and the panelFamilyCycle
+    // GlobalShortcut (Ctrl+Super+P): ii <-> waffle, kept in the config.
+    if (command == "panelFamily state") return "family=" + app.config.getString("panelFamily", "ii") + "\n";
+    if (command == "panelFamily cycle" || command.rfind("panelFamily set ", 0) == 0) {
+        std::string next = waffleFamily(app) ? "ii" : "waffle";
+        if (command.rfind("panelFamily set ", 0) == 0) next = command.substr(16);
+        if (next != "ii" && next != "waffle") return "error: unknown family\n";
+        // Every panel of the old family closes with it.
+        app.searchOpen = app.sidebarLeftOpen = app.sidebarRightOpen = app.overviewOpen = false;
+        app.mediaControlsOpen = false;
+        app.config.set("panelFamily", next);
+        configChanged(app);
+        return "ok\n";
+    }
+
     // SidebarLeft.qml IpcHandler { target: "sidebarLeft" } and the
     // sidebarLeftToggleDetach GlobalShortcut.
     if (command == "sidebarLeft state") return sidebarLeftSummary(app);
@@ -7743,12 +8793,17 @@ std::string handleCommand(App& app, const std::string& command) {
                "\nframes=" + std::to_string(app.overviewFrames) + "\n";
         return out + "songrec=" + boolText(app.songRec && app.songRec->running()) + "\n";
     }
-    if (command == "search toggle" || command == "search workspacesToggle") {
+    if (command == "search toggle") {
+        toggleSearch(app);
+        return "ok\n";
+    }
+    if (command == "search workspacesToggle") {
         app.overviewOpen = !app.overviewOpen;
         return "ok\n";
     }
     if (command == "search open" || command == "search close") {
-        app.overviewOpen = command == "search open";
+        if (waffleFamily(app)) app.searchOpen = command == "search open";
+        else app.overviewOpen = command == "search open";
         return "ok\n";
     }
     if (command == "search toggleReleaseInterrupt") {
@@ -7792,6 +8847,12 @@ std::string handleCommand(App& app, const std::string& command) {
     // MediaControls.qml IpcHandler { target: "mediaControls" }
     if (command == "mediaControls state") {
         return "open=" + boolText(app.mediaControlsOpen) + "\n" + (app.media ? app.media->controls->summary() : "");
+    }
+    if (waffleFamily(app) && (command == "mediaControls toggle" || command == "mediaControls open" ||
+                              command == "mediaControls close")) {
+        // WaffleActionCenter.qml: the media pane lives in the action centre.
+        app.sidebarLeftOpen = command == "mediaControls toggle" ? !app.sidebarLeftOpen : command == "mediaControls open";
+        return "ok\n";
     }
     if (command == "mediaControls toggle" || command == "mediaControls open" || command == "mediaControls close") {
         app.mediaControlsOpen = command == "mediaControls toggle" ? !app.mediaControlsOpen
@@ -8016,6 +9077,7 @@ void printUsage() {
         "  notifications state | notifications toggleSilent | notifications discardAll | notifications timeoutAll | notifications markAllRead\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "  search state | search toggle | search open | search close | search workspacesToggle\n"
+        "  panelFamily state | panelFamily cycle | panelFamily set ii|waffle\n"
         "  search toggleReleaseInterrupt | search clipboardToggle | search emojiToggle | search type TEXT\n"
         "  region screenshot | region search | region ocr | region record | region recordWithSound\n"
         "  region state | region close\n"
@@ -8305,6 +9367,7 @@ int main(int argc, char** argv) {
         }
 
         if (app.mpris) app.mpris->tick(now);
+        syncWeather(app, now);
         syncWallpapers(app, now);
         for (auto& bar : app.bars) {
             if (bar->needsDraw) drawBar(app, *bar);
@@ -8342,6 +9405,8 @@ int main(int argc, char** argv) {
             if (app.settings->window->tick(now)) app.settings->needsDraw = true;
             drawSettings(app);
         }
+        syncPanels(app, now);
+        drawPanels(app, now);
         syncFocusGrab(app);
 
         while (wl_display_prepare_read(app.display) != 0) wl_display_dispatch_pending(app.display);
@@ -8431,6 +9496,8 @@ int main(int argc, char** argv) {
         consider(app.overlay->timeoutMs(now));
         consider(app.brightness->timeoutMs(now));
         if (app.timer) consider(app.timer->timeoutMs());
+        if (app.weather) consider(app.weather->timeoutMs(now));
+        consider(panelsTimeoutMs(app, now));
         if (app.overlayWindow && app.overlayWindow->grabPending) consider(msUntil(now, app.overlayWindow->grabDue));
 
         std::vector<pollfd> fds = {
@@ -8500,6 +9567,31 @@ int main(int argc, char** argv) {
         const size_t songRecFds = fds.size();
         const SongRec* polledSongRec = app.songRec.get();
         if (app.songRec) app.songRec->appendPollFds(fds);
+        const size_t weatherFds = fds.size();
+        const WeatherService* polledWeather = app.weather.get();
+        if (app.weather) app.weather->appendPollFds(fds);
+        struct PolledJob {
+            PanelWindow* panel;
+            ChildProcess* job;
+            size_t index;
+        };
+        std::vector<PolledJob> panelJobs;
+        for (auto& panel : app.panels) {
+            if (!panel->job) continue;
+            panelJobs.push_back({panel.get(), panel->job.get(), fds.size()});
+            panel->job->appendPollFds(fds);
+        }
+        struct PolledView {
+            PanelWindow* panel;
+            PanelView* view;
+            size_t index;
+        };
+        std::vector<PolledView> panelViews;
+        for (auto& panel : app.panels) {
+            const size_t before = fds.size();
+            panel->view->appendPollFds(fds);
+            if (fds.size() != before) panelViews.push_back({panel.get(), panel->view.get(), before});
+        }
         const size_t settingsFds = fds.size();
         JobList* polledSettingsJobs = app.settings && !app.settings->jobs.empty() ? &app.settings->jobs : nullptr;
         if (polledSettingsJobs) polledSettingsJobs->appendPollFds(fds);
@@ -8560,6 +9652,24 @@ int main(int argc, char** argv) {
         if (polledSongRec && app.songRec.get() == polledSongRec) {
             size_t index = songRecFds;
             app.songRec->dispatch(fds, index);
+        }
+        if (polledWeather && app.weather.get() == polledWeather) {
+            size_t index = weatherFds;
+            if (app.weather->dispatch(fds, index)) weatherChanged(app);
+        }
+        for (const PolledJob& polled : panelJobs) {
+            const bool alive = std::any_of(app.panels.begin(), app.panels.end(), [&](const auto& p) {
+                return p.get() == polled.panel && p->job.get() == polled.job;
+            });
+            if (!alive) continue;
+            size_t index = polled.index;
+            if (polled.job->dispatch(fds, index)) widgetJobDone(*polled.panel);
+        }
+        for (const PolledView& polled : panelViews) {
+            const bool alive = std::any_of(app.panels.begin(), app.panels.end(), [&](const auto& p) {
+                return p.get() == polled.panel && p->view.get() == polled.view;
+            });
+            if (alive) polled.view->dispatch(fds, polled.index, Clock::now());
         }
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
@@ -8637,6 +9747,10 @@ int main(int argc, char** argv) {
     destroyOverview(app);
     closeRegion(app);
     app.songRec.reset();  // stops a recognition in progress
+    // The dock, the background widgets and the waffle panels, while the
+    // services their views point at and the connection still exist.
+    while (!app.panels.empty()) destroyPanel(app, app.panels.back().get());
+    app.waffleKit.reset();
     for (auto& corner : app.corners) destroyCorner(app, *corner);
     app.corners.clear();
     app.toggles.reset();
@@ -8671,6 +9785,8 @@ int main(int argc, char** argv) {
     for (auto& win : app.wallpapers) destroyWallpaper(*win);
     app.wallpapers.clear();
     for (auto& seat : app.seats) {
+        if (seat->cursorDevice) wp_cursor_shape_device_v1_destroy(seat->cursorDevice);  // before its pointer
+        seat->cursorDevice = nullptr;
         releaseKeyboard(*seat);
         if (seat->pointer) wl_pointer_release(seat->pointer);
         wl_seat_release(seat->seat);
@@ -8681,10 +9797,6 @@ int main(int argc, char** argv) {
     if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
     if (app.toplevelExport) hyprland_toplevel_export_manager_v1_destroy(app.toplevelExport);
-    for (auto& seat : app.seats) {
-        if (seat->cursorDevice) wp_cursor_shape_device_v1_destroy(seat->cursorDevice);
-        seat->cursorDevice = nullptr;
-    }
     if (app.cursorShape) wp_cursor_shape_manager_v1_destroy(app.cursorShape);
     if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
     if (app.viewporter) wp_viewporter_destroy(app.viewporter);

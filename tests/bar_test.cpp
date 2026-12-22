@@ -546,7 +546,9 @@ void testSvgIcon(const Paths& paths) {
     CHECK(icon.empty());
 
     // Every bundled icon parses.
-    for (const auto& entry : fs::directory_iterator(paths.iconsDir())) {
+    for (const auto& entry : fs::recursive_directory_iterator(paths.iconsDir())) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".svg") continue;
+        if (entry.path().filename() == "empty.svg") continue;  // Fluent's blank placeholder: nothing to draw
         std::ifstream in(entry.path());
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         SvgIcon bundled;

@@ -45,13 +45,14 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 41);
+    CHECK(table.size() == 42);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
     CHECK(command("barOpen", true) == "bar open");
     CHECK(command("barClose", true) == "bar close");
     CHECK(command("sidebarLeftToggle", true) == "sidebarLeft toggle");
+    CHECK(command("panelFamilyCycle", true) == "panelFamily cycle");
     CHECK(command("sidebarLeftOpen", true) == "sidebarLeft open");
     CHECK(command("sidebarLeftClose", true) == "sidebarLeft close");
     CHECK(command("sidebarLeftToggleDetach", true) == "sidebarLeft detach");
@@ -88,8 +89,7 @@ void testTable() {
     CHECK(command("regionOcr", true) == "region ocr");
     CHECK(command("regionRecord", true) == "region record");
     CHECK(command("regionRecordWithSound", true) == "region recordWithSound");
-    for (const char* name : {"lock", "lockFocus", "screenTranslate", "osdTrigger",
-                             "panelFamilyCycle"}) {
+    for (const char* name : {"lock", "lockFocus", "screenTranslate", "osdTrigger"}) {
         CHECK(findShortcut(name) == nullptr);
     }
 }

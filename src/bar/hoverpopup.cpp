@@ -223,6 +223,105 @@ HoverPopupLayout layoutHoverPopup(const HoverPopupContent& content, const Theme&
     return l;
 }
 
+HoverPopupLayout layoutWeatherPopup(const WeatherData& d, const Theme& theme, const TextMeasurer& measurer,
+                                    const Translation& tr) {
+    constexpr double kMargin = 10;
+    const auto width = [&](const std::string& text, const TextStyle& style) {
+        return std::ceil(measurer.naturalWidth(text, style));
+    };
+    const auto text = [&](const std::string& s, double px, int weight = 0) {
+        TextStyle style = styledText(theme, s, px);
+        if (weight) style.variations = "wght=" + std::to_string(weight) + ",wdth=100";
+        return style;
+    };
+    // Header: location_on + city (Medium), then the temperatures (smaller).
+    const TextStyle cityStyle = text(d.city, theme.pixelSize.normal, 500);
+    const TextStyle pinIcon = materialSymbol(theme, theme.pixelSize.large, 0, 500);
+    const std::string temps = d.temp + " \u2022 " + arg(tr.tr("Feels like %1"), d.tempFeelsLike);
+    const TextStyle tempStyle = text(temps, theme.pixelSize.smaller);
+    const double cityRowH = std::max(measurer.lineHeight(pinIcon), measurer.lineHeight(cityStyle));
+    const double cityRowW = theme.pixelSize.large + 6 + width(d.city, cityStyle);
+    const double headerW = std::max(cityRowW, width(temps, tempStyle));
+    const double headerH = cityRowH + 2 + measurer.lineHeight(tempStyle);
+
+    struct Card {
+        const char* symbol;
+        std::string title;
+        std::string value;
+    };
+    const std::vector<Card> cards = {
+        {"wb_sunny", tr.tr("UV Index"), d.uv},
+        {"air", tr.tr("Wind"), "(" + d.windDir + ") " + d.wind},
+        {"rainy_light", tr.tr("Precipitation"), d.precip},
+        {"humidity_low", tr.tr("Humidity"), d.humidity},
+        {"visibility", tr.tr("Visibility"), d.visib},
+        {"readiness_score", tr.tr("Pressure"), d.press},
+        {"wb_twilight", tr.tr("Sunrise"), d.sunrise},
+        {"bedtime", tr.tr("Sunset"), d.sunset},
+    };
+    const TextStyle cardIcon = materialSymbol(theme, theme.pixelSize.normal, 0);
+    double cardW = 0;
+    double cardInnerH = 0;
+    for (const Card& c : cards) {
+        const TextStyle titleStyle = text(c.title, theme.pixelSize.smaller);
+        const TextStyle valueStyle = text(c.value, theme.pixelSize.small);
+        const double row = theme.pixelSize.normal + 5 + width(c.title, titleStyle);
+        cardW = std::max(cardW, std::max(row, width(c.value, valueStyle)) + 14 * 2);
+        const double rowH = std::max(measurer.lineHeight(cardIcon), measurer.lineHeight(titleStyle));
+        cardInnerH = std::max(cardInnerH, rowH - 10 + measurer.lineHeight(valueStyle));
+    }
+    const double cardH = cardInnerH + 14 * 2;
+    const double gridW = cardW * 2 + 5;
+    const double gridH = cardH * 4 + 5 * 3;
+    const std::string footer = arg(tr.tr("Last refresh: %1"), d.lastRefresh);
+    const TextStyle footerStyle = text(footer, theme.pixelSize.smaller, 500);
+    const double contentW = std::max({headerW, gridW, width(footer, footerStyle)});
+    const double contentH = headerH + 5 + gridH + 5 + measurer.lineHeight(footerStyle);
+
+    HoverPopupLayout l;
+    const double margin = theme.sizes.elevationMargin;
+    l.background = {margin, margin, std::ceil(contentW + kMargin * 2), std::ceil(contentH + kMargin * 2)};
+    l.windowWidth = l.background.w + margin * 2;
+    l.windowHeight = l.background.h + margin * 2;
+    const double left = std::round(l.background.x + (l.background.w - contentW) / 2);
+    double y = std::round(l.background.y + (l.background.h - contentH) / 2);
+    const auto centered = [&](double w) { return std::round(left + (contentW - w) / 2); };
+    double x = centered(cityRowW);
+    const double large = theme.pixelSize.large;
+    l.ops.push_back({PopupOp::Kind::Symbol, {x, y, large, cityRowH}, "location_on", {}, large, 500});
+    l.ops.push_back({PopupOp::Kind::Text, {x + large + 6, y, width(d.city, cityStyle), cityRowH}, d.city, cityStyle});
+    y += cityRowH + 2;
+    l.ops.push_back({PopupOp::Kind::Text, {centered(width(temps, tempStyle)), y, width(temps, tempStyle),
+                                           measurer.lineHeight(tempStyle)},
+                     temps, tempStyle});
+    y += measurer.lineHeight(tempStyle) + 5;
+    const double gridX = centered(gridW);
+    for (size_t i = 0; i < cards.size(); ++i) {
+        const Card& c = cards[i];
+        const Rect box{gridX + static_cast<double>(i % 2) * (cardW + 5), y + static_cast<double>(i / 2) * (cardH + 5),
+                       cardW, cardH};
+        l.ops.push_back({PopupOp::Kind::Card, box, "", {}});
+        const TextStyle titleStyle = text(c.title, theme.pixelSize.smaller);
+        const TextStyle valueStyle = text(c.value, theme.pixelSize.small);
+        const double rowH = std::max(measurer.lineHeight(cardIcon), measurer.lineHeight(titleStyle));
+        const double rowW = theme.pixelSize.normal + 5 + width(c.title, titleStyle);
+        const double top = box.y + (box.h - cardInnerH) / 2;
+        const double rx = std::round(box.x + (box.w - rowW) / 2);
+        l.ops.push_back({PopupOp::Kind::Symbol, {rx, top, static_cast<double>(theme.pixelSize.normal), rowH}, c.symbol,
+                         {}, static_cast<double>(theme.pixelSize.normal), 0});
+        l.ops.push_back({PopupOp::Kind::Text, {rx + theme.pixelSize.normal + 5, top, width(c.title, titleStyle), rowH},
+                         c.title, titleStyle});
+        const double vw = width(c.value, valueStyle);
+        l.ops.push_back({PopupOp::Kind::Text, {std::round(box.x + (box.w - vw) / 2), top + rowH - 10, vw,
+                                               measurer.lineHeight(valueStyle)},
+                         c.value, valueStyle});
+    }
+    y += gridH + 5;
+    const double fw = width(footer, footerStyle);
+    l.ops.push_back({PopupOp::Kind::Text, {centered(fw), y, fw, measurer.lineHeight(footerStyle)}, footer, footerStyle});
+    return l;
+}
+
 void drawHoverPopup(cairo_t* cr, const Theme& theme, const HoverPopupLayout& l) {
     const double radius = theme.rounding.small;
     drawShadow(cr, l.background, radius, theme.color("colShadow"), 0.9 * theme.sizes.elevationMargin);
@@ -235,7 +334,9 @@ void drawHoverPopup(cairo_t* cr, const Theme& theme, const HoverPopupLayout& l) 
     cairo_stroke(cr);
     const Color color = theme.color("colOnSurfaceVariant");
     for (const PopupOp& op : l.ops) {
-        if (op.kind == PopupOp::Kind::Symbol) {
+        if (op.kind == PopupOp::Kind::Card) {
+            fillRounded(cr, op.box, theme.rounding.small, theme.color("colSurfaceContainerHigh"));
+        } else if (op.kind == PopupOp::Kind::Symbol) {
             drawSymbol(cr, op.text, theme, op.iconSize, op.box, color);
         } else {
             drawText(cr, op.text, op.style, op.box, color, HAlign::Left, false);

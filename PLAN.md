@@ -2655,9 +2655,45 @@ Audit findings that several modules rely on:
       cursor, Displays apply/revert/keep, Keybinds add/remove, page order
       and rail); bar/tray (the layout hit and the local menu).
 
+35. **Dock, weather, background widgets and the waffle family.** Done.
+    - A generic panel host in `main.cpp` (`PanelView`, `src/ui/panelview.h`):
+      a layer surface per view, created when shown and destroyed (buffers,
+      grabs, `malloc_trim`) when hidden; its layer, anchors, size, input
+      region, keyboard mode and focus grab follow `view->layer()` each frame.
+    - Dock (`src/dock`): ii's layout and reveal rules (pinned, hover region,
+      nothing focused, preview shown), `dock.*` options, window previews
+      through the toplevel-export capture the overview uses.
+    - Weather (`src/services/weather.cpp`): wttr.in through curl, a timer per
+      `bar.weather.fetchInterval`, active only while a bar or widget shows it.
+    - Background widgets (`src/background`): the clock (cookie and digital
+      styles, dial/hands/date options, quote) and weather widgets on the
+      bottom layer, each only as big as its content; `free` placement drags
+      and saves; the other placements run `least_busy_region.py` once per
+      wallpaper/screen/strategy.
+    - Waffle (`src/waffle`): taskbar (`waffles.bar.*`, tasks with previews and
+      menus, tray, system and clock buttons), Start (pinned grid, category
+      folders, search through `LauncherSearch` with categories and a preview
+      pane, power menu), action centre (`waffles.actionCenter.toggles` on the
+      right sidebar's toggle models, brightness/volume, media pane) and
+      notification centre (grouped notifications, calendar, focus timer).
+      Each view owns its `Effects`; `WaffleKit` holds the shared Looks and the
+      Fluent icon cache only while a waffle panel exists.
+    - Ctrl+Super+P → `panelFamilyCycle` → IPC `panelFamily cycle`: saves
+      `panelFamily`; the old family's surfaces are destroyed on the next loop
+      pass. In waffle mode searchToggle opens Start, sidebarLeft is the action
+      centre, sidebarRight the notification centre, mediaControls the action
+      centre; workspacesToggle still opens ii's overview (task view).
+    - Not ported: the action centre's stacked pages (Wi-Fi, Bluetooth, mixer,
+      night light): their buttons run `apps.network`, `apps.bluetooth`,
+      `apps.volumeMixer` or toggle automatic night light. Waffle tray items
+      have no right-click menus. The updates button is skipped.
+    - Tests: `panels` (weather parsing, taskbar apps, dock layer, clock hands,
+      region JSON, cookie shapes, waffle icons and toggle looks, calendar,
+      taskbar/Start/action centre/notification centre layout and input).
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
-selector (switchwall.sh still works), dock, polkit agent, waffle family,
-the cheatsheet's periodic table. Each can become a module on request.
+selector (switchwall.sh still works), polkit agent, the cheatsheet's
+periodic table. Each can become a module on request.
 
 ## Super key and the launcher (diagnosis, before Module 20)
 

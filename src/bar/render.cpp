@@ -688,6 +688,16 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
         }
     }
 
+    // ---- Weather
+    if (l.weatherVisible) {
+        const Rect& g = l.weatherGroup;
+        if (!l.borderless) fillRounded(cr, {g.x, g.y + 4, g.w, g.h - 8}, theme.rounding.small, theme.color("colLayer1"));
+        drawText(cr, in.weatherSymbol, materialSymbol(theme, theme.pixelSize.large, 0), l.weatherIcon, colOnLayer1,
+                 HAlign::Center, false);
+        drawText(cr, in.weatherTemp, styledText(theme, in.weatherTemp, theme.pixelSize.small), l.weatherText,
+                 colOnLayer1, HAlign::Left, false);
+    }
+
     // ---- Right side: sidebar button with indicators
     {
         sidebarButton(l.rightButton, l.rightSide, in.sidebarRightOpen, 1);

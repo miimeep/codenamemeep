@@ -25,6 +25,11 @@ const std::vector<ShapeCubic>& materialShapeCubics(MaterialShapeKind kind);
 // top-left, rotated by `degrees` around the rect centre.
 void appendMaterialShape(cairo_t* cr, MaterialShapeKind kind, const Rect& rect, double degrees = 0);
 
+// MaterialCookie.qml: the cookie with `sides` scallops (presets for 0/1
+// (a circle), 4, 6, 7, 9 and 12, else a rounded star turned 30 degrees).
+// Cached per count.
+const std::vector<ShapeCubic>& cookieCubics(int sides);
+
 // ShapeCanvas's morph between two shapes (shapes/morph.js). The rice's JS
 // measurePolygon records no corner features (it compares a cubic index to
 // `cubics.length / 2`, a float for the 1- or 3-cubic corners), so its feature

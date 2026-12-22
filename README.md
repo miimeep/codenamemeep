@@ -29,7 +29,9 @@ Gemini and Translator parts of the rice are left out on purpose, and a test
 | Bar: click the keyboard layout to switch layouts | done |
 | Bar hover popups (battery, resources, clock) | done |
 | Cheatsheet (keybinds), on-screen keyboard, session screen | done (Super+/, Super+K, Ctrl+Alt+Del) |
-| Lock screen, dock, wallpaper selector | not ported (hyprlock and switchwall.sh still work) |
+| Dock (pinned apps, window previews, auto-hide/pin), background clock and weather widgets | done |
+| Windows-like "waffle" panel family: taskbar, Start menu, action centre, notification centre (Ctrl+Super+P) | done |
+| Lock screen, wallpaper selector | not ported (hyprlock and switchwall.sh still work) |
 
 ## Build
 
@@ -139,6 +141,13 @@ Nothing from the ii rice is needed at run time:
   on release, while Super+key, Super+click and Super+scroll never do. Your
   own changes go in `~/.config/hypr/codenamemeep/user.lua`, which is loaded
   last and never overwritten.
+- `assets/icons/fluent/`: Fluent UI System Icons (Microsoft, MIT) for the
+  waffle panels, as bundled by the rice; the Start, Search and Task View
+  icons are adapted from "Windows 11" by Joshua Oghenekaro Okwe (Figma,
+  CC BY 4.0), see `assets/icons/fluent/README.md`.
+- `data/scripts/images/least_busy_region.py`: places the background widgets
+  on the calmest part of the wallpaper (copied from the rice; it runs in the
+  rice's Python venv).
 - `data/config.default.json`, `data/states.default.json`: the defaults used
   when `~/.config/codenamemeep/config.json` does not exist yet.
 
@@ -184,6 +193,23 @@ of `data/hypr/` are copied or adapted from end-4's
 GPL-3.0. They keep that licence; see `data/dots/LICENSE` and
 `data/dots/README.md`. The rest of the repository has no licence file yet.
 
+## Panel families
+
+Like the rice, the shell has two looks. `panelFamily` in the config picks
+one, and Ctrl+Super+P (`codenamemeep panelFamily cycle`, or Settings →
+Interface → Panel style) switches between them. The choice is saved.
+
+- `ii`: the bar, the sidebars, the overview and, when enabled, the dock and
+  the background widgets.
+- `waffle`: a Windows 11-like taskbar (bottom or top, centred or
+  left-aligned apps), a Start menu with pinned apps, categories and search,
+  an action centre (Super+A) with quick toggles, sliders and media
+  controls, and a notification centre with a calendar and focus timer. The
+  OSD, notification popups, session screen and overview are shared.
+
+Only the active family's surfaces exist; the other one's are freed when you
+switch, and the waffle popups exist only while open.
+
 ## Memory
 
 RSS / anonymous memory in kB, measured in a nested Hyprland with the same
@@ -203,6 +229,7 @@ open/close cycles stay flat. The idle CPU is 0–2 scheduler ticks per 3 s.
 - `src/foundation`: config, state, theme, i18n and paths.
 - `src/ui`: Cairo/Pango drawing, animation, images and text editing.
 - `src/bar`, `src/sidebar`, `src/rightbar`, `src/overlay`, `src/notifications`, `src/overview`, `src/region` and `src/settings`: one per rice module.
+- `src/dock`, `src/background`, `src/waffle`: the dock, the background widgets and the waffle family, as `PanelView`s on the daemon's generic layer-surface host.
 - `src/services`: D-Bus, MPRIS, tray, network, converters and similar.
 - `data/hypr/`: the standalone Hyprland config; `docs/hyprland/codenamemeep.lua`: the snippet for the ii rice's config.
 - `data/scripts/`, `data/matugen/`, `data/wallpapers/`: bundled scripts, colour templates and the default wallpaper.

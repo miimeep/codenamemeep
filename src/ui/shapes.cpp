@@ -466,6 +466,30 @@ const std::vector<ShapeCubic>& materialShapeCubics(MaterialShapeKind kind) {
     return it->second;
 }
 
+const std::vector<ShapeCubic>& cookieCubics(int sides) {
+    static std::map<int, std::vector<ShapeCubic>> cache;
+    sides = std::clamp(sides, 0, 64);
+    auto it = cache.find(sides);
+    if (it != cache.end()) return it->second;
+    std::vector<ShapeCubic> cubics;
+    switch (sides) {
+        case 0:
+        case 1: cubics = materialShapeCubics(MaterialShapeKind::Circle); break;
+        case 4: cubics = materialShapeCubics(MaterialShapeKind::Cookie4Sided); break;
+        case 7: cubics = materialShapeCubics(MaterialShapeKind::Cookie7Sided); break;
+        case 9: cubics = materialShapeCubics(MaterialShapeKind::Cookie9Sided); break;
+        case 6:
+            cubics = customPolygon({{{0.723, 0.884}, {0.394, 0}}, {{0.500, 1.099}, {0.398, 0}}}, 6).normalized().cubics();
+            break;
+        case 12: cubics = star(12, 1, 0.8, Rounding{0.5, 0}).transformed(rotation(30)).normalized().cubics(); break;
+        default: {
+            const Rounding rounding{(sides < 17 ? 1.5 : 1.1) / std::max(sides, 1), 0};
+            cubics = star(sides, 1, 0.8, rounding).transformed(rotation(30)).normalized().cubics();
+        }
+    }
+    return cache.emplace(sides, std::move(cubics)).first->second;
+}
+
 namespace {
 
 // The cubics of the shape's features in order (zero-length ones included), as

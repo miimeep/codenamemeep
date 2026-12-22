@@ -124,6 +124,7 @@ PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& s
     PangoFontDescription* desc = pango_font_description_new();
     pango_font_description_set_family(desc, style.family.c_str());
     pango_font_description_set_absolute_size(desc, style.pixelSize * PANGO_SCALE);
+    if (style.weight > 0) pango_font_description_set_weight(desc, static_cast<PangoWeight>(std::clamp(style.weight, 100, 1000)));
     // Pango derives `opsz` from the point size; Qt renders the font's default
     // instance unless the QML sets the axis (MaterialSymbol does). Pin the
     // default so text widths match the QML bar.
@@ -323,7 +324,7 @@ double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& styl
 }
 
 double TextMeasurer::ascent(const TextStyle& style) const {
-    const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations;
+    const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations + '\n' + std::to_string(style.weight);
     for (const auto& [k, v] : ascents_) {
         if (k == key) return v;
     }
@@ -356,7 +357,7 @@ void drawTextOnQtBaseline(cairo_t* cr, const TextMeasurer& measurer, const std::
 }
 
 double TextMeasurer::lineHeight(const TextStyle& style) const {
-    const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations;
+    const std::string key = style.family + '\n' + std::to_string(style.pixelSize) + '\n' + style.variations + '\n' + std::to_string(style.weight);
     for (const auto& [k, v] : lineHeights_) {
         if (k == key) return v;
     }

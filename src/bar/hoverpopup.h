@@ -13,12 +13,13 @@
 #include "foundation/i18n.h"
 #include "foundation/theme.h"
 #include "services/todo.h"
+#include "services/weather.h"
 #include "ui/paint.h"
 #include "ui/types.h"
 
 namespace codenamemeep {
 
-enum class HoverPopupKind { None, Battery, Resources, Clock };
+enum class HoverPopupKind { None, Battery, Resources, Clock, Weather };
 
 struct PopupValueRow {
     std::string icon;
@@ -50,7 +51,7 @@ HoverPopupContent clockPopupContent(std::time_t now, double uptimeSeconds, const
 std::string formatUptime(double seconds);
 
 struct PopupOp {
-    enum class Kind { Symbol, Text } kind = Kind::Text;
+    enum class Kind { Symbol, Text, Card } kind = Kind::Text;  // Card: WeatherCard's background
     Rect box;
     std::string text;
     TextStyle style;   // Text
@@ -67,6 +68,10 @@ struct HoverPopupLayout {
 };
 
 HoverPopupLayout layoutHoverPopup(const HoverPopupContent& content, const Theme& theme, const TextMeasurer& measurer);
+// WeatherPopup.qml: the place and temperatures, eight WeatherCards in two
+// columns, the last refresh.
+HoverPopupLayout layoutWeatherPopup(const WeatherData& data, const Theme& theme, const TextMeasurer& measurer,
+                                    const Translation& tr);
 void drawHoverPopup(cairo_t* cr, const Theme& theme, const HoverPopupLayout& layout);
 
 }  // namespace codenamemeep

@@ -19,6 +19,7 @@ struct Rect {
     double bottom() const { return y + h; }
     double cx() const { return x + w / 2; }
     double cy() const { return y + h / 2; }
+    bool operator==(const Rect&) const = default;
 };
 
 inline Rect centeredIn(const Rect& outer, double w, double h) {
@@ -29,6 +30,7 @@ struct TextStyle {
     std::string family;
     double pixelSize = 15;
     std::string variations;  // "wght=450,wdth=100" style; empty for none
+    int weight = 0;          // font.weight for static fonts (0: the family's regular)
 };
 
 struct TextSize {

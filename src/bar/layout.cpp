@@ -368,6 +368,29 @@ BarLayout computeBarLayout(const SettingsStore& config,
                                separator.height};
         }
     }
+
+    // ---- Weather: Loader { Layout.leftMargin: 4; BarGroup { WeatherBar {} } }
+    if (in.weatherShown) {
+        const TextStyle icon = materialSymbol(theme, theme.pixelSize.large, 0);
+        const TextStyle text = styledText(theme, in.weatherTemp, theme.pixelSize.small);
+        const TextSize iconSize = measure(in.weatherSymbol, icon);
+        const TextSize textSize = measure(in.weatherTemp, text);
+        const double rowWidth = iconSize.width + 5 + textSize.width;
+        const double buttonWidth = rowWidth + 10 * 2;
+        const double groupWidth = buttonWidth + 5 * 2;
+        const double x = l.rightSide.x + 4;
+        const double limit = l.trayVisible && l.tray.w > 0 ? l.tray.x - 5 : l.rightButton.x - 5;
+        l.weatherVisible = x + groupWidth <= limit;
+        if (l.weatherVisible) {
+            l.weatherGroup = {x, l.contentTop, groupWidth, l.barHeight};
+            l.weatherButton = {x + 5, l.contentTop, buttonWidth, l.barHeight};
+            const double rx = std::round(l.weatherButton.x + (buttonWidth - rowWidth) / 2);
+            const double h = std::max(iconSize.height, textSize.height);
+            const double ry = l.contentTop + (l.barHeight - h) / 2;
+            l.weatherIcon = {rx, ry + (h - iconSize.height) / 2, iconSize.width, iconSize.height};
+            l.weatherText = {rx + iconSize.width + 5, ry + (h - textSize.height) / 2, textSize.width, textSize.height};
+        }
+    }
     return l;
 }
 
@@ -387,6 +410,7 @@ BarHit hitTestBar(const BarLayout& l, double x, double y) {
             }
             return {BarRegion::RightSidebarButton, -1};
         }
+        if (l.weatherVisible && l.weatherButton.contains(x, y)) return {BarRegion::Weather, -1};
         if (l.trayVisible) {
             if (l.trayOverflowVisible && l.trayOverflowButton.contains(x, y)) return {BarRegion::TrayOverflow, -1};
             for (size_t i = 0; i < l.trayItems.size(); ++i) {

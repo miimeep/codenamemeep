@@ -48,6 +48,17 @@ std::vector<FormItem> interfaceItems(const std::function<std::string(const char*
          formSpin("", tr("Keybind font size"), "cheatsheet.fontSize.key", 8, 30, 1),
          formSpin("", tr("Description font size"), "cheatsheet.fontSize.comment", 8, 30, 1)}));
 
+    // shell.qml's panel families (Ctrl + Super + P cycles them).
+    const FormPredicate waffle = [](const SettingsStore& c) { return c.getString("panelFamily", "ii") == "waffle"; };
+    page.push_back(formSection(
+        "dashboard", tr("Panel style"),
+        {formSelection("panelFamily", {{"widgets", tr("Material (ii)"), "ii"}, {"window", tr("Windows-like (waffle)"), "waffle"}}),
+         when(formRow(true, {formSwitch("vertical_align_bottom", tr("Taskbar at the bottom"), "waffles.bar.bottom"),
+                             formSwitch("format_align_left", tr("Left-align taskbar apps"), "waffles.bar.leftAlignApps")}),
+              waffle),
+         when(formSwitch("calendar_month", tr("Two-letter weekday names"), "waffles.calendar.force2CharDayOfWeek"), waffle),
+         formNotice("info", tr("Ctrl + Super + P switches between the two styles."))}));
+
     page.push_back(formSection(
         "call_to_action", tr("Dock"),
         {formSwitch("check", tr("Enable"), "dock.enable"),

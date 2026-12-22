@@ -32,6 +32,13 @@ public:
     std::optional<std::filesystem::path> streamIcon(const std::string& iconName, const std::string& nodeName,
                                                     int size);
 
+    // DesktopEntries.heuristicLookup(name)?.id: the desktop entry of a window
+    // class (empty if none).
+    std::string desktopId(const std::string& name) {
+        const Entry* e = heuristicLookup(name);
+        return e ? e->id : std::string();
+    }
+
     const std::string& themeName() const { return theme_; }
     // The colours scheme-aware SVG icons take from kdeglobals, for loadIconSurface.
     const std::string& svgStyle() const { return svgStyle_; }

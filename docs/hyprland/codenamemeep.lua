@@ -174,7 +174,7 @@ hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, su
 --   wallpaperSelectorToggle       not planned  Ctrl+Super+T: switchwall.sh fallback
 --   wallpaperSelectorRandom       not planned  Ctrl+Super+Alt+T
 --   toggleLightDark               not planned  Ctrl+Super+Shift+D
---   panelFamilyCycle              not planned  Ctrl+Super+P (waffle family)
+--   panelFamilyCycle              ported   Ctrl+Super+P (ii <-> the Windows-like waffle family)
      Other qs uses left in hyprland/*.lua: Shift+Super+Alt+/ (welcome.qml) and
      settingsApp's own first choice still start `qs -p`; they only run if you
      press them (Super+I tries codenamemeep first).

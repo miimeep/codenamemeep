@@ -112,7 +112,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/apps.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
-  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp', 'src/services/songrec.cpp',
+  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp', 'src/services/songrec.cpp', 'src/services/weather.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -130,7 +130,7 @@ bar_sources = files(
   'src/bar/svgicon.cpp',
   'src/bar/system.cpp',
   'src/bar/workspaceicons.cpp',
-  'src/bar/trayview.cpp', 'src/bar/traymenu.cpp', 'src/bar/hoverpopup.cpp',
+  'src/bar/trayview.cpp', 'src/bar/traymenu.cpp', 'src/bar/hoverpopup.cpp', 'src/bar/iconcache.cpp',
 )
 
 bar_lib = static_library('bar',
@@ -272,12 +272,26 @@ osk_dep = declare_dependency(
   dependencies: [ui_dep, nlohmann_json],
 )
 
+# The dock, the background widgets and the waffle family: views on the
+# generic panel host (ui/panelview.h).
+panels_lib = static_library('panels',
+  files('src/dock/dock.cpp', 'src/background/widgets.cpp', 'src/waffle/kit.cpp', 'src/waffle/taskbar.cpp', 'src/waffle/startmenu.cpp', 'src/waffle/actioncenter.cpp', 'src/waffle/notificationcenter.cpp'),
+  dependencies: [ui_dep, services_dep, bar_dep, overview_dep, rightbar_dep, notifications_dep, nlohmann_json, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+panels_dep = declare_dependency(
+  link_with: panels_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, services_dep, bar_dep, overview_dep, rightbar_dep, notifications_dep, nlohmann_json, xkbcommon],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep, osk_dep, xkbcommon],
+  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep, osk_dep, panels_dep, xkbcommon],
   install: true,
 )
 
@@ -489,3 +503,10 @@ region_test = executable('region-test',
 )
 test('region', region_test)
 test('no-ai-no-qs', find_program('tests/no_ai_no_qs.sh'), args: [meson.project_source_root()])
+
+panels_test = executable('panels-test',
+  'tests/panels_test.cpp',
+  dependencies: [panels_dep],
+  cpp_args: foundation_args,
+)
+test('panels', panels_test)
