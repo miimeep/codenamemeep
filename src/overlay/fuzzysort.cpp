@@ -186,9 +186,9 @@ std::optional<double> fuzzyScore(const std::string& search, const std::string& t
     return score(prepareSearch(search), target);
 }
 
-int fuzzyBest(const std::string& search, const std::vector<std::string>& targets) {
-    // The library's FastPriorityQueue, smallest first: the best result is the
-    // last one out, and its sifting decides between equal scores.
+std::vector<int> fuzzyGo(const std::string& search, const std::vector<std::string>& targets) {
+    // The library's FastPriorityQueue, smallest first; go() fills its results
+    // from the end as it polls, and the sifting decides between equal scores.
     struct Item {
         double score;
         int index;
@@ -204,9 +204,11 @@ int fuzzyBest(const std::string& search, const std::vector<std::string>& targets
         for (; a > 0 && item.score < heap[(a - 1) / 2].score; a = (a - 1) / 2) heap[a] = heap[(a - 1) / 2];
         heap[a] = item;
     }
-    if (heap.empty()) return -1;
-    for (size_t size = heap.size(); size > 1;) {
+    std::vector<int> out(heap.size());
+    for (size_t size = heap.size(); size > 0;) {
+        out[size - 1] = heap[0].index;
         const Item item = heap[--size];
+        if (size == 0) break;
         size_t a = 0;
         for (size_t c = 1; c < size; c = 2 * a + 1) {
             a = c + 1 < size && heap[c + 1].score < heap[c].score ? c + 1 : c;
@@ -215,7 +217,12 @@ int fuzzyBest(const std::string& search, const std::vector<std::string>& targets
         for (; a > 0 && item.score < heap[(a - 1) / 2].score; a = (a - 1) / 2) heap[a] = heap[(a - 1) / 2];
         heap[a] = item;
     }
-    return heap[0].index;
+    return out;
+}
+
+int fuzzyBest(const std::string& search, const std::vector<std::string>& targets) {
+    const std::vector<int> all = fuzzyGo(search, targets);
+    return all.empty() ? -1 : all.front();
 }
 
 }  // namespace codenamemeep

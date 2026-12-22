@@ -104,7 +104,7 @@ services_lib = static_library('services',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
-  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp',
+  'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp', 'src/services/songrec.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
   include_directories: include_directories('src'),
@@ -228,12 +228,24 @@ rightbar_dep = declare_dependency(
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, overlay_dep, notifications_dep, xkbcommon],
 )
 
+overview_lib = static_library('overview',
+  files('src/overview/apps.cpp', 'src/overview/launcher.cpp', 'src/overview/searchview.cpp', 'src/overview/overview.cpp'),
+  dependencies: [ui_dep, services_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+overview_dep = declare_dependency(
+  link_with: overview_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, services_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep],
+  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -387,3 +399,9 @@ rightbar_test = executable('rightbar-test',
   cpp_args: foundation_args,
 )
 test('rightbar', rightbar_test)
+
+overview_test = executable('overview-test',
+  'tests/overview_test.cpp',
+  dependencies: [overview_dep],
+)
+test('overview', overview_test)

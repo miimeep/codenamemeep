@@ -15,15 +15,13 @@
 --     *press* binds on SUPER + SUPER_L/R. With qs gone that check always
 --     failed, so fuzzel opened the moment Super went down, even for Super+3.
 --     The global `quickshell:searchToggleRelease` binds stay; codenamemeep
---     handles them like Overview.qml does: launch on release, and only if no key,
---     click or scroll was used while Super was held (the
---     searchToggleReleaseInterrupt hook in custom/keybinds.lua). It runs
---     `pkill fuzzel || fuzzel` until the overview is ported; set
---     CODENAMEMEEP_LAUNCHER to change that.
+--     handles them like Overview.qml does: the overview/search opens on
+--     release, and only if no key, click or scroll was used while Super was
+--     held (the searchToggleReleaseInterrupt hook in custom/keybinds.lua).
 --   * Fallbacks: every `qsIsAlive || fallback` bind now runs its fallback only
 --     when no client has registered the matching quickshell:NAME shortcut
 --     (asked via `hyprctl -j globalshortcuts`). So the fallback still works for
---     features codenamemeep has not ported (clipboard, emoji, OCR, ...), and stops
+--     features codenamemeep has not ported (OCR, region tools, ...), and stops
 --     on its own once a later module registers the shortcut.
 --   * Super+I opens the codenamemeep Settings window; brightness keys use
 --     `codenamemeep brightness ...`; Ctrl+Super+R restarts codenamemeep.
@@ -113,7 +111,7 @@ hl.on("hyprland.start", function()
 end)
 
 --[[ Status of every quickshell: global shortcut in the ii rice
-     (as of Module 16). "ported" = codenamemeep registers it; the binds above
+     (as of Module 21). "ported" = codenamemeep registers it; the binds above
      and in hyprland/keybinds.lua work unchanged.
 --   barToggle                     ported   Super+J
 --   barOpen                       ported
@@ -124,7 +122,7 @@ end)
 --   sidebarLeftToggleDetach       ported   Super+Alt+A
 --   overlayToggle                 ported   Super+G
 --   workspaceNumber               ported   hold Super: workspace numbers
---   searchToggleRelease           ported   Super tap: launcher until the overview is ported
+--   searchToggleRelease           ported   Super tap: overview/search on release
 --   searchToggleReleaseInterrupt  ported   custom/keybinds.lua key/mouse hook
 --   searchToggle                  ported   (not bound by default)
 --   brightnessIncrease            ported   (not bound; the keys use IPC above)
@@ -145,10 +143,10 @@ end)
 --   regionSearch                  not planned  Google Lens; snip_to_search.sh fallback stays
 --   regionOcr                     not planned  tesseract fallback stays
 --   screenTranslate               not planned  translator path (out of scope)
---   overviewWorkspacesToggle      planned  Module 21b (Super+Tab, 4-finger swipe)
---   overviewWorkspacesClose       planned  Module 21b
---   overviewClipboardToggle       planned  Module 21 (Super+V; until then: cliphist + fuzzel fallback)
---   overviewEmojiToggle           planned  Module 21 (Super+Period; until then: fuzzel-emoji fallback)
+--   overviewWorkspacesToggle      ported   Super+Tab, 4-finger swipe
+--   overviewWorkspacesClose       ported
+--   overviewClipboardToggle       ported   Super+V (the cliphist + fuzzel fallback runs only without it)
+--   overviewEmojiToggle           ported   Super+Period (fuzzel-emoji fallback only without it)
 --   sessionToggle                 not planned  Ctrl+Alt+Del: wlogout fallback
 --   sessionOpen                   not planned
 --   sessionClose                  not planned

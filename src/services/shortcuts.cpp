@@ -41,6 +41,8 @@ const std::vector<ShortcutSpec>& portedShortcuts() {
         {"brightnessDecrease", "Decrease brightness", A::Command, "brightness decrement", nullptr},
         {"settingsToggle", "Toggles the settings window", A::Command, "settings toggle", nullptr},
         {"searchToggle", "Toggles search on press", A::SearchToggle, nullptr, nullptr},
+        {"overviewWorkspacesClose", "Closes overview on press", A::SearchClose, nullptr, nullptr},
+        {"overviewWorkspacesToggle", "Toggles overview on press", A::SearchToggle, nullptr, nullptr},
         {"searchToggleRelease", "Toggles search on release", A::SearchRelease, nullptr, nullptr},
         {"searchToggleReleaseInterrupt",
          "Interrupts possibility of search being toggled on release. "
@@ -49,6 +51,8 @@ const std::vector<ShortcutSpec>& portedShortcuts() {
          "To make sure this works consistently, use binditn = MODKEYS, catchall in an automatically triggered "
          "submap that includes everything.",
          A::SearchInterrupt, nullptr, nullptr},
+        {"overviewClipboardToggle", "Toggle clipboard query on overview widget", A::ClipboardToggle, nullptr, nullptr},
+        {"overviewEmojiToggle", "Toggle emoji query on overview widget", A::EmojiToggle, nullptr, nullptr},
     };
     return table;
 }
@@ -136,8 +140,5 @@ std::string shortcutAppId(const char* env) {
     return plain ? value : kDefaultShortcutAppId;
 }
 
-std::string launcherCommand(const char* env) {
-    return env && *env ? std::string(env) : std::string(kDefaultLauncher);
-}
 
 }  // namespace codenamemeep

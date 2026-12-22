@@ -13,7 +13,8 @@
 namespace codenamemeep {
 
 // Quickshell.execDetached: double-forked, new session, no zombie left behind.
-bool spawnDetached(const std::vector<std::string>& argv);
+// `workingDirectory`: chdir there first when not empty (Quickshell's execDetached).
+bool spawnDetached(const std::vector<std::string>& argv, const std::string& workingDirectory = {});
 
 // Runs argv with LANG=C/LC_ALL=C and returns stdout (empty on failure).
 std::string runCapture(const std::vector<std::string>& argv);

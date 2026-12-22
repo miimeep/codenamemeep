@@ -417,6 +417,40 @@ Polygon build(MaterialShapeKind kind) {
                                   {{1.000, 0.000}, r100}},
                                  1)
                 .normalized();
+        case MaterialShapeKind::Clover4Leaf:
+            return customPolygon({{{1.099, 0.725}, {0.476, 0}}, {{0.725, 1.099}, {0.476, 0}}, {{0.500, 0.926}, {}}}, 4)
+                .normalized();
+        case MaterialShapeKind::Gem:
+            return customPolygon({{{1.005, 0.792}, {0.208, 0}},
+                                  {{0.5, 1.023}, {0.241, 0.778}},
+                                  {{-0.005, 0.792}, {0.208, 0}},
+                                  {{0.073, 0.258}, {0.228, 0}},
+                                  {{0.5, 0.000}, {0.241, 0.778}},
+                                  {{0.927, 0.258}, {0.228, 0}}},
+                                 1)
+                .normalized();
+        case MaterialShapeKind::PuffyDiamond:
+            return customPolygon({{{0.870, 0.130}, {0.146, 0}},
+                                  {{0.818, 0.357}, {}},
+                                  {{1.000, 0.332}, {0.853, 0}},
+                                  {{1.000, 1 - 0.332}, {0.853, 0}},
+                                  {{0.818, 1 - 0.357}, {}}},
+                                 4)
+                .transformed(rotation(90))
+                .normalized();
+        case MaterialShapeKind::PixelCircle:
+            return customPolygon({{{1.000, 0.704}, {}},         {{0.926, 0.704}, {}},         {{0.926, 0.852}, {}},
+                                  {{0.843, 0.852}, {}},         {{0.843, 0.935}, {}},         {{0.704, 0.935}, {}},
+                                  {{0.704, 1.000}, {}},         {{0.500, 1.000}, {}},         {{1 - 0.704, 1.000}, {}},
+                                  {{1 - 0.704, 0.935}, {}},     {{1 - 0.843, 0.935}, {}},     {{1 - 0.843, 0.852}, {}},
+                                  {{1 - 0.926, 0.852}, {}},     {{1 - 0.926, 0.704}, {}},     {{1 - 1.000, 0.704}, {}}},
+                                 2)
+                .normalized();
+        case MaterialShapeKind::Square: {
+            const Rounding r30{0.3, 0};
+            return fromVertices({{0.5, 0.5}, {-0.5, 0.5}, {-0.5, -0.5}, {0.5, -0.5}}, std::vector<Rounding>(4, r30), {0, 0})
+                .normalized();
+        }
         case MaterialShapeKind::Circle:
             return circle(10).transformed(rotation(45)).normalized();
     }
@@ -430,6 +464,153 @@ const std::vector<ShapeCubic>& materialShapeCubics(MaterialShapeKind kind) {
     auto it = cache.find(kind);
     if (it == cache.end()) it = cache.emplace(kind, build(kind).cubics()).first;
     return it->second;
+}
+
+namespace {
+
+// The cubics of the shape's features in order (zero-length ones included), as
+// MeasuredPolygon.measurePolygon walks them. Built per morph, not kept.
+std::vector<Cubic> featureCubics(MaterialShapeKind kind) {
+    std::vector<Cubic> out;
+    for (const auto& feature : build(kind).features) out.insert(out.end(), feature.begin(), feature.end());
+    return out;
+}
+
+double positiveModulo(double v, double mod) {
+    return std::fmod(std::fmod(v, mod) + mod, mod);
+}
+
+// LengthMeasurer.closestProgressTo, as in the JS: it samples the points at 1/3
+// and 2/3 and never the end, so the last third is not counted.
+std::pair<double, double> closestProgressTo(const Cubic& c, double threshold) {
+    constexpr int kSegments = 3;
+    double total = 0;
+    double remainder = threshold;
+    P prev{c[0], c[1]};
+    for (int i = 1; i < kSegments; ++i) {
+        const double progress = static_cast<double>(i) / kSegments;
+        const P point = pointOnCurve(c, progress);
+        const double segment = (point - prev).dist();
+        if (segment >= remainder) return {progress - (1.0 - remainder / segment) / kSegments, threshold};
+        remainder -= segment;
+        total += segment;
+        prev = point;
+    }
+    return {1.0, total};
+}
+
+double measureCubic(const Cubic& c) {
+    return closestProgressTo(c, std::numeric_limits<double>::infinity()).second;
+}
+
+struct MeasuredCubic {
+    Cubic cubic{};
+    double start = 0;
+    double end = 0;
+    double size = 0;
+
+    MeasuredCubic(const Cubic& c, double s, double e) : cubic(c), start(s), end(e), size(measureCubic(c)) {}
+
+    std::pair<MeasuredCubic, MeasuredCubic> cutAtProgress(double cut) const {
+        const double bounded = std::clamp(cut, start, end);
+        const double relative = (bounded - start) / (end - start);
+        const double t = closestProgressTo(cubic, relative * size).first;
+        const auto halves = split(cubic, t);
+        return {MeasuredCubic(halves.first, start, bounded), MeasuredCubic(halves.second, bounded, end)};
+    }
+};
+
+std::vector<MeasuredCubic> measurePolygon(const std::vector<Cubic>& cubics) {
+    std::vector<double> measures{0};
+    for (const Cubic& c : cubics) measures.push_back(measures.back() + measureCubic(c));
+    const double total = measures.back();
+    std::vector<MeasuredCubic> out;
+    if (total <= 0) return out;
+    double start = 0;
+    for (size_t i = 0; i < cubics.size(); ++i) {
+        const double next = measures[i + 1] / total;
+        if (next - measures[i] / total > kDistanceEpsilon) {
+            out.emplace_back(cubics[i], start, next);
+            start = next;
+        }
+    }
+    if (!out.empty()) out.back().end = 1;
+    return out;
+}
+
+}  // namespace
+
+ShapeMorph::ShapeMorph(MaterialShapeKind from, MaterialShapeKind to) {
+    constexpr double kAngleEpsilon = 1e-6;
+    const std::vector<MeasuredCubic> bs1 = measurePolygon(featureCubics(from));
+    const std::vector<MeasuredCubic> bs2 = measurePolygon(featureCubics(to));
+    if (bs1.empty() || bs2.empty()) return;
+    size_t i1 = 0;
+    size_t i2 = 0;
+    std::optional<MeasuredCubic> b1 = bs1[i1++];
+    std::optional<MeasuredCubic> b2 = bs2[i2++];
+    const auto next = [](const std::vector<MeasuredCubic>& list, size_t& i) -> std::optional<MeasuredCubic> {
+        if (i >= list.size()) {
+            ++i;
+            return std::nullopt;
+        }
+        return list[i++];
+    };
+    while (b1 && b2) {
+        const double b1a = i1 == bs1.size() ? 1 : b1->end;
+        const double b2a = i2 == bs2.size() ? 1 : positiveModulo(b2->end, 1);
+        const double minb = std::min(b1a, b2a);
+        Cubic seg1{};
+        Cubic seg2{};
+        std::optional<MeasuredCubic> nb1;
+        std::optional<MeasuredCubic> nb2;
+        if (b1a > minb + kAngleEpsilon) {
+            auto [a, b] = b1->cutAtProgress(minb);
+            seg1 = a.cubic;
+            nb1 = b;
+        } else {
+            seg1 = b1->cubic;
+            nb1 = next(bs1, i1);
+        }
+        if (b2a > minb + kAngleEpsilon) {
+            auto [a, b] = b2->cutAtProgress(positiveModulo(minb, 1));
+            seg2 = a.cubic;
+            nb2 = b;
+        } else {
+            seg2 = b2->cubic;
+            nb2 = next(bs2, i2);
+        }
+        match_.emplace_back(seg1, seg2);
+        b1 = nb1;
+        b2 = nb2;
+    }
+}
+
+std::vector<ShapeCubic> ShapeMorph::asCubics(double progress) const {
+    std::vector<ShapeCubic> ret;
+    if (match_.empty()) return ret;
+    ret.reserve(match_.size());
+    for (const auto& [a, b] : match_) {
+        ShapeCubic c{};
+        for (int i = 0; i < 8; ++i) c[i] = a[i] + (b[i] - a[i]) * progress;
+        ret.push_back(c);
+    }
+    // The last cubic ends where the first starts.
+    ret.back()[6] = ret.front()[0];
+    ret.back()[7] = ret.front()[1];
+    return ret;
+}
+
+void appendShapeCubics(cairo_t* cr, const std::vector<ShapeCubic>& cubics, const Rect& rect) {
+    if (cubics.empty()) return;
+    const double size = std::min(rect.w, rect.h);
+    cairo_save(cr);
+    cairo_translate(cr, rect.x, rect.y);
+    cairo_scale(cr, size, size);
+    cairo_move_to(cr, cubics[0][0], cubics[0][1]);
+    for (const ShapeCubic& c : cubics) cairo_curve_to(cr, c[2], c[3], c[4], c[5], c[6], c[7]);
+    cairo_close_path(cr);
+    cairo_restore(cr);
 }
 
 void appendMaterialShape(cairo_t* cr, MaterialShapeKind kind, const Rect& rect, double degrees) {

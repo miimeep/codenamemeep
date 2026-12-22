@@ -29,6 +29,9 @@ enum class ShortcutAction {
     SearchToggle,     // Overview.qml searchToggle (press)
     SearchRelease,    // Overview.qml searchToggleRelease (press arms, release fires)
     SearchInterrupt,  // Overview.qml searchToggleReleaseInterrupt (press disarms)
+    SearchClose,      // overviewWorkspacesClose
+    ClipboardToggle,  // overviewClipboardToggle
+    EmojiToggle,      // overviewEmojiToggle
 };
 
 struct ShortcutSpec {
@@ -40,10 +43,6 @@ struct ShortcutSpec {
 };
 
 inline constexpr const char* kDefaultShortcutAppId = "quickshell";
-
-// The overview/search is not ported; until it is, a Super tap runs this, the
-// fallback the rice's keybinds.lua uses when the shell is not alive.
-inline constexpr const char* kDefaultLauncher = "pkill fuzzel || fuzzel";
 
 // The shortcuts codenamemeep handles, in registration order.
 const std::vector<ShortcutSpec>& portedShortcuts();
@@ -84,7 +83,5 @@ std::vector<int> findShellPids(const std::filesystem::path& procDir, int selfPid
 // with a running qs). Falls back to "quickshell" when unset or not a plain
 // identifier.
 std::string shortcutAppId(const char* env);
-// $CODENAMEMEEP_LAUNCHER, else kDefaultLauncher.
-std::string launcherCommand(const char* env);
 
 }  // namespace codenamemeep

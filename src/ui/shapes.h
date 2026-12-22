@@ -12,7 +12,8 @@
 
 namespace codenamemeep {
 
-enum class MaterialShapeKind { Bun, SoftBurst, Cookie9Sided, Pentagon, Pill, Sunny, Cookie4Sided, Oval, Circle, Cookie7Sided, VerySunny, Ghostish };
+enum class MaterialShapeKind { Bun, SoftBurst, Cookie9Sided, Pentagon, Pill, Sunny, Cookie4Sided, Oval, Circle, Cookie7Sided, VerySunny, Ghostish,
+                               Clover4Leaf, Gem, PuffyDiamond, PixelCircle, Square };
 
 // One cubic: anchor0, control0, control1, anchor1.
 using ShapeCubic = std::array<double, 8>;
@@ -23,5 +24,24 @@ const std::vector<ShapeCubic>& materialShapeCubics(MaterialShapeKind kind);
 // ShapeCanvas: the normalized shape scaled to min(w, h), at the rect's
 // top-left, rotated by `degrees` around the rect centre.
 void appendMaterialShape(cairo_t* cr, MaterialShapeKind kind, const Rect& rect, double degrees = 0);
+
+// ShapeCanvas's morph between two shapes (shapes/morph.js). The rice's JS
+// measurePolygon records no corner features (it compares a cubic index to
+// `cubics.length / 2`, a float for the 1- or 3-cubic corners), so its feature
+// mapper always falls back to the identity: the outlines are matched by
+// progress from their first points, which this does too.
+class ShapeMorph {
+public:
+    ShapeMorph(MaterialShapeKind from, MaterialShapeKind to);
+    // The shape at `progress` (0: from, 1: to; the easing may overshoot).
+    std::vector<ShapeCubic> asCubics(double progress) const;
+
+private:
+    std::vector<std::pair<ShapeCubic, ShapeCubic>> match_;
+};
+
+// ShapeCanvas.onPaint: `cubics` (normalized) scaled to min(w, h) from the
+// rect's top-left.
+void appendShapeCubics(cairo_t* cr, const std::vector<ShapeCubic>& cubics, const Rect& rect);
 
 }  // namespace codenamemeep

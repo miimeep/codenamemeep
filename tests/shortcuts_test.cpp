@@ -44,7 +44,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 23);
+    CHECK(table.size() == 27);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -70,10 +70,14 @@ void testTable() {
     CHECK(findShortcut("searchToggleRelease")->action == ShortcutAction::SearchRelease);
     CHECK(findShortcut("searchToggleReleaseInterrupt")->action == ShortcutAction::SearchInterrupt);
     CHECK(findShortcut("searchToggle")->action == ShortcutAction::SearchToggle);
+    CHECK(findShortcut("overviewWorkspacesToggle")->action == ShortcutAction::SearchToggle);
+    CHECK(findShortcut("overviewWorkspacesClose")->action == ShortcutAction::SearchClose);
+    CHECK(findShortcut("overviewClipboardToggle")->action == ShortcutAction::ClipboardToggle);
+    CHECK(findShortcut("overviewEmojiToggle")->action == ShortcutAction::EmojiToggle);
 
     // Never registered: features not ported, or kept on their fallback.
     for (const char* name : {"lock", "lockFocus", "regionScreenshot",
-                             "regionSearch", "screenTranslate", "osdTrigger", "overviewWorkspacesToggle",
+                             "regionSearch", "screenTranslate", "osdTrigger",
                              "sessionToggle", "cheatsheetToggle", "oskToggle", "panelFamilyCycle"}) {
         CHECK(findShortcut(name) == nullptr);
     }
@@ -183,9 +187,6 @@ void testEnvironment() {
     CHECK(shortcutAppId("org.example-app_1") == "org.example-app_1");
     CHECK(shortcutAppId("bad id") == "quickshell");
     CHECK(shortcutAppId("a:b") == "quickshell");
-    CHECK(launcherCommand(nullptr) == "pkill fuzzel || fuzzel");
-    CHECK(launcherCommand("") == "pkill fuzzel || fuzzel");
-    CHECK(launcherCommand("rofi -show drun") == "rofi -show drun");
 }
 
 // docs/hyprland/codenamemeep.lua lists every quickshell: shortcut with its

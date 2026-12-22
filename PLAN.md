@@ -2002,6 +2002,49 @@ Audit findings that several modules rely on:
       prefix (`>`); `nonAppResultDelay`. Clipboard (`;`, cliphist) and emoji (`:`)
       prefixes, as `overviewClipboardToggle` and `overviewEmojiToggle`. No AI or
       translator results.
+    - Done (Module 21): `overview/apps.{h,cpp}` (desktop entries: Exec parsing as
+      Quickshell's, ids, Name[locale], NoDisplay/Hidden, first data dir wins; at
+      most 4096 files of 256 KiB), `overview/launcher.{h,cpp}` (LauncherSearch:
+      apps, actions incl. user scripts, `=` qalc, `$`, `?`, `;` cliphist, `:`
+      emojis from fuzzel-emoji.sh, default rows), `overview/searchview.{h,cpp}`
+      (SearchWidget/SearchBar/SearchItem: shape morph, field with select-all,
+      widths, list with the 15-then-all debounce, highlights, favicons, action
+      buttons, Lens and music buttons), `overview/overview.{h,cpp}` (the Column,
+      bounded icon cache, favicon downloads), `services/songrec.{h,cpp}`
+      (recognize-music.sh plus the Shazam/YouTube notification), the
+      `quickshell:overview` layer in main.cpp (focus grab dismissable, input region
+      = the Column), IPC `search state|toggle|open|close|workspacesToggle|
+      toggleReleaseInterrupt|clipboardToggle|emojiToggle|type TEXT`, and the
+      `overviewWorkspacesToggle/Close`, `overviewClipboardToggle`,
+      `overviewEmojiToggle` shortcuts. The fuzzel fallback
+      (`$CODENAMEMEEP_LAUNCHER`) is gone: a Super tap opens the overview.
+    - Behaviour checked against the QML in the rig: typing, Escape (closes even
+      with text), click outside, reopen (old text selected, query empty, collapsed
+      width), Ctrl+A/BackSpace, Tab, every prefix. Down moves the focus into the
+      list (current = 1, as onFocusChanged); Return then runs the current item,
+      from the field it runs the first; Up at the top returns to the field; typing
+      while the list has focus goes back to the field. Result order checked with
+      the rice's fuzzysort.js under qml6 (ties: the shorter name first).
+    - Geometry: bar, shape, field, buttons, separator, rows, verbs, labels, icons
+      to the pixel except: long names are up to ~3% narrower (Pango vs Qt's
+      NativeRendering advances; 5 px over "PulseAudio Volume Control"); rows with
+      a type label and a proportional name sit 1 px high and emoji rows are 46 px
+      apart instead of 45 in the live QML, although the same SearchItem measured
+      by qs in the rig is 46 with the column where this one puts it. Colour emoji
+      icons are drawn at 16 px (Pango scales the strike by the font's height, Qt
+      by the pixel size) to get Qt's 19 px glyphs.
+    - QML differences kept on purpose: Cliphist lists on demand (the QML only
+      refreshes when the clipboard changes while qs runs, so `;` started empty in
+      the rig); the `>` app order is directory order (the QML's comes from a
+      QHash); Network.networkName is not tracked, so the workSafety network
+      keywords never match.
+    - Memory (kB RSS / anon): before 41,736 / 6,228; open 44,552 / 6,668; with
+      app results and icons 46,328 / 7,460; closed after 1 cycle 45,792 / 8,360,
+      after 15 cycles (co, ;, :smile, >, =2+3 each) 48,844 / 9,424, after 30
+      48,768 / 9,348; fds 14, 2 threads throughout. Found on the way: pixmap icons
+      were kept at their file size (VSCodium's and CLion's 1024 px PNGs: +35 MB);
+      they are now scaled to the drawn size and the heap trimmed after loading.
+      CPU ticks: 0 closed; 5 per 3 s open and idle (the text cursor's blink).
     - 21b. Workspace overview: the workspace grid with window previews
       (hyprland-toplevel-export, frames captured on open and freed on close), drag
       to move windows, click to focus, `overviewWorkspacesToggle` (Super+Tab).

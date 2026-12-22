@@ -60,6 +60,11 @@
 #include "media/mediacontrols.h"
 #include "notifications/popup.h"
 #include "rightbar/right.h"
+#include <xkbcommon/xkbcommon-keysyms.h>
+
+#include "overview/overview.h"
+#include "services/songrec.h"
+#include "services/todo.h"
 #include "rightbar/toggleservice.h"
 #include "osd/osd.h"
 #include "services/dbus.h"
@@ -151,7 +156,7 @@ struct Output {
 };
 
 enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner, TrayPopup,
-                         ToolTip, TrayMenu };
+                         ToolTip, TrayMenu, Overview };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -323,6 +328,20 @@ struct NotificationWindow : Surface {
     Rect input;  // applied input region
     int paintedRows = 0;  // of the frame on screen
     std::unique_ptr<NotificationPopup> view;
+};
+
+// Overview.qml's PanelWindow: exists only while overviewOpen, as big as the
+// Column at its largest (not the whole screen); its input region is the
+// Column as it is drawn.
+struct OverviewWindow : Surface {
+    OverviewWindow() : Surface(SurfaceKind::Overview) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool mapped = false;
+    bool closed = false;
+    bool keyboardFocus = false;
+    std::unique_ptr<OverviewView> view;
+    Rect region;  // the input region last set
 };
 
 // SidebarRight.qml's PanelWindow: exists only while sidebarRightOpen
@@ -505,7 +524,7 @@ struct Seat {
     std::string dropBuffer;
 };
 
-enum class PasteTarget { Anime, Overlay, SidebarRight };
+enum class PasteTarget { Anime, Overlay, SidebarRight, Overview };
 
 struct App {
     wl_display* display = nullptr;
@@ -562,7 +581,6 @@ struct App {
     std::vector<std::string> shortcutsTaken;  // held by another client: skipped
     std::string shortcutStatus = "pending";
     std::string shortcutAppId = kDefaultShortcutAppId;
-    std::string launcher = kDefaultLauncher;
     std::vector<int> shellPids;    // running qs processes being waited for
     std::vector<int> shellPidfds;  // their pidfds, in poll()
     bool shortcutsDue = false;
@@ -677,6 +695,12 @@ struct App {
     // Module 19: the right sidebar while open. Its services stay after the
     // first opening, without children or a bus connection.
     std::unique_ptr<SidebarRightWindow> sidebarRight;
+    std::unique_ptr<OverviewWindow> overview;
+    std::string overviewText;         // the search field's text while it is closed
+    bool overviewKeepSearch = false;  // GlobalStates.dontAutoCancelSearch for the next open
+    std::optional<std::string> overviewPendingQuery;
+    unsigned songRecSeen = 0;
+    std::unique_ptr<SongRec> songRec;  // with its first toggle
     std::unique_ptr<Wifi> wifi;
     std::unique_ptr<Bluez> bluez;
     std::unique_ptr<ToggleService> toggles;
@@ -1701,6 +1725,7 @@ void focusGrabCleared(void* data, hyprland_focus_grab_v1*) {
         app.sidebarLeftOpen = false;
     }
     app.sidebarRightOpen = false;
+    app.overviewOpen = false;
 }
 const hyprland_focus_grab_v1_listener kFocusGrabListener = {focusGrabCleared};
 
@@ -1718,7 +1743,9 @@ void syncFocusGrab(App& app) {
     const SidebarRightWindow* right = app.sidebarRight.get();
     if (right && !(right->mapped || app.grab || app.media)) right = nullptr;
     const MediaWindow* media = app.media && app.media->mapped ? app.media.get() : nullptr;
-    if (!app.focusGrabManager || (!sidebar && !right && !media)) {
+    const OverviewWindow* overview = app.overview.get();
+    if (overview && !(overview->mapped || app.grab || app.media)) overview = nullptr;
+    if (!app.focusGrabManager || (!sidebar && !right && !media && !overview)) {
         destroyFocusGrab(app);
         return;
     }
@@ -1726,13 +1753,15 @@ void syncFocusGrab(App& app) {
     if (sidebar) desired.push_back(sidebar->surface);
     if (right) desired.push_back(right->surface);
     if (media) desired.push_back(media->surface);
+    if (overview) desired.push_back(overview->surface);
     // Bars already in the grab stay: Hyprland may have given one the focus, and
     // taking that one out would clear the grab.
     const bool barsGrabbed = std::any_of(app.bars.begin(), app.bars.end(), [&app](const auto& bar) {
         return std::find(app.grabSurfaces.begin(), app.grabSurfaces.end(), bar->surface) != app.grabSurfaces.end();
     });
-    const bool focused = (sidebar && sidebar->keyboardFocus) || (right && right->keyboardFocus);
-    if ((!sidebar && !right) || focused || barsGrabbed) {
+    const bool focused = (sidebar && sidebar->keyboardFocus) || (right && right->keyboardFocus) ||
+                         (overview && overview->keyboardFocus);
+    if ((!sidebar && !right && !overview) || focused || barsGrabbed) {
         for (auto& bar : app.bars) {
             if (bar->surface) desired.push_back(bar->surface);
         }
@@ -4039,6 +4068,233 @@ void drawSidebarRight(App& app) {
     win.needsDraw = false;
 }
 
+// ---------------------------------------------------------------- overview
+
+void overviewLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<OverviewWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void overviewLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<OverviewWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kOverviewLayerListener = {overviewLayerConfigure, overviewLayerClosed};
+
+void redrawOverview(App& app) {
+    if (app.overview) app.overview->needsDraw = true;
+}
+
+SongRec& songRec(App& app) {
+    if (!app.songRec) {
+        SongRec::Env env;
+        env.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
+        env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
+        env.tr = [&app](const char* text) { return app.translation.tr(text); };
+        app.songRec = std::make_unique<SongRec>(riceShellDir(app) / "scripts", std::move(env));
+    }
+    return *app.songRec;
+}
+
+void destroyOverview(App& app) {
+    if (!app.overview) return;
+    OverviewWindow& win = *app.overview;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    if (app.pasteTarget == PasteTarget::Overview) app.pasteTarget = PasteTarget::Anime;
+    app.overviewText = win.view->search().fieldText();
+    destroyFocusGrab(app);
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.overview.reset();
+    dropIconResolver(app);
+    app.overviewKeepSearch = false;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+LauncherEnv launcherEnv(App& app) {
+    LauncherEnv env;
+    env.spawn = [](const std::vector<std::string>& argv, const std::string& cwd) { spawnDetached(argv, cwd); };
+    env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
+    env.setClipboard = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
+    env.addTodo = [&app](const std::string& text) {
+        if (app.sidebarRight) {
+            app.sidebarRight->view->todo().addTask(text);
+            redrawSidebarRight(app);
+            return;
+        }
+        Todo todo(app.paths.stateDir() / "user" / "todo.json");
+        todo.load();
+        todo.addTask(text);
+    };
+    env.dispatch = [&app](const std::string& lua) { hyprlandDispatch(app.paths.runtimeDir, lua); };
+    env.networkName = [] { return std::string(); };  // Network.networkName is not tracked
+    env.shellDir = riceShellDir(app);
+    env.userActions = app.paths.configHome / "illogical-impulse" / "actions";
+    env.emojiScript = app.paths.configHome / "hypr" / "hyprland" / "scripts" / "fuzzel-emoji.sh";
+    env.dataDirs = xdgDataDirs(app.paths.home);
+    env.locale = environmentLocale();
+    return env;
+}
+
+void createOverview(App& app) {
+    Output* output = nullptr;
+    const std::string focused = focusedMonitorName(app);
+    for (auto& o : app.outputs) {
+        if (o->done && (!output || o->name == focused)) output = o.get();
+    }
+    if (!output) return;
+    OverviewView::Env env;
+    env.close = [&app] { app.overviewOpen = false; };
+    env.regionSearch = [&app] {
+        // The Lens button: `qs -p shellPath ipc call region search`, until the
+        // region selector is ported.
+        spawnDetached({"qs", "-p", riceShellDir(app).string(), "ipc", "call", "region", "search"});
+    };
+    env.songRecRunning = [&app] { return app.songRec && app.songRec->running(); };
+    env.toggleSongRec = [&app] {
+        songRec(app).toggle(app.config.getInt("musicRecognition.interval", 4),
+                            app.config.getInt("musicRecognition.timeout", 16));
+        redrawOverview(app);
+    };
+    env.requestPaste = [&app] {
+        app.pasteTarget = PasteTarget::Overview;
+        requestPaste(app);
+    };
+    env.iconFile = [&app](const std::string& name, int px, bool fallback) -> std::optional<std::filesystem::path> {
+        AppIconResolver& icons = iconResolver(app);
+        if (!fallback && !icons.iconExists(name)) return std::nullopt;
+        return icons.iconPath(name, px);
+    };
+    env.loadIcon = [&app](const std::filesystem::path& file, int px) {
+        return loadIconSurface(file, px, app.paths.cacheHome / "codenamemeep" / "icons",
+                               app.workspaceResolver ? app.workspaceResolver->svgStyle() : std::string());
+    };
+    env.faviconDir = app.paths.cacheHome / "quickshell" / "media" / "favicons";
+    env.userAgent = app.config.getString("networking.userAgent",
+                                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
+                                         "Gecko) Chrome/123.0.0.0 Safari/537.36");
+
+    auto search = std::make_unique<LauncherSearch>(LauncherConfig::read(app.config), launcherEnv(app));
+    auto win = std::make_unique<OverviewWindow>();
+    win->app = &app;
+    win->output = output;
+    win->view = std::make_unique<OverviewView>(app.theme, app.translation, std::move(env), std::move(search));
+    win->view->setScale(std::max(1, output->scale));
+    const Clock::time_point now = Clock::now();
+    win->view->search().restoreFieldText(app.overviewText);
+    win->view->opened(!app.overviewKeepSearch, now);
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_TOP, "quickshell:overview");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kOverviewLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
+    // Centred by the compositor: the same parity as the output's width keeps
+    // the Column on the pixel the full-screen QML window puts it.
+    int w = static_cast<int>(win->view->surfaceWidth());
+    const bool rotated = (output->transform & 1) != 0;
+    const int logicalWidth = (rotated ? output->modeHeight : output->modeWidth) / std::max(1, output->scale);
+    if (logicalWidth > 0 && (logicalWidth - w) % 2 != 0) ++w;
+    zwlr_layer_surface_v1_set_size(win->layer, static_cast<uint32_t>(w),
+                                   static_cast<uint32_t>(win->view->surfaceHeight()));
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, 0);
+    wl_surface_commit(win->surface);
+    app.overview = std::move(win);
+}
+
+// overviewScope.toggleClipboard / toggleEmojis
+void toggleOverviewQuery(App& app, const std::string& prefix) {
+    if (app.overviewOpen && app.overviewKeepSearch) {
+        app.overviewOpen = false;
+        return;
+    }
+    app.overviewKeepSearch = true;
+    app.overviewText = prefix;
+    if (app.overview) {
+        app.overview->view->setSearchingText(prefix, Clock::now());
+        app.overview->view->search().closed();
+        redrawOverview(app);
+    } else {
+        app.overviewPendingQuery = prefix;
+    }
+    app.overviewOpen = true;
+}
+
+void syncOverview(App& app, Clock::time_point now) {
+    if (app.overview && app.overview->closed) app.overviewOpen = false;
+    const bool was = app.overview != nullptr;
+    if (was && !app.overviewOpen) destroyOverview(app);
+    if (app.overviewOpen && !app.overview) {
+        createOverview(app);
+        if (app.overview && app.overviewPendingQuery) {
+            app.overview->view->setSearchingText(*app.overviewPendingQuery, now);
+        }
+        app.overviewPendingQuery.reset();
+    }
+    if (!app.overview) app.overviewOpen = false;
+    if (app.songRec && app.songRec->generation() != app.songRecSeen) {
+        app.songRecSeen = app.songRec->generation();
+        redrawOverview(app);
+    }
+    if (app.overview) {
+        app.overview->view->tick(now);
+        if (app.overview->view->needsDraw(now)) app.overview->needsDraw = true;
+    }
+}
+
+void drawOverview(App& app) {
+    if (!app.overview) return;
+    OverviewWindow& win = *app.overview;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const int32_t scale = std::max(1, win.output->scale);
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    const Clock::time_point now = Clock::now();
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    const size_t icons = win.view->cachedIcons();
+    win.view->draw(cr, win.width, win.height, now);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+#ifdef __GLIBC__
+    // Icons decoded at full size (then scaled down) leave freed heap behind.
+    if (win.view->cachedIcons() != icons) malloc_trim(0);
+#endif
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    // mask: Region { item: columnLayout }
+    const Rect column = win.view->column(win.width, now);
+    if (column.x != win.region.x || column.y != win.region.y || column.w != win.region.w || column.h != win.region.h) {
+        wl_region* region = wl_compositor_create_region(app.compositor);
+        wl_region_add(region, static_cast<int32_t>(std::floor(column.x)), static_cast<int32_t>(std::floor(column.y)),
+                      static_cast<int32_t>(std::ceil(column.w)), static_cast<int32_t>(std::ceil(column.h)));
+        wl_surface_set_input_region(win.surface, region);
+        wl_region_destroy(region);
+        win.region = column;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.mapped = true;
+    win.needsDraw = false;
+}
+
 // ---------------------------------------------------------------- screen corners
 
 void cornerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
@@ -4166,6 +4422,7 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     if (app.settings && app.settings->surface == surface) return app.settings.get();
     if (app.media && app.media->surface == surface) return app.media.get();
     if (app.sidebarRight && app.sidebarRight->surface == surface) return app.sidebarRight.get();
+    if (app.overview && app.overview->surface == surface) return app.overview.get();
     for (auto& corner : app.corners) {
         if (corner->surface == surface) return corner.get();
     }
@@ -4218,6 +4475,11 @@ void pointerMoved(App& app, Surface& target) {
         RightSidebar& view = *static_cast<SidebarRightWindow&>(target).view;
         if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
         else view.pointerLeave();
+    } else if (target.kind == SurfaceKind::Overview) {
+        OverviewView& view = *static_cast<OverviewWindow&>(target).view;
+        if (target.pointerInside) view.motion(target.pointerX, target.pointerY);
+        else view.leave();
+        target.needsDraw = true;
     } else if (target.kind == SurfaceKind::Corner) {
         cornerPointerMoved(app, static_cast<CornerWindow&>(target), false);
     } else if (target.kind == SurfaceKind::TrayPopup) {
@@ -4314,6 +4576,11 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         RightSidebar& view = *static_cast<SidebarRightWindow&>(target).view;
         if (pressed) view.press(target.pointerX, target.pointerY, button);
         else view.release(target.pointerX, target.pointerY, button);
+    } else if (target.kind == SurfaceKind::Overview) {
+        OverviewView& view = *static_cast<OverviewWindow&>(target).view;
+        if (pressed) view.press(target.pointerX, target.pointerY, button);
+        else view.release(target.pointerX, target.pointerY, button);
+        target.needsDraw = true;
     } else if (target.kind == SurfaceKind::Corner) {
         if (pressed && button == BTN_LEFT) cornerAction(*seat.app, static_cast<CornerWindow&>(target));
     } else if (target.kind == SurfaceKind::TrayPopup) {
@@ -4373,6 +4640,11 @@ void pointerFrame(void* data, wl_pointer*) {
     }
     if (focus->kind == SurfaceKind::SidebarRight) {
         static_cast<SidebarRightWindow&>(*focus).view->wheel(wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
+        return;
+    }
+    if (focus->kind == SurfaceKind::Overview) {
+        static_cast<OverviewWindow&>(*focus).view->wheel(wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
+        focus->needsDraw = true;
         return;
     }
     if (focus->kind == SurfaceKind::Overlay) {
@@ -4441,6 +4713,13 @@ void setSidebarKeyboardFocus(Surface* target, bool focused) {
         win->view->setKeyboardFocus(focused);
         return;
     }
+    if (target && target->kind == SurfaceKind::Overview) {
+        auto* win = static_cast<OverviewWindow*>(target);
+        win->keyboardFocus = focused;
+        win->view->setKeyboardFocus(focused);
+        win->needsDraw = true;
+        return;
+    }
     if (target && target->kind == SurfaceKind::SidebarLeft) {
         auto* win = static_cast<SidebarLeftWindow*>(target);
         win->keyboardFocus = focused;
@@ -4475,6 +4754,16 @@ void sidebarKey(Seat& seat, uint32_t key) {
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::SidebarRight) {
         static_cast<SidebarRightWindow&>(*seat.keyboardFocus)
             .view->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
+        return;
+    }
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Overview) {
+        auto& win = static_cast<OverviewWindow&>(*seat.keyboardFocus);
+        const uint32_t sym = seat.xkb->keysym(key);
+        win.needsDraw = true;
+        // The Column's Keys handler: Escape closes.
+        if (!win.view->key(sym, seat.xkb->utf8(key), seat.xkb->modifiers(), Clock::now()) && sym == XKB_KEY_Escape) {
+            seat.app->overviewOpen = false;
+        }
         return;
     }
     if (!seat.xkb || !seat.keyboardFocus || seat.keyboardFocus->kind != SurfaceKind::SidebarLeft) return;
@@ -4712,6 +5001,8 @@ void readPaste(App& app) {
         if (app.overlay) app.overlay->paste(app.pasteBuffer);
     } else if (app.pasteTarget == PasteTarget::SidebarRight) {
         if (app.sidebarRight) app.sidebarRight->view->paste(app.pasteBuffer);
+    } else if (app.pasteTarget == PasteTarget::Overview) {
+        if (app.overview) app.overview->view->paste(app.pasteBuffer, Clock::now());
     } else if (app.anime) {
         app.anime->paste(app.pasteBuffer);
     }
@@ -4746,6 +5037,7 @@ void releaseKeyboard(Seat& seat) {
 // keyboard focus; the bar never does.
 void syncKeyboards(App& app) {
     const bool wanted = app.sidebarLeft != nullptr || app.sidebarRight != nullptr || app.settings != nullptr
+                     || app.overview != nullptr
                      || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
     for (auto& seat : app.seats) {
         const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
@@ -5305,10 +5597,9 @@ constexpr auto kShortcutGrace = std::chrono::milliseconds(1500);
 
 std::string handleCommand(App& app, const std::string& command);
 
-// GlobalStates.overviewOpen = !overviewOpen. The overview/search is not
-// ported, so the toggle runs keybinds.lua's launcher fallback instead.
+// GlobalStates.overviewOpen = !overviewOpen
 void toggleSearch(App& app) {
-    spawnDetached({"sh", "-c", app.launcher});
+    app.overviewOpen = !app.overviewOpen;
 }
 
 void runShortcut(App& app, const ShortcutSpec& spec, bool pressed) {
@@ -5328,6 +5619,17 @@ void runShortcut(App& app, const ShortcutSpec& spec, bool pressed) {
         break;
     case ShortcutAction::SearchInterrupt:
         if (pressed) app.superTap.interrupt();
+        break;
+    case ShortcutAction::SearchClose:
+        if (pressed) app.overviewOpen = false;
+        break;
+    case ShortcutAction::ClipboardToggle:
+    case ShortcutAction::EmojiToggle:
+        if (pressed) {
+            const LauncherConfig config = LauncherConfig::read(app.config);
+            toggleOverviewQuery(app, spec.action == ShortcutAction::ClipboardToggle ? config.prefix.clipboard
+                                                                                     : config.prefix.emojis);
+        }
         break;
     }
 }
@@ -5420,7 +5722,7 @@ void shellProcessExited(App& app, size_t index) {
 }
 
 std::string shortcutsSummary(const App& app) {
-    std::string out = "appId=" + app.shortcutAppId + "\nstatus=" + app.shortcutStatus + "\nlauncher=" + app.launcher
+    std::string out = "appId=" + app.shortcutAppId + "\nstatus=" + app.shortcutStatus
         + "\nsuperTapArmed=" + boolText(app.superTap.armed()) + "\nregistered=" + std::to_string(app.shortcuts.size());
     for (const auto& entry : app.shortcuts) out += std::string(" ") + entry->spec->name;
     out += "\ntaken=" + std::to_string(app.shortcutsTaken.size());
@@ -5643,6 +5945,45 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
 
+    // Overview.qml IpcHandler { target: "search" }
+    if (command == "search state") {
+        std::string out = "open=" + boolText(app.overviewOpen) + "\n";
+        if (app.overview) {
+            SearchView& view = app.overview->view->search();
+            out += "text=" + view.fieldText() + "\nquery=" + view.searchingText() +
+                   "\nresults=" + std::to_string(view.search().results().size()) +
+                   "\nshown=" + std::to_string(view.shownCount()) +
+                   "\ncurrent=" + std::to_string(view.currentIndex()) + "\n";
+            for (size_t i = 0; i < std::min<size_t>(view.search().results().size(), 8); ++i) {
+                const LauncherResult& r = view.search().results()[i];
+                out += "result=" + r.type + "\t" + r.name + "\n";
+            }
+        }
+        return out + "songrec=" + boolText(app.songRec && app.songRec->running()) + "\n";
+    }
+    if (command == "search toggle" || command == "search workspacesToggle") {
+        app.overviewOpen = !app.overviewOpen;
+        return "ok\n";
+    }
+    if (command == "search open" || command == "search close") {
+        app.overviewOpen = command == "search open";
+        return "ok\n";
+    }
+    if (command == "search toggleReleaseInterrupt") {
+        app.superTap.interrupt();
+        return "ok\n";
+    }
+    if (command == "search clipboardToggle" || command == "search emojiToggle") {
+        const LauncherConfig config = LauncherConfig::read(app.config);
+        toggleOverviewQuery(app, command == "search clipboardToggle" ? config.prefix.clipboard : config.prefix.emojis);
+        return "ok\n";
+    }
+    if (command.rfind("search type ", 0) == 0) {  // tests: panelWindow.setSearchingText
+        if (!app.overview) return "error: closed\n";
+        app.overview->view->setSearchingText(command.substr(12), Clock::now());
+        redrawOverview(app);
+        return "ok\n";
+    }
     // SidebarRight.qml IpcHandler { target: "sidebarRight" }
     if (command == "sidebarRight state") return "open=" + boolText(app.sidebarRightOpen) + "\n";
     if (command == "sidebarRight toggle" || command == "sidebarRight open" || command == "sidebarRight close") {
@@ -5876,10 +6217,11 @@ void printUsage() {
         "  osdVolume state | osdVolume trigger | osdVolume hide | osdVolume toggle\n"
         "  notifications state | notifications toggleSilent | notifications discardAll | notifications timeoutAll | notifications markAllRead\n"
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
+        "  search state | search toggle | search open | search close | search workspacesToggle\n"
+        "  search toggleReleaseInterrupt | search clipboardToggle | search emojiToggle | search type TEXT\n"
         "\n"
         "environment:\n"
-        "  CODENAMEMEEP_SHORTCUT_APPID   global shortcut app id (default quickshell)\n"
-        "  CODENAMEMEEP_LAUNCHER         command for a Super tap (default: pkill fuzzel || fuzzel)\n");
+        "  CODENAMEMEEP_SHORTCUT_APPID   global shortcut app id (default quickshell)\n");
 }
 
 bool loadFoundation(App& app, const char* who) {
@@ -6018,7 +6360,6 @@ int main(int argc, char** argv) {
     connectHyprland(app);
     if (app.hyprEventsFd < 0) app.hyprRetry = Clock::now() + kHyprlandReconnect;
     app.shortcutAppId = shortcutAppId(std::getenv("CODENAMEMEEP_SHORTCUT_APPID"));
-    app.launcher = launcherCommand(std::getenv("CODENAMEMEEP_LAUNCHER"));
     app.shortcutsDue = true;
     app.shortcutsAt = Clock::now() + kShortcutGrace;
     refreshHyprland(app);
@@ -6069,6 +6410,7 @@ int main(int argc, char** argv) {
         syncBars(app);  // picks up layer surfaces the compositor closed
         syncSidebarLeft(app);
         syncSidebarRight(app, now);
+        syncOverview(app, now);
         syncCorners(app);
         {
             Overlay& overlay = *app.overlay;
@@ -6156,6 +6498,7 @@ int main(int argc, char** argv) {
         syncMediaWindow(app);
         drawMediaWindow(app);
         drawSidebarRight(app);
+        drawOverview(app);
         app.osd.tick(now);
         syncOsdWindow(app);
         drawOsdWindow(app);
@@ -6214,6 +6557,11 @@ int main(int argc, char** argv) {
             consider(win->view->timeoutMs(now));
         }
         if (!app.sidebarRightOpen != !app.sidebarRight) consider(0);
+        if (const OverviewWindow* win = app.overview.get()) {
+            if (win->needsDraw && !win->frame && win->configured) consider(0);
+            consider(win->view->timeoutMs(now));
+        }
+        if (!app.overviewOpen != !app.overview) consider(0);
         if (app.bluez) consider(app.bluez->bus().timeoutMs(now));
         if (!app.delayedCommand.empty()) consider(msUntil(now, app.delayedDue));
         if (app.osd.deadline()) consider(msUntil(now, *app.osd.deadline()));
@@ -6311,6 +6659,12 @@ int main(int argc, char** argv) {
         const size_t listFds = fds.size();
         const RightSidebar* polledList = app.sidebarRight ? app.sidebarRight->view.get() : nullptr;
         if (app.sidebarRight) app.sidebarRight->view->appendPollFds(fds);
+        const size_t overviewFds = fds.size();
+        const OverviewView* polledOverview = app.overview ? app.overview->view.get() : nullptr;
+        if (app.overview) app.overview->view->appendPollFds(fds);
+        const size_t songRecFds = fds.size();
+        const SongRec* polledSongRec = app.songRec.get();
+        if (app.songRec) app.songRec->appendPollFds(fds);
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -6351,6 +6705,14 @@ int main(int argc, char** argv) {
         }
         if (polledList && app.sidebarRight && app.sidebarRight->view.get() == polledList) {
             app.sidebarRight->view->dispatch(fds, listFds);
+        }
+        if (polledOverview && app.overview && app.overview->view.get() == polledOverview) {
+            size_t index = overviewFds;
+            app.overview->view->dispatch(fds, index, Clock::now());
+        }
+        if (polledSongRec && app.songRec.get() == polledSongRec) {
+            size_t index = songRecFds;
+            app.songRec->dispatch(fds, index);
         }
         // Before IPC, which can start requests and change the fd list.
         if (app.booru) app.booru->dispatch(fds, kBooruFds);
@@ -6425,6 +6787,8 @@ int main(int argc, char** argv) {
         hyprlandDispatch(app.paths.runtimeDir, moveCursorDispatch(app.cursorRestoreX, app.cursorRestoreY));
     }
     destroySidebarRight(app);
+    destroyOverview(app);
+    app.songRec.reset();  // stops a recognition in progress
     for (auto& corner : app.corners) destroyCorner(app, *corner);
     app.corners.clear();
     app.toggles.reset();

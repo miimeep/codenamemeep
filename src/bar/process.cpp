@@ -43,7 +43,7 @@ void redirectNull(int target, int flags) {
 
 }  // namespace
 
-bool spawnDetached(const std::vector<std::string>& argv) {
+bool spawnDetached(const std::vector<std::string>& argv, const std::string& workingDirectory) {
     if (argv.empty()) return false;
     auto args = toArgv(argv);
     const pid_t child = fork();
@@ -53,6 +53,10 @@ bool spawnDetached(const std::vector<std::string>& argv) {
         setsid();
         if (fork() != 0) _exit(0);
         redirectNull(STDIN_FILENO, O_RDONLY);
+        if (!workingDirectory.empty() && chdir(workingDirectory.c_str()) != 0) {
+            // QProcess::startDetached fails then; the program is not run.
+            _exit(127);
+        }
         execvp(args[0], args.data());
         _exit(127);
     }
