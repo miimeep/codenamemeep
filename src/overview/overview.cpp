@@ -99,18 +99,26 @@ void OverviewView::setSearchingText(const std::string& text, Clock::time_point n
     ui_.dirty = true;
 }
 
+// The surface keeps one size, room for both the grid and the search results,
+// whichever is shown. Hyprland animates a layer surface's resize and scales
+// the old buffer into the moving box meanwhile, so switching sizes when the
+// first letter was typed squashed the grid before the results appeared.
+// Only the drawing and the input region (column()) follow what is shown.
 double OverviewView::surfaceWidth() const {
-    if (gridShown()) return std::ceil(grid_->width());
     // The search bar at its widest.
     const Theme& t = ui_.theme;
-    return std::ceil(10 + 39 + 6 + t.sizes.searchWidth + 6 + 40 + 6 + 40 + 4 + 4 + 2 * t.sizes.elevationMargin);
+    double w = 10 + 39 + 6 + t.sizes.searchWidth + 6 + 40 + 6 + 40 + 4 + 4 + 2 * t.sizes.elevationMargin;
+    if (grid_) w = std::max(w, grid_->width());
+    return std::ceil(w);
 }
 
 double OverviewView::surfaceHeight() const {
     const Theme& t = ui_.theme;
-    if (gridShown()) return std::ceil(search_->targetHeight() + kColumnSpacing + grid_->height());
-    return std::ceil(SearchView::kBarHeight + 4 * SearchView::kVerticalPadding + 1 + SearchView::kListMax +
-                     2 * t.sizes.elevationMargin);
+    // SearchView::targetHeight() without and with the results list.
+    const double bar = SearchView::kBarHeight + 4 * SearchView::kVerticalPadding + 2 * t.sizes.elevationMargin;
+    double h = bar + 1 + SearchView::kListMax;
+    if (grid_) h = std::max(h, bar + kColumnSpacing + grid_->height());
+    return std::ceil(h);
 }
 
 Rect OverviewView::column(double surfaceWidth, Clock::time_point now) const {

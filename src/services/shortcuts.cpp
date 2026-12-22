@@ -146,6 +146,26 @@ std::vector<int> findShellPids(const fs::path& procDir, int selfPid, size_t limi
     return pids;
 }
 
+bool cliphistWatcherRunning(const fs::path& procDir) {
+    std::error_code ec;
+    for (fs::directory_iterator it(procDir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c); })) {
+            continue;
+        }
+        std::ifstream in(it->path() / "cmdline", std::ios::binary);
+        std::string cmd(4096, '\0');
+        in.read(cmd.data(), static_cast<std::streamsize>(cmd.size()));
+        cmd.resize(static_cast<size_t>(in.gcount()));
+        std::replace(cmd.begin(), cmd.end(), '\0', ' ');
+        if (cmd.find("wl-paste") != std::string::npos && cmd.find("--watch") != std::string::npos &&
+            cmd.find("cliphist") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string shortcutAppId(const char* env) {
     if (!env || !*env) return kDefaultShortcutAppId;
     const std::string value = env;

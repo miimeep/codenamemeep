@@ -13,8 +13,9 @@
 #                                config with backups); sudo and downloads still ask
 #   ./install.sh --download      also yes to downloads (fonts, matugen binary,
 #                                Python venv, Real-ESRGAN); sudo still asks
-#   ./install.sh --skip=LIST     skip steps: packages,fonts,venv,esrgan,build,
-#                                colors,theming,hypr,eza (comma separated)
+#   ./install.sh --skip=LIST     skip steps: packages,network,fonts,cursor,venv,
+#                                esrgan,build,colors,theming,hypr,eza (comma
+#                                separated)
 #   ./install.sh --prefix DIR    install somewhere else than ~/.local
 set -euo pipefail
 
@@ -139,6 +140,8 @@ DEPS=(
     # buttons open, and the portals hyprland-portals.conf names.
     "kitty|cmd:kitty|x11-terms/kitty|kitty"
     "fish (kitty.conf's shell)|cmd:fish|app-shells/fish|fish"
+    "starship (the fish prompt, ii's config.fish)|cmd:starship|app-shells/starship|starship"
+    "eza (ls in ii's config.fish)|cmd:eza|sys-apps/eza|eza"
     "uv (the Python venv, as ii makes it)|cmd:uv|dev-python/uv|uv"
     "KDE platform theme for Qt apps|file:/usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so /usr/lib64/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so|kde-plasma/plasma-integration|plasma-integration"
     "Darkly Qt style|file:/usr/lib/qt6/plugins/styles/darkly6.so /usr/lib64/qt6/plugins/styles/darkly6.so|x11-themes/darkly|darkly-bin"
@@ -155,6 +158,7 @@ DEPS=(
     "xdg-desktop-portal-hyprland|file:/usr/lib/xdg-desktop-portal-hyprland /usr/libexec/xdg-desktop-portal-hyprland|gui-libs/xdg-desktop-portal-hyprland|xdg-desktop-portal-hyprland"
     "freedesktop sounds|file:/usr/share/sounds/freedesktop/stereo/complete.oga|x11-themes/sound-theme-freedesktop|sound-theme-freedesktop"
     "JetBrains Mono NF|font:JetBrains Mono NF|media-fonts/nerdfonts|ttf-jetbrains-mono-nerd"
+    "Colour emoji font (the emoji search, as ii: Twemoji)|font:Twemoji/Noto Color Emoji|media-fonts/noto-emoji|ttf-twemoji"
     # runtime tools
     "ffmpeg|cmd:ffmpeg|media-video/ffmpeg|ffmpeg"
     "lame|cmd:lame|media-sound/lame|lame"
@@ -302,6 +306,49 @@ FONTS=(
     "Readex Pro|https://raw.githubusercontent.com/google/fonts/main/ofl/readexpro/ReadexPro%5BHEXP%2Cwght%5D.ttf|ReadexPro.ttf"
     "Space Grotesk|https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf|SpaceGrotesk.ttf"
 )
+# ------------------------------------------------------------ NetworkManager
+# The sidebar's Wi-Fi/Ethernet toggles and lists talk to NetworkManager (nmcli);
+# a fresh install often has it installed but not running.
+bold "NetworkManager"
+if skipped network; then
+    info "skipped (--skip=network)"
+elif ! have NetworkManager && ! [ -x /usr/bin/NetworkManager ] && ! [ -x /usr/sbin/NetworkManager ]; then
+    info "NetworkManager is not installed (see Packages above: nmcli)"
+elif [ -d /run/systemd/system ] && have systemctl; then
+    nm_enabled=$(systemctl is-enabled NetworkManager.service 2>/dev/null || true)
+    nm_active=$(systemctl is-active NetworkManager.service 2>/dev/null || true)
+    if [ "$nm_enabled" = enabled ] && [ "$nm_active" = active ]; then
+        info "ok       NetworkManager.service enabled and running"
+    else
+        info "NetworkManager.service: ${nm_enabled:-unknown}, ${nm_active:-unknown}"
+        for other in systemd-networkd iwd dhcpcd wpa_supplicant; do
+            [ "$(systemctl is-active "$other.service" 2>/dev/null || true)" = active ] &&
+                warn "$other.service is running too; it may fight NetworkManager over the same interfaces"
+        done
+        if ask_sudo "Enable and start NetworkManager now (sudo systemctl enable --now NetworkManager)?"; then
+            run sudo systemctl enable --now NetworkManager.service || warn "systemctl failed"
+        fi
+    fi
+elif have rc-service && have rc-update; then
+    nm_boot=0; nm_up=0
+    rc-update show default 2>/dev/null | grep -qw NetworkManager && nm_boot=1
+    rc-service NetworkManager status >/dev/null 2>&1 && nm_up=1
+    if [ $nm_boot = 1 ] && [ $nm_up = 1 ]; then
+        info "ok       NetworkManager in the default runlevel and started"
+    else
+        for other in dhcpcd iwd wpa_supplicant netifrc; do
+            rc-service "$other" status >/dev/null 2>&1 &&
+                warn "the $other service is running too; it may fight NetworkManager over the same interfaces"
+        done
+        if ask_sudo "Add NetworkManager to the default runlevel and start it (sudo rc-update add NetworkManager default; sudo rc-service NetworkManager start)?"; then
+            [ $nm_boot = 1 ] || run sudo rc-update add NetworkManager default || warn "rc-update failed"
+            [ $nm_up = 1 ] || run sudo rc-service NetworkManager start || warn "rc-service failed"
+        fi
+    fi
+else
+    info "unknown init system: start NetworkManager at boot yourself"
+fi
+
 NERD_URL="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz"
 bold "Fonts"
 if skipped fonts; then
@@ -326,6 +373,58 @@ else
             fi
         fi
         have fc-cache && run fc-cache -f "$FONT_DIR"
+    fi
+fi
+
+# ------------------------------------------------------------ cursor
+# The ii rice's cursor: Bibata-Modern-Classic 2.0.6 at size 24 (its
+# illogical-impulse-bibata-modern-classic-bin package, upstream's release
+# tarball; `hyprctl setcursor Bibata-Modern-Classic 24` in execs.lua). The
+# same release is pinned here and unpacked into ~/.local/share/icons when no
+# copy is installed. env.lua sets XCURSOR_*/HYPRCURSOR_* for apps that draw
+# their own cursor (XWayland, GTK3); gsettings covers GTK apps.
+CURSOR=Bibata-Modern-Classic
+CURSOR_SIZE=24
+CURSOR_URL="https://github.com/ful1e5/Bibata_Cursor/releases/download/v2.0.6/Bibata-Modern-Classic.tar.xz"
+CURSOR_SHA256=4cfe5256374d7a465e05d6590dbc10745dc9d362bf955eaa2ac79b4070b0f3aa
+cursor_dir() {
+    local d
+    for d in "$DATA_HOME/icons" "$HOME/.icons" /usr/local/share/icons /usr/share/icons; do
+        [ -f "$d/$CURSOR/index.theme" ] && [ -d "$d/$CURSOR/cursors" ] && { printf '%s\n' "$d/$CURSOR"; return 0; }
+    done
+    return 1
+}
+bold "Cursor ($CURSOR $CURSOR_SIZE, as ii)"
+if skipped cursor; then
+    info "skipped (--skip=cursor)"
+else
+    if dir=$(cursor_dir); then
+        info "ok       $dir"
+    elif have curl && have tar && ask_net "Download $CURSOR 2.0.6 (the ii rice's cursor, GPL-3.0, ~2 MB) into $DATA_HOME/icons?"; then
+        if run curl -fL --proto '=https' -o "$TMP/bibata.tar.xz" "$CURSOR_URL" && [ "$DRY" = 0 ]; then
+            if [ "$(sha256sum "$TMP/bibata.tar.xz" | cut -d' ' -f1)" = "$CURSOR_SHA256" ]; then
+                mkdir -p "$DATA_HOME/icons"
+                tar -xJf "$TMP/bibata.tar.xz" -C "$DATA_HOME/icons" "$CURSOR/" && info "installed $DATA_HOME/icons/$CURSOR"
+            else
+                warn "checksum mismatch; nothing installed (expected $CURSOR_SHA256)"
+            fi
+        fi
+    else
+        info "missing  $CURSOR: install bibata-cursor-theme-bin (AUR) or rerun with --download"
+    fi
+    if have gsettings && cursor_dir >/dev/null; then
+        if [ "$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null)" != "'$CURSOR'" ] ||
+           [ "$(gsettings get org.gnome.desktop.interface cursor-size 2>/dev/null)" != "$CURSOR_SIZE" ]; then
+            if ask "Use $CURSOR $CURSOR_SIZE for GTK apps too (gsettings cursor-theme/cursor-size)?"; then
+                run gsettings set org.gnome.desktop.interface cursor-theme "$CURSOR"
+                run gsettings set org.gnome.desktop.interface cursor-size "$CURSOR_SIZE"
+            fi
+        else
+            info "ok       GTK cursor-theme $CURSOR $CURSOR_SIZE"
+        fi
+    fi
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && have hyprctl && cursor_dir >/dev/null; then
+        info "(applies to Hyprland at the next login, or now with: hyprctl setcursor $CURSOR $CURSOR_SIZE)"
     fi
 fi
 
@@ -491,7 +590,7 @@ fi
 # portal configs, verbatim from dots-hyprland (GPL-3.0; data/dots/README.md).
 # Its installer overwrites them; here every file that differs is backed up as
 # FILE.bak-<date> first, and files the rice doesn't ship are left alone.
-bold "ii app configs (kitty, KDE/Qt/Dolphin, Kvantum, portals)"
+bold "ii app configs (kitty, fish, KDE/Qt/Dolphin, Kvantum, portals)"
 DOTS="$SHARE/dots/config"
 [ -d "$DOTS" ] || DOTS="$SRC/data/dots/config"  # before the build step has installed it
 GEN="$STATE_HOME/quickshell/user/generated"
@@ -501,10 +600,17 @@ else
     # The eza step below appends a symbol_map block to kitty.conf; that alone
     # doesn't make it differ.
     without_eza() { awk '/^# codenamemeep install.sh: Nerd Font glyphs/ { skip = 2 } skip > 0 { skip--; next } { print }' "$1" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'; }
+    # Apps rewrite these at runtime (kde-material-you-colors recolours
+    # kdeglobals, Dolphin saves its state, fish its universal variables): once
+    # installed, a rerun leaves them alone instead of offering the static copy.
+    RUNTIME_DOTS=" kdeglobals dolphinrc fish/fish_variables "
+    DOTS_DONE="$STATE_HOME/codenamemeep/dots-installed"
     changed=()
     while IFS= read -r -d '' file; do
         rel=${file#"$DOTS"/}
-        if [ "$rel" = kitty/kitty.conf ] && [ -f "$CONFIG_HOME/$rel" ]; then
+        if [[ $RUNTIME_DOTS == *" $rel "* ]] && [ -e "$CONFIG_HOME/$rel" ] && grep -qxF "$rel" "$DOTS_DONE" 2>/dev/null; then
+            continue
+        elif [ "$rel" = kitty/kitty.conf ] && [ -f "$CONFIG_HOME/$rel" ]; then
             cmp -s <(without_eza "$file") <(without_eza "$CONFIG_HOME/$rel") || changed+=("$rel")
         else
             cmp -s "$file" "$CONFIG_HOME/$rel" || changed+=("$rel")
@@ -519,7 +625,11 @@ else
         if ask "Install these files from the ii rice (differing ones are backed up as .bak-$STAMP)?"; then
             for rel in "${changed[@]}"; do
                 backup "$CONFIG_HOME/$rel"
-                run install -Dm644 "$DOTS/$rel" "$CONFIG_HOME/$rel"
+                run install -D -m "$(stat -c %a "$DOTS/$rel")" "$DOTS/$rel" "$CONFIG_HOME/$rel"
+                if [[ $RUNTIME_DOTS == *" $rel "* ]] && [ "$DRY" = 0 ] && ! grep -qxF "$rel" "$DOTS_DONE" 2>/dev/null; then
+                    mkdir -p "$(dirname "$DOTS_DONE")"
+                    printf '%s\n' "$rel" >>"$DOTS_DONE"
+                fi
             done
         fi
     fi

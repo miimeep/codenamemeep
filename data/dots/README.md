@@ -14,6 +14,9 @@ licence, and pass the source (these files) along.
 | `config/kitty/kitty.conf` | `dots/.config/kitty/kitty.conf` | `~/.config/kitty/kitty.conf` |
 | `config/kitty/search.py` | `dots/.config/kitty/search.py` (from trygveaa/kitty-kitten-search, GPLv3) | `~/.config/kitty/search.py` |
 | `config/kitty/scroll_mark.py` | `dots/.config/kitty/scroll_mark.py` | `~/.config/kitty/scroll_mark.py` |
+| `config/fish/config.fish`, `auto-Hypr.fish`, `fish_variables` | `dots/.config/fish/` | `~/.config/fish/` (`fish_variables` only once: fish rewrites it) |
+| `config/starship.toml` | `dots/.config/starship.toml` | `~/.config/starship.toml` (the prompt `config.fish` starts) |
+| `fuzzel-emoji.sh` | `dots/.config/hypr/hyprland/scripts/fuzzel-emoji.sh` | read in place by the launcher's emoji search when `~/.config/hypr/hyprland/scripts/fuzzel-emoji.sh` (the rice's copy) is absent |
 | `config/kdeglobals` | `dots/.config/kdeglobals` | `~/.config/kdeglobals` |
 | `config/dolphinrc` | `dots/.config/dolphinrc` | `~/.config/dolphinrc` |
 | `config/darklyrc` | `dots/.config/darklyrc` | `~/.config/darklyrc` |
@@ -31,8 +34,12 @@ removed, a header added).
 ## How they are applied
 
 - **install.sh, "ii app configs" step:**
-  - Copies every file under `config/` that differs from the user's copy.
-    Each existing file is first backed up as `FILE.bak-<date>`.
+  - Copies every file under `config/` that differs from the user's copy,
+    with its upstream mode. Each existing file is first backed up as
+    `FILE.bak-<date>`.
+  - `kdeglobals`, `dolphinrc` and `fish/fish_variables` are rewritten by
+    their apps at runtime, so after one install (recorded in
+    `~/.local/state/codenamemeep/dots-installed`) reruns leave them alone.
   - Files the rice doesn't ship are left alone. The rice's installer instead
     syncs whole directories and overwrites.
   - Then does what the rice's `2.setups.sh` does: `color-scheme prefer-dark`
@@ -53,6 +60,13 @@ removed, a header added).
 - **Hyprland env (`data/hypr/env.lua`, as the rice's):** sets
   `QT_QPA_PLATFORMTHEME=kde`, `XDG_MENU_PREFIX=plasma-`, and
   `ILLOGICAL_IMPULSE_VIRTUAL_ENV`, which points at codenamemeep's venv.
+
+- **Cursor:** not bundled. install.sh downloads the release the rice's
+  `illogical-impulse-bibata-modern-classic-bin` package uses (Bibata
+  Modern Classic 2.0.6 by ful1e5, GPL-3.0, checksum pinned) into
+  `~/.local/share/icons` when no copy is installed. `execs.lua` runs the
+  rice's `hyprctl setcursor Bibata-Modern-Classic 24`, and env.lua and
+  gsettings give the same theme to apps that draw their own cursor.
 
 Other GPL-3.0 material from the rice in this repository: `data/scripts/`
 (see its README) and `data/hypr/general.lua`/`rules.lua` (verbatim), plus

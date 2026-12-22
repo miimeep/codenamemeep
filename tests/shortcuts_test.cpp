@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <unistd.h>
 
@@ -190,6 +191,27 @@ void testShellPids(const fs::path& dir) {
     fs::remove_all(dir);
 }
 
+void testCliphistWatcher(const fs::path& dir) {
+    fs::remove_all(dir);
+    auto proc = [&](const std::string& pid, const std::vector<std::string>& argv) {
+        fs::create_directories(dir / pid);
+        std::ofstream out(dir / pid / "cmdline", std::ios::binary);
+        for (const auto& a : argv) out << a << '\0';
+    };
+    proc("10", {"wl-paste", "--type", "text"});  // no --watch: a one-shot paste
+    proc("11", {"cliphist", "list"});
+    fs::create_directories(dir / "12");  // kernel thread: no cmdline
+    CHECK(!cliphistWatcherRunning(dir));
+    proc("20", {"wl-paste", "--type", "text", "--watch", "cliphist", "store"});
+    CHECK(cliphistWatcherRunning(dir));
+    fs::remove_all(dir / "20");
+    // the ii rice's form
+    proc("30", {"wl-paste", "--type", "image", "--watch", "bash", "-c", "cliphist store && qs ipc call"});
+    CHECK(cliphistWatcherRunning(dir));
+    CHECK(!cliphistWatcherRunning(dir / "missing"));
+    fs::remove_all(dir);
+}
+
 void testEnvironment() {
     CHECK(shortcutAppId(nullptr) == "quickshell");
     CHECK(shortcutAppId("") == "quickshell");
@@ -252,6 +274,7 @@ int main() {
     testParseAndPlan();
     testSuperTap();
     testShellPids(fs::temp_directory_path() / ("codenamemeep-shortcuts-test-" + std::to_string(getpid())));
+    testCliphistWatcher(fs::temp_directory_path() / ("codenamemeep-cliphist-test-" + std::to_string(getpid())));
     testEnvironment();
     testSnippetTable();
     if (failures) {

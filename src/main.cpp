@@ -738,6 +738,10 @@ struct App {
     std::vector<int> shellPidfds;  // their pidfds, in poll()
     bool shortcutsDue = false;
     Clock::time_point shortcutsAt{};
+    // A few seconds after start: begin recording clipboard history if no
+    // `wl-paste --watch cliphist store` runs (ensureCliphistWatchers).
+    bool clipWatchDue = false;
+    Clock::time_point clipWatchAt{};
     SuperTapState superTap;
 
     // SidebarLeft.qml state and the pin cursor-dodge workaround.
@@ -5175,7 +5179,12 @@ LauncherEnv launcherEnv(App& app) {
     env.networkName = [] { return std::string(); };  // Network.networkName is not tracked
     env.shellDir = riceShellDir(app);
     env.userActions = app.paths.configHome / "illogical-impulse" / "actions";
+    // The ii rice's copy (it may be edited), else the bundled one from
+    // dots-hyprland: without either the emoji search had nothing to search.
     env.emojiScript = app.paths.configHome / "hypr" / "hyprland" / "scripts" / "fuzzel-emoji.sh";
+    if (std::error_code ec; !std::filesystem::is_regular_file(env.emojiScript, ec)) {
+        env.emojiScript = app.paths.dataDir() / "dots" / "fuzzel-emoji.sh";
+    }
     env.dataDirs = xdgDataDirs(app.paths.home);
     env.locale = environmentLocale();
     return env;
@@ -7093,6 +7102,23 @@ std::string videoCompressorCommand(App& app, const std::string& args) {
 // launched alongside the daemon (both in hyprland.start) or restarted by
 // Ctrl+Super+R exists as a process well within it, so it is seen first.
 constexpr auto kShortcutGrace = std::chrono::milliseconds(1500);
+// Long enough for Hyprland's own autostart lines (execs.lua, which start the
+// watchers right after codenamemeep) to have run.
+constexpr auto kCliphistWatchDelay = std::chrono::seconds(3);
+
+// Super+V lists `cliphist list`, which only has entries if something records
+// them. execs.lua starts the two watchers on "hyprland.start" only, so after
+// install.sh's `hyprctl reload` (or a config that lacks them) nothing did and
+// the history stayed empty. Start them here when none runs.
+void ensureCliphistWatchers(App& app) {
+    app.clipWatchDue = false;
+    if (cliphistWatcherRunning("/proc")) return;
+    std::fprintf(stderr, "codenamemeep: no cliphist watcher runs; starting wl-paste --watch cliphist store\n");
+    spawnDetached({"sh", "-c",
+                   "command -v wl-paste >/dev/null && command -v cliphist >/dev/null || exit 0; "
+                   "wl-paste --type text --watch cliphist store & "
+                   "exec wl-paste --type image --watch cliphist store"});
+}
 
 std::string handleCommand(App& app, const std::string& command);
 
@@ -7896,6 +7922,8 @@ int main(int argc, char** argv) {
     app.shortcutAppId = shortcutAppId(std::getenv("CODENAMEMEEP_SHORTCUT_APPID"));
     app.shortcutsDue = true;
     app.shortcutsAt = Clock::now() + kShortcutGrace;
+    app.clipWatchDue = true;
+    app.clipWatchAt = Clock::now() + kCliphistWatchDelay;
     refreshHyprland(app);
     pollResources(app);
     app.netlinkFd = openNetlinkRouteSocket();
@@ -8007,6 +8035,7 @@ int main(int argc, char** argv) {
             if (app.hyprEventsFd < 0) app.hyprRetry = now + kHyprlandReconnect;
         }
         if (app.shortcutsDue && now >= app.shortcutsAt) registerShortcuts(app);
+        if (app.clipWatchDue && now >= app.clipWatchAt) ensureCliphistWatchers(app);
         if (app.hyprDirty && app.hyprEventsFd >= 0) refreshHyprland(app);
         if (app.networkDirty && now >= app.networkDue) {
             app.network = readNetworkInfo();
@@ -8085,6 +8114,7 @@ int main(int argc, char** argv) {
         if (app.superTimerActive) consider(msUntil(now, app.superDeadline));
         if (app.hyprEventsFd < 0) consider(msUntil(now, app.hyprRetry));
         if (app.shortcutsDue) consider(msUntil(now, app.shortcutsAt));
+        if (app.clipWatchDue) consider(msUntil(now, app.clipWatchAt));
         if (app.networkDirty) consider(msUntil(now, app.networkDue));
         if (app.audioDirty) consider(msUntil(now, app.audioDue));
         for (auto& bar : app.bars) {

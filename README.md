@@ -65,33 +65,41 @@ What it does, each step asked first:
    hyprpicker, tesseract, songrec and wf-recorder. Anything run as root
    always asks, even with `--yes`. Without an AUR helper, matugen comes from
    its GitHub release into `~/.local/bin`.
-2. **Fonts** that distributions don't package: Google Sans Flex, Material
+2. **NetworkManager**: enables and starts it if it isn't (`systemctl enable
+   --now` on systemd, `rc-update add` + `rc-service start` on OpenRC), and
+   warns about other network services that would fight it.
+3. **Fonts** that distributions don't package: Google Sans Flex, Material
    Symbols Rounded, Readex Pro, Space Grotesk (and JetBrains Mono NF if still
    missing). They are downloaded from their upstream repos into
    `~/.local/share/fonts/codenamemeep`.
-3. **Python venv**: `~/.local/state/codenamemeep/venv`, made as the ii rice
+4. **Cursor**: the rice's Bibata-Modern-Classic 24. Without an installed
+   copy it downloads the same 2.0.6 release (checksum pinned) into
+   `~/.local/share/icons`, and sets it for GTK apps (gsettings). Hyprland
+   gets it from `hyprctl setcursor` and the XCURSOR/HYPRCURSOR env.
+5. **Python venv**: `~/.local/state/codenamemeep/venv`, made as the ii rice
    makes it (`uv venv -p 3.12`, its pinned requirements without the AI-only
    google-auth). It gives kitty colours (applycolor.sh), Qt/KDE colours
    (kde-material-you-colors), "auto" scheme detection and the region
    selector's window detection.
-4. **Real-ESRGAN** (optional): copied from the ii rice if that exists, else
+6. **Real-ESRGAN** (optional): copied from the ii rice if that exists, else
    downloaded (the ncnn build with all three models), into
    `~/.local/share/codenamemeep/realesrgan`. A packaged
    `realesrgan-ncnn-vulkan` on PATH (AUR) is used as it is.
-5. **Build**: a release build in `build-install/`, installed into `~/.local`
+7. **Build**: a release build in `build-install/`, installed into `~/.local`
    (`bin/codenamemeep`, `share/codenamemeep/`).
-6. **Notification daemon**: a user D-Bus activation file, so a Plasma, mako,
+8. **Notification daemon**: a user D-Bus activation file, so a Plasma, mako,
    dunst or swaync server can't take the notification name before
    codenamemeep starts.
-7. **Colours**: matugen colours from the bundled wallpaper, so the first
+9. **Colours**: matugen colours from the bundled wallpaper, so the first
    login is already themed.
-8. **ii app configs**: the rice's exact kitty, kdeglobals, dolphinrc,
-   darklyrc, Kvantum, kde-material-you-colors and portal configs
+10. **ii app configs**: the rice's exact kitty, fish (+ starship.toml),
+   kdeglobals, dolphinrc, darklyrc, Kvantum, kde-material-you-colors and
+   portal configs
    (`data/dots/`, verbatim from dots-hyprland). Each differing file is
    backed up as `.bak-<date>` first. Then it sets dark mode, adw-gtk3-dark
    and the GTK font as the rice does, and makes the first kitty and Qt/KDE
    colours. switchwall.sh keeps them in sync on every wallpaper change.
-9. **Hyprland**: copies the standalone config to
+11. **Hyprland**: copies the standalone config to
    `~/.config/hypr/codenamemeep/`. Then, depending on what is already there:
    - no `~/.config/hypr/hyprland.lua`: writes one that only does
      `require("codenamemeep")`. An old `hyprland.conf` is renamed to

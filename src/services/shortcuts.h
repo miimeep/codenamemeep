@@ -79,6 +79,10 @@ private:
 // `limit` of them, so the pidfd watch stays bounded.
 std::vector<int> findShellPids(const std::filesystem::path& procDir, int selfPid, size_t limit = 8);
 
+// True when some process under procDir is a `wl-paste ... --watch ... cliphist`
+// clipboard recorder (codenamemeep's execs.lua or the ii rice's bash -c form).
+bool cliphistWatcherRunning(const std::filesystem::path& procDir);
+
 // $CODENAMEMEEP_SHORTCUT_APPID (tests use a private id so they never collide
 // with a running qs). Falls back to "quickshell" when unset or not a plain
 // identifier.

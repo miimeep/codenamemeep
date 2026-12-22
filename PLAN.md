@@ -2505,6 +2505,42 @@ Audit findings that several modules rely on:
       `data/dots/README.md`. The repo had no licence file, though
       data/scripts and data/hypr were already GPL-3.0 rice material.
 
+29. **Laptop follow-up: clipboard, emoji, network, cursor, search resize, fish.** Done.
+    - Clipboard history: the panel, cliphist and the copy all worked (checked
+      in a nested Hyprland with Super+V). Nothing recorded history after
+      install.sh, though: execs.lua starts the `wl-paste --watch cliphist
+      store` watchers only on "hyprland.start", and install.sh ends with
+      `hyprctl reload`, so they first ran at the next login. The daemon
+      itself now checks /proc 3 s after it starts
+      (`cliphistWatcherRunning`). If no watcher runs, from execs.lua or the
+      ii rice's bash -c form, it starts both.
+    - Emoji search: the list came only from the ii rice's
+      `~/.config/hypr/hyprland/scripts/fuzzel-emoji.sh`, so a standalone
+      install searched nothing. The file is now bundled verbatim
+      (`data/dots/fuzzel-emoji.sh`) as the fallback. A colour emoji font is
+      a dependency: Twemoji as ii (ttf-twemoji), or Noto Color Emoji.
+    - NetworkManager: new install.sh step. It enables and starts the service
+      on systemd or OpenRC, and warns about networkd/iwd/dhcpcd/wpa_supplicant
+      fighting it.
+    - Cursor: ii runs `hyprctl setcursor Bibata-Modern-Classic 24` (kept in
+      execs.lua) and ships Bibata 2.0.6 as a package, which install.sh never
+      installed. install.sh now downloads that release (sha256 pinned) into
+      ~/.local/share/icons when no copy exists, and sets gsettings
+      cursor-theme/size. env.lua sets XCURSOR_* and HYPRCURSOR_*.
+    - Search stretch: typing the first letter changed the overview surface
+      from the grid's size to the search size. Hyprland animates a layer
+      surface's resize and scales the old buffer into the moving box, so the
+      grid was squashed for a few frames before the results appeared. The
+      layer rule no_anim covers only open and close. The surface now keeps
+      one size (the larger of both); only the drawing and the input region
+      change. Checked frame by frame in the nested session.
+    - fish: dots-hyprland's config.fish, auto-Hypr.fish, fish_variables and
+      starship.toml, verbatim, in the "ii app configs" step with the files'
+      upstream modes. starship and eza became dependencies. kdeglobals,
+      dolphinrc and fish_variables are rewritten by their apps, so once
+      installed (`~/.local/state/codenamemeep/dots-installed`) reruns leave
+      them alone.
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,
 the cheatsheet's periodic table. Each can become a module on request.
