@@ -442,3 +442,4 @@ region_test = executable('region-test',
   dependencies: [region_dep],
 )
 test('region', region_test)
+test('no-ai-no-qs', find_program('tests/no_ai_no_qs.sh'), args: [meson.project_source_root()])

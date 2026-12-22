@@ -2278,6 +2278,20 @@ Audit findings that several modules rely on:
 25. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths and no `qs`
     invocations remain (grep in CI), and a README documenting modules, build,
     switch-over (snippet, swaync) and memory figures. Final commit.
+    - Done. `tests/no_ai_no_qs.sh` runs in `meson test` (`no-ai-no-qs`): no
+      `qs`/`quickshell` argv or `qs ipc|-c|-p` command strings and no AI backend
+      names or endpoints in `src/` (comments and the rice's `policies.ai` key,
+      read for the bar's left button as Bar.qml does, are allowed). README.md:
+      what is ported, build, install/uninstall, the switch-over steps, memory.
+    - Dirty-region bar repaints: not done, on purpose. The bar only redraws on
+      events (minute clock, workspaces, tray, media) and each redraw is one
+      small Cairo pass. Damaging only the changed part needs either a copy of
+      the last frame to diff against (~300 KB per bar, against the idle RAM
+      goal) or per-widget repaint in the renderer. Revisit only if profiling
+      shows the bar redraw matters.
+    - Settings → About: the dotfiles row reads "miipium" and links to
+      https://github.com/miimeep/codenamemeep (its other buttons still point to
+      end-4's docs and issues). The logo stays the rice icon.
 
 Not planned (as of this audit): cheatsheet, on-screen keyboard, session screen
 (wlogout fallback), lock screen (hyprlock fallback), wallpaper selector
