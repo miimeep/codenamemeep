@@ -2078,6 +2078,17 @@ Audit findings that several modules rely on:
       `custom/keybinds.lua` and the snippet's unbind of the `qsIsAlive || fuzzel`
       press binds, and update `docs/hyprland/codenamemeep.lua`. Test in the
       nested rig: tap, hold, Super+number, Super+click, Super+scroll.
+      - Done. No code change was needed past Module 21 (`searchToggleRelease`
+        arms on press, toggles `overviewOpen` on release unless
+        `searchToggleReleaseInterrupt` came in between, exactly Overview.qml).
+        Rig test with the rice's own Super binds and interrupt hook copied from
+        hyprland/keybinds.lua and custom/keybinds.lua (prefix renamed to the
+        rig's `cnmtest:`), with and without the snippet: tap opens, tap again
+        closes, a 1.5 s hold opens on release (the QML has no hold timeout
+        either), Super+2 switches workspace without opening, Super+click and
+        Super+scroll do not open. Without the snippet the `qsIsAlive || fuzzel`
+        press bind fired on every Super press; with it, never.
+      - Memory: unchanged (no new code).
     - Memory: the overview surface, previews and search results exist only while
       it is open; the app list is read from .desktop files on open, not kept.
 22. **Native region selector** (`modules/ii/regionSelector`: screenshot, record,

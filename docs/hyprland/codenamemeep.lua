@@ -111,7 +111,7 @@ hl.on("hyprland.start", function()
 end)
 
 --[[ Status of every quickshell: global shortcut in the ii rice
-     (as of Module 21). "ported" = codenamemeep registers it; the binds above
+     (as of Module 21c). "ported" = codenamemeep registers it; the binds above
      and in hyprland/keybinds.lua work unchanged.
 --   barToggle                     ported   Super+J
 --   barOpen                       ported
