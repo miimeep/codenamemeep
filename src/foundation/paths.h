@@ -51,9 +51,8 @@ public:
     std::filesystem::path translationsDir() const;
     std::filesystem::path iconsDir() const;  // assets/icons (CustomIcon's iconFolder)
     // Real-ESRGAN-ncnn-vulkan (binary and models): $CODENAMEMEEP_REALESRGAN_DIR,
-    // else $XDG_DATA_HOME/codenamemeep/realesrgan (where install.sh puts it),
-    // else the rice's scripts/realesrgan when that has the binary. The data
-    // dir when none exists, so the "not found" text names where it goes.
+    // else $XDG_DATA_HOME/codenamemeep/realesrgan (where install.sh puts it,
+    // downloading it or copying the rice's scripts/realesrgan).
     std::filesystem::path realesrganDir() const;
 
 private:

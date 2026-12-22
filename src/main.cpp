@@ -1303,7 +1303,7 @@ void updateWallpaper(App& app, WallpaperWindow& win, Clock::time_point now) {
     const int pixelWidth = turned ? output.modeHeight : output.modeWidth;
     const int pixelHeight = turned ? output.modeWidth : output.modeHeight;
     const AnimationSpec& fade = app.theme.animation.elementMoveEnter;
-    WallpaperSource source = wallpaperSource(app.config);
+    WallpaperSource source = wallpaperSource(app.config, (app.paths.dataDir() / "wallpapers" / "default.jpg").string());
     if (!win.requested || !(source == win.source) || pixelWidth != win.pixelWidth || pixelHeight != win.pixelHeight) {
         dropWallpaperDecode(win);
         win.requested = true;
@@ -3087,8 +3087,10 @@ void handleSidebarScroll(App& app, SidebarLeftWindow& win, double dx, double dy,
 
 // ---------------------------------------------------------------- actions
 
+// Quickshell.shellPath(""): the dir holding scripts/ (switchwall.sh, record.sh,
+// ...). The bundled copies in the data dir, so the rice isn't needed.
 std::filesystem::path riceShellDir(const App& app) {
-    return app.paths.configHome / "quickshell" / "ii";
+    return app.paths.dataDir();
 }
 
 void runUtilButton(App& app, UtilKind kind) {
@@ -3919,7 +3921,7 @@ Overlay& createOverlay(App& app) {
                    app.paths.tempImagesDir(),
                    {},
                    &app.resourceHistory,
-                   app.paths.configHome / "quickshell" / "ii",
+                   riceShellDir(app),
                    app.paths.stateDir() / "user" / "notes.txt"};
     OverlayHost host;
     host.closeOverlay = [&app] { app.overlay->setOpen(false); };
@@ -6198,10 +6200,18 @@ void configChanged(App& app) {
     markRedraw(app);
 }
 
+// The generated colors.json, else the bundled one (made from the default
+// wallpaper) until switchwall.sh has run once.
+void loadThemeColors(App& app) {
+    if (!app.theme.loadGenerated(app.paths.generatedColorsFile())) {
+        app.theme.loadGenerated(app.paths.dataDir() / "colors.default.json");
+    }
+}
+
 // MaterialThemeLoader.reapplyTheme
 void reloadTheme(App& app) {
     app.theme.applyConfig(app.config);
-    app.theme.loadGenerated(app.paths.generatedColorsFile());
+    loadThemeColors(app);
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
     if (app.settings) app.settings->needsDraw = true;
     if (app.media) app.media->controls->themeChanged();
@@ -6975,7 +6985,7 @@ bool loadFoundation(App& app, const char* who) {
         return false;
     }
     app.theme.applyConfig(app.config);
-    app.theme.loadGenerated(app.paths.generatedColorsFile());
+    loadThemeColors(app);
     app.translation.load(app.paths.translationsDir(), app.paths.configHome / "illogical-impulse" / "translations",
                          languageFromConfig(app.config));
     return true;

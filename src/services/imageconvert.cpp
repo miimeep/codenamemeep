@@ -337,7 +337,7 @@ void ImageConverterService::enqueuePaths(const std::vector<std::string>& paths) 
         return;
     }
     if (mode_ == Mode::Upscale && !upscaleProbePassed_) {
-        error("Real-ESRGAN not found in scripts/realesrgan/.");
+        error("Real-ESRGAN not found in ~/.local/share/codenamemeep/realesrgan/.");
         changed();
         return;
     }

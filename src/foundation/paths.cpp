@@ -115,12 +115,7 @@ fs::path Paths::translationsDir() const {
 fs::path Paths::realesrganDir() const {
     const fs::path override = envOr("CODENAMEMEEP_REALESRGAN_DIR", {});
     if (!override.empty()) return override;
-    const fs::path own = dataHome / "codenamemeep" / "realesrgan";
-    std::error_code ec;
-    if (fs::exists(own / "realesrgan-ncnn-vulkan", ec)) return own;
-    const fs::path rice = configHome / "quickshell" / "ii" / "scripts" / "realesrgan";
-    if (fs::exists(rice / "realesrgan-ncnn-vulkan", ec)) return rice;
-    return own;
+    return dataHome / "codenamemeep" / "realesrgan";
 }
 
 fs::path Paths::iconsDir() const {

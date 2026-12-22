@@ -84,7 +84,7 @@ void ImageConverterView::drawDropArea(cairo_t* cr, const Rect& area, bool conver
     look.idleIcon = mode == Mode::Upscale ? "zoom_in" : "image";
     look.spinnerElapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - s.convertingSince()).count();
     if (mode == Mode::Upscale && !s.upscaleProbePassed()) {
-        look.text = "Real-ESRGAN not found\nexpected in scripts/realesrgan/";
+        look.text = "Real-ESRGAN not found\nexpected in ~/.local/share/codenamemeep/realesrgan/";
     } else if (status == Status::Idle) {
         look.text = convertZone            ? "Click or drop image file(s) here\nto convert to ." + upper(s.selectedFormat())
                     : mode == Mode::Resize ? "Click or drop image file(s) here\nto resize"

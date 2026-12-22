@@ -1,0 +1,8 @@
+-- Environment (from ii's hyprland/env.lua).
+local home = os.getenv("HOME")
+hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+local xdg_data_dirs_old = os.getenv("XDG_DATA_DIRS") or ""
+hl.env("XDG_DATA_DIRS", home .. "/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:" .. xdg_data_dirs_old)
+hl.env("QT_QPA_PLATFORM", "wayland;xcb")
+-- The Python venv the colour and region scripts use (made by install.sh; optional).
+hl.env("CODENAMEMEEP_VENV", home .. "/.local/state/codenamemeep/venv")

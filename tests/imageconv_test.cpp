@@ -253,7 +253,7 @@ void testUpscale() {
     ImageConverterService& s = f.s;
     s.setMode(Mode::Upscale);
     s.enqueuePaths({"/u/a.png"});
-    CHECK(s.status() == Status::Error && s.statusMessage() == "Real-ESRGAN not found in scripts/realesrgan/.");
+    CHECK(s.status() == Status::Error && s.statusMessage() == "Real-ESRGAN not found in ~/.local/share/codenamemeep/realesrgan/.");
     s.tick(std::chrono::steady_clock::now() + std::chrono::seconds(4));
     s.setUpscaleProbeForTest(true);
     s.enqueuePaths({"/u/a.png", "/u/b.gif", "/u/c.jpg"});  // GIFs are not upscaled

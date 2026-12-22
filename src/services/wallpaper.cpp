@@ -18,11 +18,15 @@ bool wallpaperIsVideo(const std::string& path) {
     return false;
 }
 
-WallpaperSource wallpaperSource(const SettingsStore& config) {
+WallpaperSource wallpaperSource(const SettingsStore& config, const std::string& fallback) {
     WallpaperSource source;
     source.path = config.getString("background.wallpaperPath");
     if (source.path.starts_with("file://")) source.path.erase(0, 7);
-    if (wallpaperIsVideo(source.path)) source.path.clear();
+    if (wallpaperIsVideo(source.path)) {
+        source.path.clear();
+    } else if (!fallback.empty() && (source.path.empty() || access(source.path.c_str(), R_OK) != 0)) {
+        source.path = fallback;
+    }
     const double zoom = config.getDouble("background.parallax.workspaceZoom", 1);
     source.zoom = zoom > 0 ? std::min(zoom, 4.0) : 1;
     return source;

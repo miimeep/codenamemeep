@@ -115,6 +115,15 @@ void testSource() {
     config.set("background.thumbnailPath", "/a/thumb.jpg");
     config.set("background.wallpaperPath", "/a/b.mp4");
     CHECK(wallpaperSource(config).path.empty());  // mpvpaper shows it
+    // The bundled default when nothing (or a missing file) is set; never for videos.
+    const std::string fallback = CODENAMEME_SOURCE_ROOT "/data/wallpapers/default.jpg";
+    CHECK(wallpaperSource(config, fallback).path.empty());
+    config.set("background.wallpaperPath", "/nonexistent/wall.jpg");
+    CHECK(wallpaperSource(config, fallback).path == fallback);
+    config.set("background.wallpaperPath", "");
+    CHECK(wallpaperSource(config, fallback).path == fallback);
+    config.set("background.wallpaperPath", "file://" + fallback);
+    CHECK(wallpaperSource(config, fallback).path == fallback);
 
     HyprlandSnapshot hypr;
     CHECK(parseMonitorsJson(R"([{"id":0,"name":"DP-1","activeWorkspace":{"id":2}},

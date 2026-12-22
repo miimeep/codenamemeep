@@ -122,8 +122,13 @@ void ToggleService::fetchOption(const std::string& key) {
 }
 
 void ToggleService::configureHyprland(const Options& set, const std::vector<std::string>& reset) {
+    // The ii config's shell overrides file when that config is in use, else
+    // the one the standalone codenamemeep config loads last.
+    std::filesystem::path file = env_.configHome / "hypr/hyprland/shellOverrides/main.lua";
+    std::error_code ec;
+    if (!std::filesystem::exists(file, ec)) file = env_.configHome / "hypr/codenamemeep/shellOverrides.lua";
     std::vector<std::string> argv{(env_.shellDir / "scripts/hyprland/hyprconfigurator.py").string(), "--file",
-                                  (env_.configHome / "hypr/hyprland/shellOverrides/main.lua").string()};
+                                  file.string()};
     for (const auto& [key, value] : set) argv.insert(argv.end(), {"--set", key, value});
     for (const std::string& key : reset) argv.insert(argv.end(), {"--reset", key});
     env_.spawn(argv);

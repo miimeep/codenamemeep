@@ -2296,6 +2296,56 @@ Audit findings that several modules rely on:
       160 px (80 px at scale 2; 100 KB decoded), installed to
       `share/codenamemeep/`. It isn't in `assets/icons`, which must stay all SVG.
 
+26. **Self-sufficient install (no ii rice).** Done. A fresh Arch/Gentoo
+    system with only Hyprland gets everything from the repo:
+    - Audit of what used the rice. `riceShellDir()` (configHome/quickshell/ii)
+      fed every script call: switchwall.sh, random walls, record.sh,
+      hyprconfigurator.py, recognize-music.sh, find-regions-venv.sh. There
+      was also the Real-ESRGAN fallback (the rice's scripts/realesrgan), the
+      matugen config/templates in ~/.config/matugen, the venv at
+      `$ILLOGICAL_IMPULSE_VIRTUAL_ENV`, the rice's fonts, and the whole
+      Hyprland config (binds, execs, rules, animations, the Super
+      interrupt). The theme already had built-in m3 defaults; sounds use
+      the freedesktop theme.
+    - `data/scripts/`: real copies of those scripts. Changes: no Quickshell
+      config dir; the venv is optional (`$CODENAMEMEEP_VENV`, else
+      `$ILLOGICAL_IMPULSE_VIRTUAL_ENV`, else `~/.local/state/codenamemeep/venv`);
+      the Gemini categoriser is removed; the KDE wrapper is guarded; zenity is
+      used when kdialog is missing; the bundled matugen config is used when
+      the user has none. `riceShellDir()` now returns `dataDir()`.
+    - `data/matugen/config.toml.in` + templates: colors.json, Hyprland border
+      colours, accent and wallpaper path. GTK/KDE/fuzzel are left alone.
+      switchwall.sh fills in `@DATADIR@` at run time, so the source tree
+      works too.
+    - `data/wallpapers/default.jpg`: an original gradient made with PIL, 2560x1440, 86 KB.
+      `data/colors.default.json` is matugen's output for it. The daemon falls
+      back to both when the config's wallpaper is unset or missing, or when
+      the generated colors.json doesn't exist yet.
+    - `data/hypr/`: standalone Hyprland config. init.lua requires env,
+      general, rules, colors, keybinds, execs, shellOverrides, then user.lua.
+      general/rules are the rice's files verbatim, keybinds are the rice's
+      with shell keys sent to the `quickshell:*` globals, and the Super-tap
+      fix and interrupt hook are built in. execs autostarts codenamemeep and
+      cliphist. hyprconfigurator writes `codenamemeep/shellOverrides.lua`
+      when the ii file doesn't exist.
+    - install.sh rewritten:
+      - packages, including AUR via paru/yay, then a matugen binary fallback;
+      - font downloads; the venv; Real-ESRGAN (copy from the rice or
+        download); the build;
+      - first colours via matugen;
+      - Hyprland wiring in four modes (none / own config already / ii / a
+        foreign config), with `.bak-<date>` copies;
+      - `--download` and `--skip=`; sudo always asks.
+    - Verified:
+      - An empty scratch HOME (no ii, no hypr): install ran, built, downloaded
+        Google Sans Flex, generated colours and wrote the config.
+      - Nested Hyprland with that config: 0 config errors and 184 binds; the
+        bar, wallpaper and screen corners were up, with matugen border
+        colours. Global shortcuts waited for the host's qs, as designed.
+      - Rerun, ii and foreign-config modes each in their own scratch HOME.
+    - `no-ai-no-qs` now also scans data/scripts and data/hypr, including
+      for rice paths.
+
 Not planned (as of this audit): cheatsheet, on-screen keyboard, session screen
 (wlogout fallback), lock screen (hyprlock fallback), wallpaper selector
 (switchwall.sh still works), dock, screen corners, polkit agent, waffle family.

@@ -26,7 +26,9 @@ bool wallpaperIsVideo(const std::string& path);
 
 // The picture to show. A video gives none: the QML's image is transparent
 // then, and mpvpaper (started by switchwall.sh) shows below.
-WallpaperSource wallpaperSource(const SettingsStore& config);
+// `fallback`: shown when no wallpaper is set or its file is gone (a fresh
+// install without the rice); not for videos, which mpvpaper draws.
+WallpaperSource wallpaperSource(const SettingsStore& config, const std::string& fallback = {});
 
 // activeWorkspaceWithFullscreen on `monitor`, with hideWhenFullscreen set.
 bool wallpaperHidden(const SettingsStore& config, const HyprlandSnapshot& hypr, const std::string& monitor);

@@ -1,0 +1,21 @@
+# codenamemeep's matugen config (used by scripts/colors/switchwall.sh when
+# ~/.config/matugen/config.toml does not exist). Same outputs the shell needs
+# from the ii rice's config; GTK/KDE/fuzzel/hyprlock theming is not included.
+[config]
+version_check = false
+
+[templates.m3colors]
+input_path = '@DATADIR@/matugen/templates/colors.json'
+output_path = '~/.local/state/quickshell/user/generated/colors.json'
+
+[templates.hyprland]
+input_path = '@DATADIR@/matugen/templates/hypr-colors.lua'
+output_path = '~/.config/hypr/codenamemeep/colors.lua'
+
+[templates.accent]
+input_path = '@DATADIR@/matugen/templates/color.txt'
+output_path = '~/.local/state/quickshell/user/generated/color.txt'
+
+[templates.wallpaper]
+input_path = '@DATADIR@/matugen/templates/wallpaper.txt'
+output_path = '~/.local/state/quickshell/user/generated/wallpaper/path.txt'

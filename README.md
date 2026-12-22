@@ -23,10 +23,10 @@ Gemini and Translator parts of the rice are left out on purpose, and a test
 | Notification server and popups | done |
 | Wallpaper, night light, idle inhibitor, brightness | done |
 | Search launcher (apps, math, commands, web, clipboard, emoji) and workspace overview | done |
-| Super key: tap opens the overview on release; Super+key never does | done (Hyprland snippet) |
+| Super key: tap opens the overview on release; Super+key never does | done (Hyprland config) |
 | Region selector (screenshot, OCR, Lens, record) | done |
 | Settings app: all eight pages | done |
-| Cheatsheet, on-screen keyboard, session screen, lock screen, dock, wallpaper selector | not ported (the rice's fallbacks still run) |
+| Cheatsheet, on-screen keyboard, session screen, lock screen, dock, wallpaper selector | not ported (no keys in the standalone config; with the ii config, the rice's fallbacks run) |
 
 ## Build
 
@@ -45,32 +45,89 @@ Symbols, ...) installed, as on the target systems.
 
 ## Install
 
+On a fresh Arch or Gentoo system with only Hyprland (0.57+, Lua config):
+
 ```sh
-./install.sh            # asks before every step
-./install.sh --dry-run  # only reports
+./install.sh                        # asks before every step
+./install.sh --dry-run              # only reports
+./install.sh --yes --download       # no questions except sudo
+./install.sh --skip=venv,esrgan     # leave out optional steps
 ```
 
-The installer checks the build and runtime dependencies on Gentoo and Arch
-(and prints the `emerge`/`pacman` line; it runs it with sudo/doas only if you
-say yes). It can also download Real-ESRGAN into
-`~/.local/share/codenamemeep/realesrgan` (it shows the sha256 and asks first).
-It then builds a release into `build-install/` and installs to `~/.local`:
-`bin/codenamemeep` and `share/codenamemeep/`. Optionally it copies the Hyprland
-snippet and applies the eza/Kitty font fix (`docs/desktop/`). It never edits
-your Hyprland config, never runs `hyprctl`, and never touches `qs`.
+What it does, each step asked first:
 
-Uninstall: `ninja -C build-install uninstall`. Then remove
-`~/.local/share/codenamemeep/realesrgan` and the snippet, if you installed them.
+1. **Packages**: checks build and runtime dependencies and installs the
+   missing ones with `pacman` (plus `paru`/`yay` for AUR-only ones) or
+   `emerge`. The list includes matugen, the freedesktop sound theme,
+   JetBrains Mono Nerd Font, cliphist, grim/slurp, hypridle, hyprsunset,
+   hyprpicker, tesseract, songrec and wf-recorder. Anything run as root
+   always asks, even with `--yes`. Without an AUR helper, matugen comes from
+   its GitHub release into `~/.local/bin`.
+2. **Fonts** that distributions don't package: Google Sans Flex, Material
+   Symbols Rounded, Readex Pro, Space Grotesk (and JetBrains Mono NF if still
+   missing). They are downloaded from their upstream repos into
+   `~/.local/share/fonts/codenamemeep`.
+3. **Python venv** (optional): `~/.local/state/codenamemeep/venv`, with
+   pillow, materialyoucolor, numpy and opencv. It gives terminal colours,
+   "auto" scheme detection and the region selector's window detection.
+4. **Real-ESRGAN** (optional): copied from the ii rice if that exists, else
+   downloaded, into `~/.local/share/codenamemeep/realesrgan`.
+5. **Build**: a release build in `build-install/`, installed into `~/.local`
+   (`bin/codenamemeep`, `share/codenamemeep/`).
+6. **Colours**: matugen colours from the bundled wallpaper, so the first
+   login is already themed.
+7. **Hyprland**: copies the standalone config to
+   `~/.config/hypr/codenamemeep/`. Then, depending on what is already there:
+   - no `~/.config/hypr/hyprland.lua`: writes one that only does
+     `require("codenamemeep")`. An old `hyprland.conf` is renamed to
+     `.bak-<date>`.
+   - your own `hyprland.lua`: offers to replace it (keeping
+     `hyprland.lua.bak-<date>`) or to append `require("codenamemeep")`.
+   - the ii rice's config: adds the overlay snippet (see below) and comments
+     out its `qs` autostart, with backups.
 
-The daemon reads and writes the same `~/.config/illogical-impulse/config.json`
-and state files as the rice, and calls the rice's own scripts in
-`~/.config/quickshell/ii/scripts` (switchwall.sh, recording, random walls). The
-rice must stay installed.
+   Every file it changes is first copied to `<file>.bak-<date>`. Log in to
+   Hyprland, or let the installer run `hyprctl reload` when it runs inside
+   Hyprland. codenamemeep then starts with its keybinds, theme, wallpaper and
+   tray.
 
-## Switching over from Quickshell
+Uninstall: `ninja -C build-install uninstall`. Then restore the `.bak-<date>`
+files and remove `~/.config/hypr/codenamemeep`,
+`~/.local/share/fonts/codenamemeep` and `~/.local/state/codenamemeep`.
 
-1. Install (above) and make sure `~/.local/bin` is on Hyprland's PATH.
-2. Copy the snippet (the installer offers this):
+### What is bundled
+
+Nothing from the ii rice is needed at run time:
+
+- `data/scripts/`: the helper scripts the shell calls (`switchwall.sh` and
+  its colour scripts, `record.sh`, random wallpapers, `hyprconfigurator.py`,
+  song recognition, region detection). They are copied from the rice
+  (end-4's dots-hyprland, GPL-3.0); the changes are listed in
+  `data/scripts/README.md`.
+- `data/matugen/`: the matugen config and templates for the shell's colours,
+  Hyprland's border colours and the wallpaper path. It is used when
+  `~/.config/matugen/config.toml` does not exist.
+- `data/wallpapers/default.jpg`, `data/colors.default.json`: the wallpaper
+  and colours used until you pick your own.
+- `data/hypr/`: the standalone Hyprland config. It covers env, autostart,
+  look and animations, layer rules for the `quickshell:*` surfaces, colours,
+  and every keybind, including the Super-tap fix: Super alone opens search
+  on release, while Super+key, Super+click and Super+scroll never do. Your
+  own changes go in `~/.config/hypr/codenamemeep/user.lua`, which is loaded
+  last and never overwritten.
+- `data/config.default.json`, `data/states.default.json`: the defaults used
+  when `~/.config/illogical-impulse/config.json` does not exist yet.
+
+The daemon uses the same config, state and colour files as the rice
+(`~/.config/illogical-impulse/config.json`, `~/.local/state/quickshell/...`),
+so switching between the two keeps your settings.
+
+## Switching over from the ii rice
+
+`install.sh` does this when it finds the rice's Hyprland config. By hand:
+
+1. Install (above).
+2. Copy the snippet:
    `cp docs/hyprland/codenamemeep.lua ~/.config/hypr/custom/codenamemeep.lua`
 3. Add this line at the end of `~/.config/hypr/custom/keybinds.lua`:
    `require("custom.codenamemeep")`
@@ -108,5 +165,6 @@ open/close cycles stay flat. The idle CPU is 0–2 scheduler ticks per 3 s.
 - `src/ui`: Cairo/Pango drawing, animation, images and text editing.
 - `src/bar`, `src/sidebar`, `src/rightbar`, `src/overlay`, `src/notifications`, `src/overview`, `src/region` and `src/settings`: one per rice module.
 - `src/services`: D-Bus, MPRIS, tray, network, converters and similar.
-- `docs/hyprland/codenamemeep.lua`: the opt-in Hyprland snippet.
+- `data/hypr/`: the standalone Hyprland config; `docs/hyprland/codenamemeep.lua`: the snippet for the ii rice's config.
+- `data/scripts/`, `data/matugen/`, `data/wallpapers/`: bundled scripts, colour templates and the default wallpaper.
 - `PLAN.md`: the porting plan and per-module notes.

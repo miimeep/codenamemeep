@@ -320,6 +320,16 @@ install_data('data/cava/raw_output_config.txt',
 install_subdir('assets/icons',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )
+# What a fresh system needs without the ii rice: helper scripts, the matugen
+# config, the default wallpaper and colours, and the standalone Hyprland config.
+install_data('data/colors.default.json',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
+)
+foreach dir : ['scripts', 'matugen', 'wallpapers', 'hypr']
+  install_subdir('data/' + dir,
+    install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
+  )
+endforeach
 
 booru_test = executable('booru-test',
   'tests/booru_test.cpp',
