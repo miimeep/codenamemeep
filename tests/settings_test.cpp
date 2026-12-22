@@ -218,8 +218,14 @@ void testAboutLayout() {
     CHECK(s[0].buttons[3].url.empty() && s[0].buttons[1].url == "https://www.gentoo.org/support/");
     // Dotfiles at 267: logo 441,307; name 541,320; buttons at 401 (87 px Issues).
     CHECK(s[1].headerText.y == 267);
-    CHECK(near(s[1].logo.x, 441, 1) && s[1].logo.y == 307);
-    CHECK(near(s[1].name.x, 541, 1) && s[1].name.y == 320);
+    // (441 and 541 with the QML's own name and link; centred the same way
+    // around the column as the distro row now that they are miipium's.)
+    CHECK(s[1].logo.y == 307 && near(s[1].name.x, s[1].logo.x + 100, 0.01) && s[1].name.y == 320);
+    const auto rowCentre = [](const AboutSection& a) {
+        return (a.logo.x + std::max(a.name.right(), a.link.right())) / 2;
+    };
+    CHECK(near(rowCentre(s[1]), rowCentre(s[0]), 1));
+    CHECK(s[1].nameText == "miipium" && s[1].linkText == "https://github.com/miimeep/codenamemeep");
     CHECK(s[1].buttons[1].rect.y == 401 && near(s[1].buttons[1].rect.x, 490, 1) && near(s[1].buttons[1].rect.w, 87, 1));
     CHECK(near(s[1].buttons[3].rect.x, 712, 2) && near(s[1].buttons[3].rect.w, 95, 1));
     // 368 + 100 < 694: nothing to scroll at 750 px.

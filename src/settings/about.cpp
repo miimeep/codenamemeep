@@ -40,8 +40,8 @@ AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(
     AboutSection dotfiles;
     dotfiles.symbol = "folder_managed";
     dotfiles.title = tr("Dotfiles");
-    dotfiles.nameText = tr("illogical-impulse");
-    dotfiles.linkText = "https://github.com/end-4/dots-hyprland";
+    dotfiles.nameText = "miipium";  // the rice's display name here (was "illogical-impulse")
+    dotfiles.linkText = "https://github.com/miimeep/codenamemeep";
     dotfiles.buttons = {
         {{}, {}, {}, "auto_stories", tr("Documentation"), true,
          "https://end-4.github.io/dots-hyprland-wiki/en/ii-qs/02usage/"},
