@@ -85,7 +85,30 @@ BatteryInfo readBatteryInfo(const fs::path& powerSupplyRoot) {
         if (!parseLong(readFirstLine(path / "capacity"), capacity)) continue;
         info.available = true;
         info.percentage = std::clamp(static_cast<double>(capacity), 0.0, 100.0) / 100.0;
-        info.charging = readFirstLine(path / "status") == "Charging";
+        const std::string status = readFirstLine(path / "status");
+        info.charging = status == "Charging";
+        info.chargeState = status == "Charging" ? 1 : status == "Full" ? 4 : 2;
+        // energy_* in µWh and power_now in µW; batteries that report charge_*
+        // (µAh) and current_now (µA) are converted with voltage_now (µV).
+        auto value = [&](const char* name) {
+            long long v = 0;
+            return parseLong(readFirstLine(path / name), v) ? static_cast<double>(v) : -1.0;
+        };
+        const double voltage = value("voltage_now") > 0 ? value("voltage_now") / 1e6 : -1;
+        double now = value("energy_now"), full = value("energy_full"), design = value("energy_full_design");
+        double rate = value("power_now");
+        if (now < 0 && voltage > 0 && value("charge_now") >= 0) {
+            now = value("charge_now") * voltage;
+            full = value("charge_full") * voltage;
+            design = value("charge_full_design") * voltage;
+        }
+        if (rate < 0 && voltage > 0 && value("current_now") >= 0) rate = value("current_now") * voltage;
+        info.energyRate = rate > 0 ? std::abs(rate) / 1e6 : 0;
+        if (full > 0 && design > 0) info.health = full / design * 100;
+        if (rate > 0 && now >= 0) {
+            if (info.chargeState == 1 && full > now) info.timeToFull = (full - now) / rate * 3600;
+            if (info.chargeState == 2) info.timeToEmpty = now / rate * 3600;
+        }
         return info;
     }
     return info;
@@ -99,6 +122,8 @@ ResourceUsage ResourceSampler::sample(const std::string& meminfo, const std::str
     const double swapFree = meminfoValue(meminfo, "SwapFree", 0);
     usage.memoryTotalKb = memoryTotal;
     usage.swapTotalKb = swapTotal;
+    usage.memoryFreeKb = memoryFree;
+    usage.swapFreeKb = swapFree;
     usage.memoryUsedPercentage = memoryTotal > 0 ? (memoryTotal - memoryFree) / memoryTotal : 0;
     usage.swapUsedPercentage = swapTotal > 0 ? (swapTotal - swapFree) / swapTotal : 0;
 

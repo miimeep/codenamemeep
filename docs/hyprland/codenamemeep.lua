@@ -21,7 +21,7 @@
 --   * Fallbacks: every `qsIsAlive || fallback` bind now runs its fallback only
 --     when no client has registered the matching quickshell:NAME shortcut
 --     (asked via `hyprctl -j globalshortcuts`). So the fallback still works for
---     features codenamemeep has not ported (session menu, lock, ...), and stops
+--     features codenamemeep has not ported (lock, wallpaper selector, ...), and stops
 --     on its own once a later module registers the shortcut.
 --   * Super+I opens the codenamemeep Settings window; brightness keys use
 --     `codenamemeep brightness ...`; Ctrl+Super+R restarts codenamemeep.
@@ -105,6 +105,13 @@ hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd(CNM .. " quit; for i in 1 2 3 4 5 6 
     .. CNM .. " ping >/dev/null 2>&1 || break; sleep 0.1; done; " .. CNM),
     { description = "Shell: Restart widgets" })
 
+--##! File choosers float (the converter's kdialog/zenity, the portals' dialogs)
+for _, class in ipairs({ "^(org\\.kde\\.kdialog|kdialog|zenity)$",
+                         "^(xdg-desktop-portal-gtk|org\\.freedesktop\\.impl\\.portal\\.desktop\\.kde|xdg-desktop-portal-gnome)$" }) do
+    hl.window_rule({match = {class = class}, float = true})
+    hl.window_rule({match = {class = class}, center = true})
+end
+
 --##! Autostart
 hl.on("hyprland.start", function()
     hl.exec_cmd(CNM)
@@ -147,17 +154,17 @@ end)
 --   overviewWorkspacesClose       ported
 --   overviewClipboardToggle       ported   Super+V (the cliphist + fuzzel fallback runs only without it)
 --   overviewEmojiToggle           ported   Super+Period (fuzzel-emoji fallback only without it)
---   sessionToggle                 not planned  Ctrl+Alt+Del: wlogout fallback
---   sessionOpen                   not planned
---   sessionClose                  not planned
+--   sessionToggle                 ported   Ctrl+Alt+Del (wlogout while codenamemeep is not running)
+--   sessionOpen                   ported
+--   sessionClose                  ported
 --   lock                          not planned  hypridle and Super+L fall back to hyprlock
 --   lockFocus                     not planned
---   cheatsheetToggle              not planned  Super+/
---   cheatsheetOpen                not planned
---   cheatsheetClose               not planned
---   oskToggle                     not planned  Super+K
---   oskOpen                       not planned
---   oskClose                      not planned
+--   cheatsheetToggle              ported   Super+/ (keybinds page; no periodic table)
+--   cheatsheetOpen                ported
+--   cheatsheetClose               ported
+--   oskToggle                     ported   Super+K (types through zwp_virtual_keyboard_v1, no ydotool)
+--   oskOpen                       ported
+--   oskClose                      ported
 --   wallpaperSelectorToggle       not planned  Ctrl+Super+T: switchwall.sh fallback
 --   wallpaperSelectorRandom       not planned  Ctrl+Super+Alt+T
 --   toggleLightDark               not planned  Ctrl+Super+Shift+D

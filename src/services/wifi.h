@@ -41,6 +41,8 @@ public:
     bool enabled() const { return enabled_; }
     bool scanning() const { return rescan_.running(); }
     const std::vector<WifiNetwork>& networks() const { return networks_; }
+    // Why the list is empty: nmcli missing or NetworkManager not running.
+    const std::string& error() const { return error_; }
     const std::string& connectTarget() const { return target_; }
 
     // The sidebar closed: only the name stays.
@@ -64,6 +66,7 @@ private:
     std::function<void()> changed_;
     std::string networkName_;
     bool enabled_ = false;
+    std::string error_;
     std::vector<WifiNetwork> networks_;
     std::string target_;  // wifiConnectTarget
     ChildProcess read_;

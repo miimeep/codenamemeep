@@ -7,6 +7,7 @@
 
 #include "services/previews.h"
 #include "sidebar/anime.h"
+#include "sidebar/convwidgets.h"
 #include "ui/paint.h"
 #include "ui/loading.h"
 #include "ui/shapes.h"
@@ -466,10 +467,10 @@ void AnimeTab::drawInput(cairo_t* cr) {
     const Rect& track = nsfwSwitch_;
     const Color trackColor = checked ? color("colPrimary") : color("colSurfaceContainerHighest");
     const Color borderColor = checked ? color("colPrimary") : m3("m3outline");
-    fillRounded(cr, track, track.h / 2, borderColor);
-    const double border = 2 * s;
-    fillRounded(cr, {track.x + border, track.y + border, track.w - border * 2, track.h - border * 2},
-                track.h / 2 - border, trackColor);
+    // Rectangle { color; border }: the track is translucent
+    // (solveOverlayColor), so the border is a stroke, not a fill under it.
+    fillRounded(cr, track, track.h / 2, trackColor);
+    strokeInside(cr, track, track.h / 2, 2 * s, borderColor);
     const double knob = (checked ? 24 : 16) * s;
     const double knobX = track.x + (checked ? 24 : 8) * s;
     fillRounded(cr, {knobX, track.cy() - knob / 2, knob, knob}, knob / 2,

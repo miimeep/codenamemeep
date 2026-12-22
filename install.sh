@@ -14,7 +14,7 @@
 #   ./install.sh --download      also yes to downloads (fonts, matugen binary,
 #                                Python venv, Real-ESRGAN); sudo still asks
 #   ./install.sh --skip=LIST     skip steps: packages,fonts,venv,esrgan,build,
-#                                colors,hypr,eza (comma separated)
+#                                colors,theming,hypr,eza (comma separated)
 #   ./install.sh --prefix DIR    install somewhere else than ~/.local
 set -euo pipefail
 
@@ -133,6 +133,10 @@ DEPS=(
     "python3|cmd:python3|dev-lang/python|python"
     "xdg-user-dirs|cmd:xdg-user-dir|x11-misc/xdg-user-dirs|xdg-user-dirs"
     "file picker (zenity or kdialog)|cmd:zenity/kdialog|gnome-extra/zenity|zenity"
+    # Qt/KDE and GTK apps in the wallpaper colours (scripts/colors/apply-kde-colors.sh)
+    "KDE platform theme for Qt apps|file:/usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so /usr/lib64/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so|kde-plasma/plasma-integration|plasma-integration"
+    "Breeze Qt style|file:/usr/lib/qt6/plugins/styles/breeze6.so /usr/lib64/qt6/plugins/styles/breeze6.so|kde-plasma/breeze|breeze"
+    "adw-gtk3 GTK theme|file:/usr/share/themes/adw-gtk3-dark $HOME/.local/share/themes/adw-gtk3-dark|x11-themes/adw-gtk3|adw-gtk-theme"
     "freedesktop sounds|file:/usr/share/sounds/freedesktop/stereo/complete.oga|x11-themes/sound-theme-freedesktop|sound-theme-freedesktop"
     "JetBrains Mono NF|font:JetBrains Mono NF|media-fonts/nerdfonts|ttf-jetbrains-mono-nerd"
     # runtime tools
@@ -157,6 +161,8 @@ DEPS=(
     "powerprofilesctl|cmd:powerprofilesctl|sys-power/power-profiles-daemon|power-profiles-daemon"
     "xdg-open|cmd:xdg-open|x11-misc/xdg-utils|xdg-utils"
     "notify-send|cmd:notify-send|x11-libs/libnotify|libnotify"
+    "qalc|cmd:qalc|sci-libs/libqalculate|libqalculate"
+    "unzip|cmd:unzip|app-arch/unzip|unzip"
     "gnome-keyring|cmd:gnome-keyring-daemon|gnome-base/gnome-keyring|gnome-keyring"
     "cava|cmd:cava|media-sound/cava|cava"
     "wf-recorder|cmd:wf-recorder|gui-apps/wf-recorder|wf-recorder"
@@ -166,7 +172,8 @@ DEPS=(
 
 found() {
     local kind=${1%%:*} names=${1#*:} n d
-    IFS=/ read -r -a list <<<"$names"
+    # Alternatives: "a/b", or space separated for file paths.
+    if [ "$kind" = file ]; then read -r -a list <<<"$names"; else IFS=/ read -r -a list <<<"$names"; fi
     for n in "${list[@]}"; do
         case $kind in
             cmd) have "$n" && return 0 ;;
@@ -323,45 +330,54 @@ else
 fi
 
 # ------------------------------------------------------------ Real-ESRGAN
+# The image converter's upscaler. The daemon finds it in $ESRGAN_DIR, the ii
+# rice's scripts/realesrgan, or a packaged realesrgan-ncnn-vulkan on PATH
+# (AUR: realesrgan-ncnn-vulkan-bin), and needs all three models the sidebar
+# offers: realesr-animevideov3, realesrgan-x4plus, realesrgan-x4plus-anime.
 ESRGAN_DIR="$DATA_HOME/codenamemeep/realesrgan"
 RICE_ESRGAN="$CONFIG_HOME/quickshell/ii/scripts/realesrgan"
+# The last release with the Linux ncnn build and every model in one zip (the
+# ncnn repo's own releases ship the binary without models).
+ESRGAN_URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+esrgan_complete() {  # esrgan_complete DIR: binary + models (.param/.bin pairs)
+    [ -x "$1/realesrgan-ncnn-vulkan" ] && compgen -G "$1/models/realesr-animevideov3*.param" >/dev/null &&
+        compgen -G "$1/models/realesrgan-x4plus-anime.param" >/dev/null
+}
 bold "Real-ESRGAN (image upscaling, optional)"
 if skipped esrgan; then
     info "skipped (--skip=esrgan)"
-elif [ -x "$ESRGAN_DIR/realesrgan-ncnn-vulkan" ]; then
+elif esrgan_complete "$ESRGAN_DIR"; then
     info "ok       $ESRGAN_DIR"
-elif [ -x "$RICE_ESRGAN/realesrgan-ncnn-vulkan" ] && ask "Copy the ii rice's Real-ESRGAN into $ESRGAN_DIR?"; then
+elif have realesrgan-ncnn-vulkan; then
+    info "ok       $(command -v realesrgan-ncnn-vulkan) (packaged)"
+elif esrgan_complete "$RICE_ESRGAN" && ask "Copy the ii rice's Real-ESRGAN into $ESRGAN_DIR?"; then
     run mkdir -p "$ESRGAN_DIR"
     run cp -a -- "$RICE_ESRGAN/realesrgan-ncnn-vulkan" "$RICE_ESRGAN/models" "$ESRGAN_DIR/"
-elif have curl && have unzip && ask_net "Download the upstream Real-ESRGAN Linux release into $ESRGAN_DIR?"; then
-    url=
-    for repo in xinntao/Real-ESRGAN-ncnn-vulkan xinntao/Real-ESRGAN; do
-        url=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null |
-              grep -o '"browser_download_url": *"[^"]*\(ubuntu\|linux\)[^"]*\.zip"' |
-              head -n1 | sed 's/.*"\(https[^"]*\)"/\1/') || true
-        [ -n "$url" ] && break
-    done
-    if [ -z "$url" ]; then
-        warn "no Linux release zip found (https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan)"
-    else
-        run curl -fL --proto '=https' -o "$TMP/esrgan.zip" "$url"
-        if [ "$DRY" = 0 ]; then
-            info "sha256: $(sha256sum "$TMP/esrgan.zip" | cut -d' ' -f1)"
-            mkdir -p "$TMP/x" "$ESRGAN_DIR/models"
-            unzip -q "$TMP/esrgan.zip" -d "$TMP/x"
-            bin=$(find "$TMP/x" -type f -name realesrgan-ncnn-vulkan | head -n1)
-            models=$(find "$TMP/x" -type d -name models | head -n1)
-            if [ -n "$bin" ] && [ -n "$models" ]; then
-                install -m755 "$bin" "$ESRGAN_DIR/realesrgan-ncnn-vulkan"
-                cp -- "$models"/realesrgan-x4plus* "$ESRGAN_DIR/models/"
-                info "installed into $ESRGAN_DIR"
-            else
-                warn "the zip has no realesrgan-ncnn-vulkan binary and models/; nothing installed"
-            fi
+elif have curl && have unzip && ask_net "Download Real-ESRGAN (ncnn build with its models, ~45 MB) into $ESRGAN_DIR?"; then
+    rm -rf "$TMP/x"
+    if run curl -fL --proto '=https' -o "$TMP/esrgan.zip" "$ESRGAN_URL" && [ "$DRY" = 0 ]; then
+        info "sha256: $(sha256sum "$TMP/esrgan.zip" | cut -d' ' -f1)"
+        mkdir -p "$TMP/x"
+        unzip -q "$TMP/esrgan.zip" -d "$TMP/x"
+        bin=$(find "$TMP/x" -type f -name realesrgan-ncnn-vulkan | head -n1)
+        models=$(find "$TMP/x" -type d -name models | head -n1)
+        if [ -n "$bin" ] && [ -n "$models" ]; then
+            mkdir -p "$ESRGAN_DIR/models"
+            install -m755 "$bin" "$ESRGAN_DIR/realesrgan-ncnn-vulkan"
+            cp -- "$models"/* "$ESRGAN_DIR/models/"
+            if esrgan_complete "$ESRGAN_DIR"; then info "installed into $ESRGAN_DIR"; else warn "the zip lacks some models"; fi
+        else
+            warn "the zip has no realesrgan-ncnn-vulkan binary and models/; nothing installed"
         fi
     fi
+elif ! have unzip; then
+    warn "unzip is missing; install it and rerun, or install realesrgan-ncnn-vulkan from your distribution"
 else
     info "skipped (set CODENAMEMEEP_REALESRGAN_DIR to use a copy elsewhere)"
+fi
+# The ncnn build runs on Vulkan; without a loader it exits at once.
+if ! skipped esrgan && ! found lib:vulkan; then
+    warn "no Vulkan loader (libvulkan.so.1): install vulkan-icd-loader (Arch) / media-libs/vulkan-loader (Gentoo) and your GPU's Vulkan driver"
 fi
 
 # ------------------------------------------------------------ build
@@ -385,6 +401,31 @@ elif ask "Build codenamemeep (release) and install it into $PREFIX?"; then
 fi
 [ -x "$BIN" ] || [ "$DRY" = 1 ] || warn "$BIN is not there yet; Hyprland will not find codenamemeep"
 
+# ------------------------------------------------------------ notifications
+# Plasma (and mako, dunst, swaync) install a D-Bus activation file for
+# org.freedesktop.Notifications: the first notification sent before
+# codenamemeep is up starts that server, and its unthemed popups stay for the
+# session. A user activation file takes precedence and points at codenamemeep
+# under Hyprland (other desktops still get their own server).
+bold "Notification daemon"
+NOTIFY_SERVICE="$DATA_HOME/dbus-1/services/org.freedesktop.Notifications.service"
+NOTIFY_EXEC="$SHARE/scripts/notifications/activate.sh"
+if [ -f "$NOTIFY_SERVICE" ] && grep -qF "Exec=$NOTIFY_EXEC" "$NOTIFY_SERVICE"; then
+    info "ok       $NOTIFY_SERVICE"
+elif ask "Route org.freedesktop.Notifications activation to codenamemeep ($NOTIFY_SERVICE)?"; then
+    [ -f "$NOTIFY_SERVICE" ] && backup "$NOTIFY_SERVICE"
+    run mkdir -p "$(dirname "$NOTIFY_SERVICE")"
+    if [ "$DRY" = 0 ]; then
+        printf '[D-BUS Service]\nName=org.freedesktop.Notifications\nExec=%s\n' "$NOTIFY_EXEC" >"$NOTIFY_SERVICE"
+    fi
+fi
+if have busctl; then
+    owner=$(busctl --user --no-pager status org.freedesktop.Notifications 2>/dev/null | sed -n 's/^Comm=//p' | head -n1) || true
+    if [ -n "$owner" ] && [ "$owner" != codenamemeep ]; then
+        warn "$owner holds org.freedesktop.Notifications now: codenamemeep's popups start once it exits (or after logging in again)"
+    fi
+fi
+
 # ------------------------------------------------------------ first colours
 # The wallpaper colours from the bundled default wallpaper, so the shell and
 # Hyprland's borders match from the first login (switchwall.sh redoes this on
@@ -407,6 +448,63 @@ elif [ ! -x "$MATUGEN" ]; then
     info "no matugen: the bundled default colours are used until it is installed"
 else
     info "$SHARE is not installed yet (build step); the bundled colours are used"
+fi
+
+# ------------------------------------------------------------ app theming
+# kitty, Qt/KDE (kdeglobals, qt5ct/qt6ct) and GTK in the wallpaper colours.
+# switchwall.sh redoes the colours on every wallpaper change; this makes the
+# first set (also for an install whose colors.json is kept from before).
+bold "App theming (kitty, Qt/KDE, GTK)"
+GEN="$STATE_HOME/quickshell/user/generated"
+if skipped theming; then
+    info "skipped (--skip=theming)"
+else
+    if [ -x "$MATUGEN" ] && [ -d "$SHARE/matugen" ] &&
+       { [ ! -f "$GEN/terminal/kitty-theme.conf" ] || [ ! -f "$DATA_HOME/color-schemes/Codenamemeep.colors" ]; } &&
+       ask "Make the kitty and Qt/KDE colour files from the current wallpaper?"; then
+        wall=$(cat "$GEN/wallpaper/path.txt" 2>/dev/null || true)
+        [ -f "$wall" ] || wall="$SHARE/wallpapers/default.jpg"
+        mode=dark
+        [ "$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)" = "'prefer-light'" ] && mode=light
+        run mkdir -p "$GEN"
+        if [ "$DRY" = 0 ] && [ ! -f "$CONFIG_HOME/matugen/config.toml" ]; then
+            sed "s|@DATADIR@|$SHARE|g" "$SHARE/matugen/config.toml.in" >"$GEN/matugen.toml"
+        fi
+        if [ -f "$CONFIG_HOME/matugen/config.toml" ]; then
+            info "~/.config/matugen/config.toml is yours: add codenamemeep's kitty/kde/qtct templates there (see $SHARE/matugen/config.toml.in)"
+        else
+            run "$MATUGEN" -c "$GEN/matugen.toml" image "$wall" --mode "$mode" --type scheme-tonal-spot \
+                --source-color-index 0 >/dev/null || warn "matugen failed"
+        fi
+    fi
+    # kitty reads the generated theme only when its config includes it.
+    KITTY_CONF="$CONFIG_HOME/kitty/kitty.conf"
+    KITTY_LINE="include $GEN/terminal/kitty-theme.conf"
+    if have kitty || [ -d "$CONFIG_HOME/kitty" ]; then
+        if grep -qs "kitty-theme.conf" "$KITTY_CONF"; then
+            info "ok       $KITTY_CONF includes the wallpaper theme"
+        elif ask "Add the wallpaper colour theme to $KITTY_CONF (one include line)?"; then
+            [ -f "$KITTY_CONF" ] && backup "$KITTY_CONF"
+            run mkdir -p "$CONFIG_HOME/kitty"
+            [ "$DRY" = 1 ] || printf '\n# Wallpaper colours (codenamemeep: scripts/colors/switchwall.sh)\n%s\n' "$KITTY_LINE" >>"$KITTY_CONF"
+            have pkill && run pkill -USR1 -u "$(id -u)" -x kitty || true
+        fi
+    fi
+    # kdeglobals and qt5ct/qt6ct; Qt apps read them with QT_QPA_PLATFORMTHEME
+    # (kde or qt6ct), which the bundled env.lua sets.
+    if [ -f "$DATA_HOME/color-schemes/Codenamemeep.colors" ] &&
+       ask "Apply the colours to Qt/KDE apps (kdeglobals colour groups, qt5ct/qt6ct palette; other settings kept)?"; then
+        [ -f "$CONFIG_HOME/kdeglobals" ] && backup "$CONFIG_HOME/kdeglobals"
+        run "$SHARE/scripts/colors/apply-kde-colors.sh" || warn "apply-kde-colors.sh failed"
+    fi
+    # GTK: adw-gtk3 in the colour scheme's variant (switchwall.sh does the same).
+    if have gsettings && compgen -G "/usr/share/themes/adw-gtk3*" >/dev/null &&
+       [ "$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null)" != "'adw-gtk3-dark'" ] &&
+       [ "$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null)" != "'adw-gtk3'" ] &&
+       ask "Use the adw-gtk3 GTK theme (dark)?"; then
+        run gsettings set org.gnome.desktop.interface gtk-theme adw-gtk3-dark
+        run gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+    fi
 fi
 
 # ------------------------------------------------------------ Hyprland

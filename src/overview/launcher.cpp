@@ -548,7 +548,7 @@ void LauncherSearch::dispatch(const std::vector<pollfd>& fds, size_t& index, Clo
 }
 
 void LauncherSearch::cliphistCopy(const std::string& entry) {
-    env_.spawn({"bash", "-c", "printf '" + shellSingleQuoteEscape(entry) + "' | cliphist decode | wl-copy"}, {});
+    env_.spawn({"bash", "-c", "printf '%s\\n' '" + shellSingleQuoteEscape(entry) + "' | cliphist decode | wl-copy"}, {});
 }
 
 void LauncherSearch::cliphistDelete(const std::string& entry) {
@@ -577,7 +577,7 @@ void LauncherSearch::superpaste(int count, bool images) {
     std::string script;
     for (size_t i = 0; i < picked.size(); ++i) {
         if (i) script += " && sleep 0.05 && ";
-        script += "printf '" + shellSingleQuoteEscape(picked[i]) + "' | cliphist decode | wl-copy && sleep 0.05 && " + paste;
+        script += "printf '%s\\n' '" + shellSingleQuoteEscape(picked[i]) + "' | cliphist decode | wl-copy && sleep 0.05 && " + paste;
     }
     env_.spawn({"bash", "-c", script}, {});
 }

@@ -11,6 +11,12 @@ hl.window_rule({match = {class = ".*" }, no_blur = true })
 -- Floating
 hl.window_rule({match = {title = "^(Open File)(.*)$" },                      center = true})
 hl.window_rule({match = {title = "^(Open File)(.*)$" },                      float = true})
+-- File choosers by class: codenamemeep's converter (kdialog/zenity) and the
+-- desktop portals' dialogs, whatever their title says.
+hl.window_rule({match = {class = "^(org\\.kde\\.kdialog|kdialog|zenity)$" },          float = true})
+hl.window_rule({match = {class = "^(org\\.kde\\.kdialog|kdialog|zenity)$" },          center = true})
+hl.window_rule({match = {class = "^(xdg-desktop-portal-gtk|org\\.freedesktop\\.impl\\.portal\\.desktop\\.kde|xdg-desktop-portal-gnome)$" }, float = true})
+hl.window_rule({match = {class = "^(xdg-desktop-portal-gtk|org\\.freedesktop\\.impl\\.portal\\.desktop\\.kde|xdg-desktop-portal-gnome)$" }, center = true})
 hl.window_rule({match = {title = "^(Select a File)(.*)$" },                  center = true})
 hl.window_rule({match = {title = "^(Select a File)(.*)$" },                  float = true})
 hl.window_rule({match = {title = "^(Choose wallpaper)(.*)$" },               center = true})

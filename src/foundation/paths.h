@@ -54,6 +54,16 @@ public:
     // else $XDG_DATA_HOME/codenamemeep/realesrgan (where install.sh puts it,
     // downloading it or copying the rice's scripts/realesrgan).
     std::filesystem::path realesrganDir() const;
+    // The first Real-ESRGAN that has both a binary and a models folder:
+    // CODENAMEMEEP_REALESRGAN_DIR, realesrganDir() (install.sh), the ii
+    // rice's scripts/realesrgan, then a packaged realesrgan-ncnn-vulkan on
+    // PATH with its models under /usr/share (the AUR package's layout).
+    // Empty paths when none is complete.
+    struct RealEsrgan {
+        std::filesystem::path binary;
+        std::filesystem::path models;
+    };
+    RealEsrgan findRealEsrgan() const;
 
 private:
     static std::filesystem::path envOr(const char* name, const std::filesystem::path& fallback);

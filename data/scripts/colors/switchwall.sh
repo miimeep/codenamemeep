@@ -50,8 +50,12 @@ handle_kde_material_you_colors() {
             ;;
     esac
     local wrapper="$XDG_CONFIG_HOME/matugen/templates/kde/kde-material-you-colors-wrapper.sh"
-    [ -x "$wrapper" ] || return 0
-    "$wrapper" --scheme-variant "$kde_scheme_variant"
+    if [ -x "$wrapper" ] && have_venv && [ -x "$VENV/bin/kde-material-you-colors" ]; then
+        "$wrapper" --scheme-variant "$kde_scheme_variant"
+    else
+        # codenamemeep's matugen templates: kdeglobals and qt5ct/qt6ct, no Python.
+        "$SCRIPT_DIR/apply-kde-colors.sh"
+    fi
 }
 
 pre_process() {
@@ -77,6 +81,8 @@ post_process() {
 
     handle_kde_material_you_colors &
     "$SCRIPT_DIR/code/material-code-set-color.sh" &
+    # matugen wrote kitty-theme.conf; applycolor.sh (venv) reloads kitty itself.
+    have_venv || pkill -USR1 -u "$(id -u)" -x kitty || true
 }
 
 check_and_prompt_upscale() {

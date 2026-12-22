@@ -8,6 +8,7 @@
 #include "overlay/util.h"
 #include "rightbar/toggleservice.h"
 #include "sidebar/convwidgets.h"
+#include "services/apps.h"
 
 namespace codenamemeep {
 
@@ -236,7 +237,8 @@ void RightDialogs::drawSeparator(double x, double y, double w) {
 void RightDialogs::drawButtons(const Frame& f, const char* detailsApp) {
     if (detailsApp) {
         const std::string details = ui_.tr("Details");
-        const std::string command = env_.config.getString(detailsApp);
+        const std::string command = appCommandScript(env_.config.getString(detailsApp),
+                                                     env_.config.getString("apps.terminal", "kitty -1"));
         ui_.dialogButton(fxKey(kRightDialog, 4), {f.x - 8, f.bottom, ui_.dialogButtonWidth(details), kButtonHeight}, details,
                          [this, command] {
                              env_.spawn({"bash", "-c", command});
@@ -382,6 +384,11 @@ void RightDialogs::drawWifi(const Frame& f) {
         passwordSsid_.clear();
     }
     ui_.popClip();
+    if (networks.empty() && !env_.wifi.error().empty()) {
+        const std::string message = ui_.tr(env_.wifi.error());
+        drawText(cr, message, styledText(theme, message, small), {list.x, list.y + 20, list.w, textH}, color,
+                 HAlign::Center, false);
+    }
 
     if (env_.wifi.scanning()) drawProgress(f.box.x, f.box.y + 65, f.box.w);
     else drawSeparator(f.box.x, f.box.y + 67, f.box.w);

@@ -117,7 +117,8 @@ bool jsParseInt(const std::string& s, long long& out) {
 
 // ------------------------------------------------------------------ service
 
-ImageConverterService::ImageConverterService(std::string upscaleDir) : upscaleDir_(std::move(upscaleDir)) {
+ImageConverterService::ImageConverterService(std::string upscaleBinary, std::string upscaleModels)
+    : upscaleBinary_(std::move(upscaleBinary)), upscaleModels_(std::move(upscaleModels)) {
     probeUpscaler();  // upscaleProbe: Component.onCompleted
 }
 
@@ -231,11 +232,11 @@ std::vector<UpscaleScaleOption> ImageConverterService::upscaleScaleChoices() con
 }
 
 void ImageConverterService::probeUpscaler() {
-    const std::string bin = upscaleDir_ + "/realesrgan-ncnn-vulkan";
-    const std::string models = upscaleDir_ + "/models";
+    const std::string& bin = upscaleBinary_;
+    const std::string& models = upscaleModels_;
     struct stat st {};
-    const bool binOk = ::stat(bin.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(bin.c_str(), X_OK) == 0;
-    const bool modelsOk = ::stat(models.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    const bool binOk = !bin.empty() && ::stat(bin.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(bin.c_str(), X_OK) == 0;
+    const bool modelsOk = !models.empty() && ::stat(models.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
     upscaleProbePassed_ = binOk && modelsOk;
 }
 
@@ -337,7 +338,7 @@ void ImageConverterService::enqueuePaths(const std::vector<std::string>& paths) 
         return;
     }
     if (mode_ == Mode::Upscale && !upscaleProbePassed_) {
-        error("Real-ESRGAN not found in ~/.local/share/codenamemeep/realesrgan/.");
+        error("Real-ESRGAN not found: run install.sh or install realesrgan-ncnn-vulkan.");
         changed();
         return;
     }
@@ -728,9 +729,9 @@ void ImageConverterService::resizerExited(int exitCode) {
 void ImageConverterService::upscaleStartFile(const std::string& path) {
     upscalerIn_ = path;
     upscalerOut_ = stripExtension(path) + "_upscaled_x" + std::to_string(upscaleScale_) + "." + upscaleFormat_;
-    std::vector<std::string> argv = {upscaleDir_ + "/realesrgan-ncnn-vulkan",
+    std::vector<std::string> argv = {upscaleBinary_,
                                      "-i", upscalerIn_, "-o", upscalerOut_,
-                                     "-m", upscaleDir_ + "/models", "-n", upscaleModel_,
+                                     "-m", upscaleModels_, "-n", upscaleModel_,
                                      "-s", std::to_string(upscaleScale_), "-f", upscaleFormat_,
                                      "-t", "0", "-j", "1:2:2"};
     if (upscaleTta_) argv.push_back("-x");

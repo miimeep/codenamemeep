@@ -1,5 +1,8 @@
 #include "foundation/paths.h"
 
+#include <unistd.h>
+
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -116,6 +119,39 @@ fs::path Paths::realesrganDir() const {
     const fs::path override = envOr("CODENAMEMEEP_REALESRGAN_DIR", {});
     if (!override.empty()) return override;
     return dataHome / "codenamemeep" / "realesrgan";
+}
+
+Paths::RealEsrgan Paths::findRealEsrgan() const {
+    std::error_code ec;
+    const auto executable = [&](const fs::path& p) {
+        return fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0;
+    };
+    const auto hasModels = [&](const fs::path& dir) {
+        if (!fs::is_directory(dir, ec)) return false;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            if (entry.path().extension() == ".param") return true;
+        }
+        return false;
+    };
+    const fs::path binary = "realesrgan-ncnn-vulkan";
+    for (const fs::path& dir : {realesrganDir(), configHome / "quickshell" / "ii" / "scripts" / "realesrgan"}) {
+        if (executable(dir / binary) && hasModels(dir / "models")) return {dir / binary, dir / "models"};
+    }
+    const std::string path = envOr("PATH", "/usr/local/bin:/usr/bin");
+    for (size_t start = 0; start <= path.size();) {
+        const size_t end = std::min(path.find(':', start), path.size());
+        const fs::path dir = path.substr(start, end - start);
+        start = end + 1;
+        if (dir.empty() || !executable(dir / binary)) continue;
+        // Packages put the models beside the binary or in share/.
+        const fs::path prefix = dir.parent_path();
+        for (const fs::path& models : {dir / "models", prefix / "share" / "realesrgan-ncnn-vulkan" / "models",
+                                       prefix / "share" / "realesrgan-ncnn-vulkan",
+                                       prefix / "share" / "realesrgan" / "models"}) {
+            if (hasModels(models)) return {dir / binary, models};
+        }
+    }
+    return {};
 }
 
 fs::path Paths::iconsDir() const {

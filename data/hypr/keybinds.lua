@@ -1,8 +1,7 @@
 -- Keybinds: the ii rice's hyprland/keybinds.lua for codenamemeep. Shell keys
 -- fire the quickshell:* global shortcuts that codenamemeep registers (app id
 -- "quickshell", as Quickshell did), so they work the same; nothing calls qs.
--- Features codenamemeep doesn't have (cheatsheet, on-screen keyboard, session
--- menu, wallpaper selector, AI) have no keys here.
+-- Features codenamemeep doesn't have (wallpaper selector, AI) have no keys here.
 
 workspaceGroupSize = 10
 local function workspace_in_group(i)
@@ -59,8 +58,9 @@ hl.bind("SUPER + M", shell("mediaControlsToggle"), { description = "Shell: Toggl
 hl.bind("SUPER + G", shell("overlayToggle"), { description = "Shell: Toggle widget overlay" })
 hl.bind("SUPER + J", shell("barToggle"), { description = "Shell: Toggle bar" })
 hl.bind("SUPER + Escape", shell("settingsToggle"), { description = "Shell: Toggle settings" })
-hl.bind("CTRL + ALT + Delete", hl.dsp.exec_cmd("command -v wlogout >/dev/null && { pkill wlogout || wlogout -p layer-shell; }"),
-    { description = "Session: Logout menu (wlogout, if installed)" })
+hl.bind("SUPER + Slash", shell("cheatsheetToggle"), { description = "Shell: Toggle cheatsheet" })
+hl.bind("SUPER + K", shell("oskToggle"), { description = "Shell: Toggle on-screen keyboard" })
+hl.bind("CTRL + ALT + Delete", shell("sessionToggle"), { description = "Shell: Toggle session menu" })
 
 hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(CNM .. " brightness increment || brightnessctl s 5%+"),
     { locked = true, repeating = true })

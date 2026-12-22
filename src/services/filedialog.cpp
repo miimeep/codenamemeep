@@ -45,11 +45,13 @@ void FileDialogProcess::open(const std::string& nameFilter) {
     const char* home = std::getenv("HOME");
     const std::string start = home ? home : "/";
     if (commandExists("kdialog")) {
-        process_.start({"kdialog", "--getopenfilename", "--multiple", "--separate-output", start,
-                        kdialogFilter(nameFilter)},
+        // --title: the Hyprland rules float "Open File" windows (kdialog's own
+        // title, "Open", matches nothing).
+        process_.start({"kdialog", "--title", "Open File", "--getopenfilename", "--multiple", "--separate-output",
+                        start, kdialogFilter(nameFilter)},
                        true);
     } else if (commandExists("zenity")) {
-        process_.start({"zenity", "--file-selection", "--multiple", "--separator=\n",
+        process_.start({"zenity", "--file-selection", "--title=Open File", "--multiple", "--separator=\n",
                         "--file-filter=" + zenityFilter(nameFilter)},
                        true);
     }

@@ -9,6 +9,7 @@
 
 #include "rightbar/toggleservice.h"
 #include "sidebar/convwidgets.h"
+#include "services/apps.h"
 
 namespace codenamemeep {
 
@@ -488,7 +489,8 @@ void QuickPanel::drawClassic(double x, double y) {
                                     : env_.network.ethernet ? "apps.networkEthernet"
                                                             : "apps.network";
             t.alt = [this, app] {
-                env_.spawn({"bash", "-c", env_.config.getString(app)});
+                env_.spawn({"bash", "-c", appCommandScript(env_.config.getString(app),
+                                                           env_.config.getString("apps.terminal", "kitty -1"))});
                 env_.close();
             };
         } else if (type == "nightLight") {

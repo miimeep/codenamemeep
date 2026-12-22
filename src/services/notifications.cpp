@@ -223,8 +223,22 @@ void Notifications::requestName() {
         return;
     }
     if (r == -EEXIST) {
-        status_ = "another notification daemon is running";
-        std::fprintf(stderr, "codenamemeep: another notification daemon holds %s; leaving it alone\n", kName);
+        // Name the holder: a D-Bus-activated plasma/mako/dunst/swaync shows
+        // its own, unthemed popups instead of the shell's.
+        std::string holder = "another notification daemon";
+        sd_bus_creds* creds = nullptr;
+        pid_t pid = 0;
+        if (sd_bus_get_name_creds(bus_.get(), kName, SD_BUS_CREDS_PID, &creds) >= 0 && sd_bus_creds_get_pid(creds, &pid) >= 0) {
+            std::ifstream comm("/proc/" + std::to_string(pid) + "/comm");
+            std::string name;
+            if (std::getline(comm, name) && !name.empty()) holder = name + " (pid " + std::to_string(pid) + ")";
+        }
+        sd_bus_creds_unref(creds);
+        status_ = holder + " is the notification daemon";
+        std::fprintf(stderr,
+                     "codenamemeep: %s holds %s; leaving it alone. Stop it (and its D-Bus activation file) "
+                     "to get the shell's popups; codenamemeep takes the name as soon as it is free.\n",
+                     holder.c_str(), kName);
     } else {
         status_ = std::string("failed: ") + std::strerror(-r);
         std::fprintf(stderr, "codenamemeep: could not take %s: %s\n", kName, std::strerror(-r));

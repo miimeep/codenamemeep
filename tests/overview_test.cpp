@@ -2,6 +2,7 @@
 // locale names, the first data dir winning), LauncherSearch's result order
 // for each prefix, the search bar's prefix shapes, the fuzzy highlight, the
 // cliphist image test, SongRec's JSON and the shape morph's end points.
+#include <poll.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -135,6 +136,52 @@ void testSearch(const fs::path& root) {
     CHECK(search.results().empty());
 }
 
+// Super+V: ";" lists `cliphist list` (a fake on PATH here), and picking an
+// entry decodes exactly that line into wl-copy.
+void testClipboard(const fs::path& root) {
+    const fs::path bin = root / "bin";
+    fs::create_directories(bin);
+    {
+        std::ofstream f(bin / "cliphist");
+        f << "#!/bin/sh\n[ \"$1\" = list ] && printf '3\\t100%% done\\n2\\tit'\\''s\\n1\\t[[ binary data 3 KiB png 64x64 ]]\\n'\n";
+    }
+    fs::permissions(bin / "cliphist", fs::perms::owner_all);
+    const std::string oldPath = getenv("PATH") ? getenv("PATH") : "";
+    setenv("PATH", (bin.string() + ":" + oldPath).c_str(), 1);
+
+    LauncherConfig config;
+    LauncherEnv env;
+    std::vector<std::vector<std::string>> spawned;
+    env.spawn = [&](const std::vector<std::string>& argv, const std::string&) { spawned.push_back(argv); };
+    env.dataDirs = {root / "a"};
+    env.locale = "C";
+    env.userActions = root / "none";
+    env.emojiScript = root / "none.sh";
+    LauncherSearch search(config, env);
+    auto now = std::chrono::steady_clock::now();
+    search.setQuery(";", now);
+    CHECK(search.results().empty());  // cliphist list is running
+    for (int i = 0; i < 100 && search.results().empty(); ++i) {
+        std::vector<pollfd> fds;
+        search.appendPollFds(fds);
+        if (fds.empty()) break;
+        poll(fds.data(), fds.size(), 50);
+        size_t index = 0;
+        search.dispatch(fds, index, std::chrono::steady_clock::now());
+    }
+    const auto& r = search.results();
+    CHECK(r.size() == 3);
+    if (r.size() == 3) {
+        CHECK(r[0].name == "100% done" && r[1].name == "it's");
+        r[0].execute();
+        CHECK(!spawned.empty() && spawned.back().size() == 3);
+        // printf with the entry as its format would turn "100%% done" into "100% done"
+        // and break `cliphist decode`'s ID lookup.
+        if (!spawned.empty()) CHECK(spawned.back()[2].find("printf '%s\\n' '3\t100% done'") != std::string::npos);
+    }
+    setenv("PATH", oldPath.c_str(), 1);
+}
+
 void testLooks() {
     LauncherPrefixes p;
     CHECK(searchPrefixLook("", p).shape == MaterialShapeKind::Cookie7Sided);
@@ -209,6 +256,7 @@ int main() {
     testApps(root);
     testFuzzy();
     testSearch(root);
+    testClipboard(root);
     testLooks();
     testGrid();
     fs::remove_all(root);

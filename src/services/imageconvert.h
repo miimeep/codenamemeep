@@ -68,7 +68,9 @@ public:
     enum class Job { Convert, GifSplit, Pdf, GifMake, DimProbe, Resize, Upscale };
 
     // `upscaleDir`: Quickshell.shellPath("scripts/realesrgan").
-    explicit ImageConverterService(std::string upscaleDir);
+    // Real-ESRGAN's binary and models folder (Paths::findRealEsrgan); empty
+    // when it is not installed.
+    ImageConverterService(std::string upscaleBinary, std::string upscaleModels);
     ~ImageConverterService();
     ImageConverterService(const ImageConverterService&) = delete;
     ImageConverterService& operator=(const ImageConverterService&) = delete;
@@ -97,7 +99,7 @@ public:
     // upscaleProbe: `test -x BIN && test -d MODELS`, done with stat().
     void probeUpscaler();
     bool upscaleActive() const { return upscaleActive_; }
-    const std::string& upscaleDir() const { return upscaleDir_; }
+    const std::string& upscaleBinary() const { return upscaleBinary_; }
 
     // Resize state.
     int targetX() const { return targetX_; }
@@ -194,7 +196,8 @@ private:
     void resizerExited(int exitCode);
     void upscalerExited(int exitCode);
 
-    std::string upscaleDir_;
+    std::string upscaleBinary_;
+    std::string upscaleModels_;
     Mode mode_ = Mode::Convert;
     std::string selectedFormat_ = "png";
     Status status_ = Status::Idle;

@@ -18,6 +18,12 @@ struct BatteryInfo {
     bool available = false;   // UPower displayDevice.isLaptopBattery
     double percentage = 1.0;
     bool charging = false;    // chargeState == Charging
+    // For BatteryPopup.qml, as UPower derives them from the same sysfs files.
+    int chargeState = 2;        // UPower: 1 charging, 2 discharging, 4 fully charged
+    double energyRate = 0;      // W
+    double timeToFull = 0;      // s (0: unknown)
+    double timeToEmpty = 0;     // s
+    double health = 0;          // energy_full / energy_full_design, %
 };
 
 BatteryInfo readBatteryInfo(
@@ -29,6 +35,8 @@ struct ResourceUsage {
     double cpuUsage = 0;
     double memoryTotalKb = 1;  // MemTotal (1 when missing, as the QML)
     double swapTotalKb = 1;    // SwapTotal
+    double memoryFreeKb = 0;   // MemAvailable (ResourceUsage.memoryFree)
+    double swapFreeKb = 0;     // SwapFree
 };
 
 // ResourceUsage.qml's histories (one entry per tick; the oldest dropped

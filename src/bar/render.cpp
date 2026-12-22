@@ -545,8 +545,14 @@ void BarRenderer::render(cairo_t* cr, const BarLayout& l, const BarInputs& in, c
         const Rect bar = l.batteryBar;
         cairo_push_group(cr);
         fillRounded(cr, bar, bar.h / 2, withAlpha(highlight, 0.5));
+        // roundingMask: the fill (unsharpen corners) is clipped to the track's pill shape.
+        cairo_save(cr);
+        cairo_new_path(cr);
+        roundedRect(cr, bar, bar.h / 2);
+        cairo_clip(cr);
         fillRounded(cr, {bar.x, bar.y, bar.w * std::clamp(in.battery.percentage, 0.0, 1.0), bar.h},
                     theme.rounding.unsharpen, highlight);
+        cairo_restore(cr);
         cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT);
         const std::string text = std::to_string(static_cast<int>(std::lround(in.battery.percentage * 100)));
         const TextStyle textStyle{theme.fontFamily.main, 13, text.size() > 2 ? "wght=500" : "wght=600"};

@@ -64,11 +64,19 @@
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
+#include <xkbcommon/xkbcommon.h>
+
+#include <nlohmann/json.hpp>
 
 #include "overview/overview.h"
 #include "region/region.h"
 #include "services/songrec.h"
 #include "services/todo.h"
+#include "bar/hoverpopup.h"
+#include "osk/osk.h"
+#include "session/session.h"
+#include "cheatsheet/cheatsheet.h"
+#include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "rightbar/toggleservice.h"
 #include "osd/osd.h"
 #include "services/dbus.h"
@@ -174,7 +182,7 @@ struct Output {
 };
 
 enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner, TrayPopup,
-                         ToolTip, TrayMenu, Overview, Region };
+                         ToolTip, TrayMenu, Overview, Region, HoverPopup, Osk, Session, Cheatsheet };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -244,6 +252,61 @@ struct TrayPopupWindow : Surface {
     TrayPopupLayout layout;
     std::vector<std::string> keys;  // the items drawn, in order
     int hovered = -1;
+};
+
+// StyledPopup.qml (BatteryPopup, ResourcesPopup, ClockWidgetPopup): a
+// LazyLoader active while its bar item is hovered. No input: the pointer
+// leaving the item closes it anyway.
+struct HoverPopupWindow : Surface {
+    HoverPopupWindow() : Surface(SurfaceKind::HoverPopup) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool closed = false;
+    uint32_t appliedWidth = 0;
+    uint32_t appliedHeight = 0;
+    int32_t appliedLeft = INT32_MIN;
+    HoverPopupKind kind = HoverPopupKind::None;
+    HoverPopupLayout layout;
+    std::string drawn;  // the texts drawn, to redraw only on change
+    Clock::time_point builtAt{};  // content is rebuilt at most once a second
+};
+
+// OnScreenKeyboard.qml's PanelWindow (quickshell:osk), with the virtual
+// keyboard its keys go out through. Both exist only while it is open.
+struct OskWindow : Surface {
+    OskWindow() : Surface(SurfaceKind::Osk) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool closed = false;
+    std::unique_ptr<OskView> view;
+    uint32_t appliedHeight = 0;
+    int32_t appliedExclusive = -1;
+    Rect appliedInput;
+    zwp_virtual_keyboard_v1* keyboard = nullptr;
+    xkb_context* xkbContext = nullptr;
+    xkb_keymap* keymap = nullptr;
+    xkb_state* state = nullptr;
+};
+
+// SessionScreen.qml's PanelWindow (quickshell:session): the focused screen,
+// exclusive keyboard focus; made when opened, gone when closed.
+struct SessionWindow : Surface {
+    SessionWindow() : Surface(SurfaceKind::Session) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool closed = false;
+    bool keyboardFocus = false;
+    std::unique_ptr<SessionView> view;
+};
+
+// Cheatsheet.qml's PanelWindow (quickshell:cheatsheet): the whole focused
+// screen, so a click outside the card dismisses it.
+struct CheatsheetWindow : Surface {
+    CheatsheetWindow() : Surface(SurfaceKind::Cheatsheet) {}
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    bool closed = false;
+    std::unique_ptr<CheatsheetView> view;
 };
 
 // PopupToolTip.qml's PopupWindow: an xdg_popup on a layer surface, without
@@ -769,6 +832,17 @@ struct App {
     bool trayOverflowOpen = false;           // SysTray.trayOverflowOpen
     Output* trayOverflowOutput = nullptr;    // the bar it was opened from
     std::unique_ptr<TrayPopupWindow> trayPopup;
+    std::unique_ptr<HoverPopupWindow> hoverPopup;
+    std::unique_ptr<OskWindow> osk;
+    std::unique_ptr<SessionWindow> session;
+    std::unique_ptr<CheatsheetWindow> cheatsheet;
+    bool cheatsheetOpen = false;
+    bool sessionOpen = false;  // GlobalStates.sessionOpen
+    zwp_virtual_keyboard_manager_v1* virtualKeyboards = nullptr;
+    std::optional<bool> oskPinned;  // OnScreenKeyboard.qml root.pinned (osk.pinnedOnStartup at first)
+    HoverPopupKind barHover = HoverPopupKind::None;  // the bar item under the pointer
+    Output* barHoverOutput = nullptr;
+    Rect barHoverTarget;                             // that item, in bar coordinates
     std::unique_ptr<ToolTipWindow> toolTip;
     std::unique_ptr<TrayMenuWindow> trayMenu;
     // SysTray.releaseFocus(): a menu closed on its own turns the grab off,
@@ -1544,8 +1618,8 @@ AudioConverterService& audioConverterService(App& app) {
 // Paths::realesrganDir for where it is looked for now.
 ImageConverterService& imageConverterService(App& app) {
     if (!app.imageConverter) {
-        const std::filesystem::path dir = app.paths.realesrganDir();
-        app.imageConverter = std::make_unique<ImageConverterService>(dir.string());
+        const Paths::RealEsrgan esrgan = app.paths.findRealEsrgan();
+        app.imageConverter = std::make_unique<ImageConverterService>(esrgan.binary.string(), esrgan.models.string());
         app.imageConverter->onChanged = [&app] { markSidebarRedraw(app); };
     }
     return *app.imageConverter;
@@ -2438,6 +2512,590 @@ BarWindow* barOn(App& app, const Output* output) {
     return nullptr;
 }
 
+void hoverPopupLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
+                              uint32_t height) {
+    auto& win = *static_cast<HoverPopupWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void hoverPopupLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<HoverPopupWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kHoverPopupLayerListener = {hoverPopupLayerConfigure, hoverPopupLayerClosed};
+
+void destroyHoverPopup(App& app) {
+    if (!app.hoverPopup) return;
+    HoverPopupWindow& win = *app.hoverPopup;
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.hoverPopup.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// ---------------------------------------------------------------- on-screen keyboard
+
+// getoption's "str" for input:kb_* (empty when unset or unreadable).
+std::string hyprlandStringOption(App& app, const std::string& option) {
+    const nlohmann::json j = nlohmann::json::parse(hyprlandRequest(app.paths.runtimeDir, "j/getoption " + option),
+                                                   nullptr, false);
+    if (!j.is_object()) return {};
+    std::string value = j.value("str", std::string());
+    return value == "[[EMPTY]]" ? std::string() : value;
+}
+
+void oskLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<OskWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    if (width != win.width) win.view->setWidth(width);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void oskLayerClosed(void* data, zwlr_layer_surface_v1*) { static_cast<OskWindow*>(data)->closed = true; }
+const zwlr_layer_surface_v1_listener kOskLayerListener = {oskLayerConfigure, oskLayerClosed};
+
+void destroyOsk(App& app) {
+    if (!app.osk) return;
+    OskWindow& win = *app.osk;
+    win.view->releaseAll();  // Ydotool.releaseAllKeys()
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+    }
+    if (win.keyboard) zwp_virtual_keyboard_v1_destroy(win.keyboard);
+    if (win.state) xkb_state_unref(win.state);
+    if (win.keymap) xkb_keymap_unref(win.keymap);
+    if (win.xkbContext) xkb_context_unref(win.xkbContext);
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.oskPinned = win.view->pinned();
+    app.osk.reset();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// The keymap the virtual keyboard types with: Hyprland's own input:kb_*, so
+// a key means what it means on the physical keyboard.
+bool oskCreateKeyboard(App& app, OskWindow& win) {
+    if (!app.virtualKeyboards || app.seats.empty() || !app.seats.front()->seat) return false;
+    win.xkbContext = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (!win.xkbContext) return false;
+    const std::string layout = hyprlandStringOption(app, "input:kb_layout");
+    const std::string variant = hyprlandStringOption(app, "input:kb_variant");
+    const std::string model = hyprlandStringOption(app, "input:kb_model");
+    const std::string options = hyprlandStringOption(app, "input:kb_options");
+    xkb_rule_names names{};
+    names.layout = layout.empty() ? nullptr : layout.c_str();
+    names.variant = variant.empty() ? nullptr : variant.c_str();
+    names.model = model.empty() ? nullptr : model.c_str();
+    names.options = options.empty() ? nullptr : options.c_str();
+    win.keymap = xkb_keymap_new_from_names(win.xkbContext, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!win.keymap) win.keymap = xkb_keymap_new_from_names(win.xkbContext, nullptr, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!win.keymap) return false;
+    win.state = xkb_state_new(win.keymap);
+    char* text = xkb_keymap_get_as_string(win.keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
+    if (!text) return false;
+    const size_t size = std::strlen(text) + 1;
+    const int fd = memfd_create("codenamemeep-osk-keymap", MFD_CLOEXEC);
+    bool ok = fd >= 0 && write(fd, text, size) == static_cast<ssize_t>(size);
+    std::free(text);
+    if (ok) {
+        win.keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(app.virtualKeyboards,
+                                                                                app.seats.front()->seat);
+        zwp_virtual_keyboard_v1_keymap(win.keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, static_cast<uint32_t>(size));
+    }
+    if (fd >= 0) close(fd);
+    return ok;
+}
+
+void oskSendKey(App& app, int keycode, bool pressed) {
+    if (!app.osk || !app.osk->keyboard || keycode <= 0) return;
+    OskWindow& win = *app.osk;
+    const auto time = static_cast<uint32_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+    zwp_virtual_keyboard_v1_key(win.keyboard, time, static_cast<uint32_t>(keycode),
+                                pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+    // A virtual keyboard reports its own modifier state.
+    xkb_state_update_key(win.state, static_cast<xkb_keycode_t>(keycode + 8), pressed ? XKB_KEY_DOWN : XKB_KEY_UP);
+    zwp_virtual_keyboard_v1_modifiers(win.keyboard, xkb_state_serialize_mods(win.state, XKB_STATE_MODS_DEPRESSED),
+                                      xkb_state_serialize_mods(win.state, XKB_STATE_MODS_LATCHED),
+                                      xkb_state_serialize_mods(win.state, XKB_STATE_MODS_LOCKED),
+                                      xkb_state_serialize_layout(win.state, XKB_STATE_LAYOUT_EFFECTIVE));
+}
+
+// Loader { active: GlobalStates.oskOpen }: anchored to the bottom, left and
+// right of the focused screen; pinned, it reserves its height (less the gap).
+void syncOsk(App& app) {
+    if (app.osk && app.osk->closed) app.oskOpen = false;
+    if (!app.oskOpen) {
+        destroyOsk(app);
+        return;
+    }
+    if (!app.osk) {
+        Output* output = focusedOutput(app);
+        if (!output || !app.layerShell) {
+            app.oskOpen = false;
+            return;
+        }
+        auto win = std::make_unique<OskWindow>();
+        win->app = &app;
+        win->output = output;
+        const bool pinned = app.oskPinned.value_or(app.config.getBool("osk.pinnedOnStartup", false));
+        OskView::Env env;
+        env.key = [&app](int keycode, bool pressed) { oskSendKey(app, keycode, pressed); };
+        env.hide = [&app] { app.oskOpen = false; };
+        win->view = std::make_unique<OskView>(
+            app.theme, loadOskLayout(app.paths.dataDir() / "osk" / "layouts.json", app.config.getString("osk.layout")),
+            pinned, std::move(env));
+        win->view->setWidth(0);
+        if (!oskCreateKeyboard(app, *win)) {
+            std::fputs("codenamemeep: no virtual keyboard (zwp_virtual_keyboard_manager_v1); the on-screen keyboard "
+                       "cannot type\n", stderr);
+        }
+        win->surface = wl_compositor_create_surface(app.compositor);
+        win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:osk");
+        zwlr_layer_surface_v1_add_listener(win->layer, &kOskLayerListener, win.get());
+        zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                         | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                         | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        app.osk = std::move(win);
+    }
+    OskWindow& win = *app.osk;
+    const auto height = static_cast<uint32_t>(win.view->windowHeight());
+    const int32_t exclusive = win.view->pinned()
+        ? static_cast<int32_t>(height - static_cast<uint32_t>(app.theme.sizes.hyprlandGapsOut))
+        : 0;
+    bool commit = false;
+    if (height != win.appliedHeight) {
+        zwlr_layer_surface_v1_set_size(win.layer, 0, height);
+        win.appliedHeight = height;
+        commit = true;
+    }
+    if (exclusive != win.appliedExclusive) {
+        zwlr_layer_surface_v1_set_exclusive_zone(win.layer, exclusive);
+        win.appliedExclusive = exclusive;
+        commit = true;
+    }
+    const Rect bg = win.view->background();
+    if (win.configured && (bg.x != win.appliedInput.x || bg.w != win.appliedInput.w || bg.h != win.appliedInput.h)) {
+        // mask: Region { item: oskBackground }
+        wl_region* region = wl_compositor_create_region(app.compositor);
+        wl_region_add(region, static_cast<int32_t>(bg.x), static_cast<int32_t>(bg.y),
+                      static_cast<int32_t>(std::ceil(bg.w)), static_cast<int32_t>(std::ceil(bg.h)));
+        wl_surface_set_input_region(win.surface, region);
+        wl_region_destroy(region);
+        win.appliedInput = bg;
+        commit = true;
+    }
+    if (commit && !win.configured) wl_surface_commit(win.surface);
+    else if (commit) win.needsDraw = true;
+    if (win.view->needsDraw) win.needsDraw = true;
+}
+
+void drawOskWindow(App& app) {
+    if (!app.osk) return;
+    OskWindow& win = *app.osk;
+    if (!win.needsDraw || !win.configured || win.frame || win.width == 0) return;
+    const int32_t scale = win.output ? std::max(1, win.output->scale) : 1;
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.appliedHeight) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    win.view->draw(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+    win.view->needsDraw = false;
+}
+
+// ---------------------------------------------------------------- session screen
+
+void sessionLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
+                           uint32_t height) {
+    auto& win = *static_cast<SessionWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    if (width != win.width || height != win.height) win.view->setSize(width, height);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void sessionLayerClosed(void* data, zwlr_layer_surface_v1*) { static_cast<SessionWindow*>(data)->closed = true; }
+const zwlr_layer_surface_v1_listener kSessionLayerListener = {sessionLayerConfigure, sessionLayerClosed};
+
+void destroySession(App& app) {
+    if (!app.session) return;
+    SessionWindow& win = *app.session;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.session.reset();
+    syncKeyboards(app);
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// Session.closeAllWindows(): `kill` every client's pid (before logout,
+// poweroff and reboot, so apps can save).
+void closeAllWindows(App& app) {
+    const nlohmann::json clients = nlohmann::json::parse(hyprlandRequest(app.paths.runtimeDir, "j/clients"), nullptr,
+                                                         false);
+    if (!clients.is_array()) return;
+    for (const auto& client : clients) {
+        const int pid = client.value("pid", -1);
+        if (pid > 1 && pid != static_cast<int>(getpid())) spawnDetached({"kill", std::to_string(pid)});
+    }
+}
+
+void runSessionAction(App& app, SessionAction action) {
+    switch (action) {
+    case SessionAction::Lock: spawnDetached({"loginctl", "lock-session"}); break;
+    case SessionAction::Sleep: spawnDetached({"bash", "-c", "systemctl suspend || loginctl suspend"}); break;
+    case SessionAction::Logout:
+        closeAllWindows(app);
+        spawnDetached({"pkill", "-i", "Hyprland"});
+        break;
+    case SessionAction::TaskManager:
+        spawnDetached({"bash", "-c", app.config.getString("apps.taskManager", "plasma-systemmonitor --page-name Processes")});
+        break;
+    case SessionAction::Hibernate: spawnDetached({"bash", "-c", "systemctl hibernate || loginctl hibernate"}); break;
+    case SessionAction::Shutdown:
+        closeAllWindows(app);
+        spawnDetached({"bash", "-c", "systemctl poweroff || loginctl poweroff"});
+        break;
+    case SessionAction::Reboot:
+        closeAllWindows(app);
+        spawnDetached({"bash", "-c", "reboot || loginctl reboot"});
+        break;
+    case SessionAction::FirmwareReboot:
+        closeAllWindows(app);
+        spawnDetached({"bash", "-c", "systemctl reboot --firmware-setup || loginctl reboot --firmware-setup"});
+        break;
+    }
+}
+
+// Loader { active: GlobalStates.sessionOpen } on the focused screen.
+void syncSession(App& app) {
+    if (app.session && app.session->closed) app.sessionOpen = false;
+    if (!app.sessionOpen) {
+        destroySession(app);
+        return;
+    }
+    if (app.session) {
+        if (app.session->view->needsDraw) app.session->needsDraw = true;
+        return;
+    }
+    Output* output = focusedOutput(app);
+    if (!output || !app.layerShell) {
+        app.sessionOpen = false;
+        return;
+    }
+    auto win = std::make_unique<SessionWindow>();
+    win->app = &app;
+    win->output = output;
+    SessionView::Env env;
+    env.run = [&app](SessionAction action) { runSessionAction(app, action); };
+    env.hide = [&app] { app.sessionOpen = false; };
+    win->view = std::make_unique<SessionView>(app.theme, app.translation, app.renderer->textMeasurer(), std::move(env));
+    // SessionWarnings.refresh(): the same checks, once per opening.
+    const bool packages = !runCapture({"bash", "-c",
+        "{ pidof yay paru dnf zypper apt apx xbps snap apk yum epsi pikman emerge || ls /var/lib/pacman/db.lck; } "
+        ">/dev/null 2>&1 && echo y"}).empty();
+    const bool downloads = !runCapture({"bash", "-c",
+        "{ pidof curl wget aria2c yt-dlp || ls ~/Downloads | grep -E '\\.crdownload$|\\.part$'; } >/dev/null 2>&1 && echo y"})
+        .empty();
+    win->view->setWarnings(downloads, packages);
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:session");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kSessionLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+    zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+    wl_surface_commit(win->surface);
+    app.session = std::move(win);
+    syncKeyboards(app);
+}
+
+void drawSessionWindow(App& app) {
+    if (!app.session) return;
+    SessionWindow& win = *app.session;
+    if (!win.needsDraw || !win.configured || win.frame || win.width == 0) return;
+    const int32_t scale = win.output ? std::max(1, win.output->scale) : 1;
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    win.view->draw(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+    win.view->needsDraw = false;
+}
+
+// ---------------------------------------------------------------- cheatsheet
+
+void cheatsheetLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width,
+                              uint32_t height) {
+    auto& win = *static_cast<CheatsheetWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    if (width != win.width || height != win.height) win.view->setSize(width, height);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void cheatsheetLayerClosed(void* data, zwlr_layer_surface_v1*) { static_cast<CheatsheetWindow*>(data)->closed = true; }
+const zwlr_layer_surface_v1_listener kCheatsheetLayerListener = {cheatsheetLayerConfigure, cheatsheetLayerClosed};
+
+void destroyCheatsheet(App& app) {
+    if (!app.cheatsheet) return;
+    CheatsheetWindow& win = *app.cheatsheet;
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+    app.cheatsheet.reset();
+    syncKeyboards(app);
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// Loader { active } on the focused screen; HyprlandKeybinds reads
+// `hyprctl binds -j` each time it opens.
+void syncCheatsheet(App& app) {
+    if (app.cheatsheet && app.cheatsheet->closed) app.cheatsheetOpen = false;
+    if (!app.cheatsheetOpen) {
+        destroyCheatsheet(app);
+        return;
+    }
+    if (app.cheatsheet) {
+        if (app.cheatsheet->view->needsDraw) app.cheatsheet->needsDraw = true;
+        return;
+    }
+    Output* output = focusedOutput(app);
+    if (!output || !app.layerShell) {
+        app.cheatsheetOpen = false;
+        return;
+    }
+    auto win = std::make_unique<CheatsheetWindow>();
+    win->app = &app;
+    win->output = output;
+    const CheatsheetOptions options = cheatsheetOptions(app.config);
+    CheatsheetView::Env env;
+    env.hide = [&app] { app.cheatsheetOpen = false; };
+    win->view = std::make_unique<CheatsheetView>(
+        app.theme, app.translation, app.renderer->textMeasurer(),
+        cheatsheetCategories(parseBindsJson(hyprlandRequest(app.paths.runtimeDir, "j/binds")), options), options,
+        std::move(env));
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                       ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:cheatsheet");
+    zwlr_layer_surface_v1_add_listener(win->layer, &kCheatsheetLayerListener, win.get());
+    zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                     | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+    wl_surface_commit(win->surface);
+    app.cheatsheet = std::move(win);
+    syncKeyboards(app);
+}
+
+void drawCheatsheetWindow(App& app) {
+    if (!app.cheatsheet) return;
+    CheatsheetWindow& win = *app.cheatsheet;
+    if (!win.needsDraw || !win.configured || win.frame || win.width == 0) return;
+    const int32_t scale = win.output ? std::max(1, win.output->scale) : 1;
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    win.view->draw(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+    win.view->needsDraw = false;
+}
+
+double readUptimeSeconds() {
+    std::ifstream file("/proc/uptime");
+    double seconds = 0;
+    file >> seconds;
+    return seconds;
+}
+
+HoverPopupContent hoverPopupContent(App& app, HoverPopupKind kind) {
+    switch (kind) {
+    case HoverPopupKind::Battery: return batteryPopupContent(app.battery, app.translation);
+    case HoverPopupKind::Resources: return resourcesPopupContent(app.resources, app.translation);
+    case HoverPopupKind::Clock: {
+        Todo todo(app.paths.stateDir() / "user" / "todo.json");
+        todo.load();
+        return clockPopupContent(std::time(nullptr), readUptimeSeconds(), todo.list(), app.translation);
+    }
+    case HoverPopupKind::None: break;
+    }
+    return {};
+}
+
+// StyledPopup's PanelWindow: anchored left and top (bottom for a bottom bar),
+// a bar's height from that edge, the background centred under the item.
+void syncHoverPopup(App& app) {
+    BarWindow* bar = app.barHover != HoverPopupKind::None ? barOn(app, app.barHoverOutput) : nullptr;
+    if (!bar || !bar->configured || app.config.getBool("bar.vertical", false)) {
+        destroyHoverPopup(app);
+        return;
+    }
+    if (app.hoverPopup && (app.hoverPopup->closed || app.hoverPopup->output != app.barHoverOutput)) {
+        destroyHoverPopup(app);
+    }
+    const Clock::time_point now = Clock::now();
+    if (app.hoverPopup && app.hoverPopup->kind == app.barHover && now - app.hoverPopup->builtAt < std::chrono::seconds(1)) {
+        return;
+    }
+    const HoverPopupContent content = hoverPopupContent(app, app.barHover);
+    HoverPopupLayout layout = layoutHoverPopup(content, app.theme, app.renderer->textMeasurer());
+    std::string texts;
+    for (const PopupOp& op : layout.ops) texts += op.text + '\x1f';
+    const auto w = static_cast<uint32_t>(std::ceil(layout.windowWidth));
+    const auto h = static_cast<uint32_t>(std::ceil(layout.windowHeight));
+    const auto left = static_cast<int32_t>(
+        std::lround(app.barHoverTarget.x + (app.barHoverTarget.w - layout.background.w) / 2));
+    const bool bottom = app.config.getBool("bar.bottom", false);
+    const auto edge = static_cast<int32_t>(std::lround(app.theme.sizes.barHeight));
+    if (!app.hoverPopup) {
+        auto win = std::make_unique<HoverPopupWindow>();
+        win->app = &app;
+        win->output = app.barHoverOutput;
+        win->surface = wl_compositor_create_surface(app.compositor);
+        win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, win->output->output,
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "quickshell:popup");
+        zwlr_layer_surface_v1_add_listener(win->layer, &kHoverPopupLayerListener, win.get());
+        zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
+                                                         | (bottom ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                                                                   : ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP));
+        zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+        wl_region* none = wl_compositor_create_region(app.compositor);
+        wl_surface_set_input_region(win->surface, none);
+        wl_region_destroy(none);
+        app.hoverPopup = std::move(win);
+    }
+    HoverPopupWindow& win = *app.hoverPopup;
+    if (w != win.appliedWidth || h != win.appliedHeight || left != win.appliedLeft) {
+        zwlr_layer_surface_v1_set_size(win.layer, w, h);
+        zwlr_layer_surface_v1_set_margin(win.layer, bottom ? 0 : edge, 0, bottom ? edge : 0, std::max(0, left));
+        win.appliedWidth = w;
+        win.appliedHeight = h;
+        win.appliedLeft = left;
+        win.configured = false;
+        wl_surface_commit(win.surface);
+    }
+    if (texts != win.drawn || win.kind != app.barHover) {
+        win.drawn = std::move(texts);
+        win.kind = app.barHover;
+        win.needsDraw = true;
+    }
+    win.builtAt = now;
+    win.layout = std::move(layout);
+}
+
+void drawHoverPopupWindow(App& app) {
+    if (!app.hoverPopup) return;
+    HoverPopupWindow& win = *app.hoverPopup;
+    if (!win.needsDraw || !win.configured || win.frame) return;
+    const int32_t scale = win.output ? std::max(1, win.output->scale) : 1;
+    const int width = static_cast<int>(win.appliedWidth) * scale;
+    const int height = static_cast<int>(win.appliedHeight) * scale;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    drawHoverPopup(cr, app.theme, win.layout);
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.needsDraw = false;
+}
+
 // StyledPopup: centred under the overflow button (its window, that is: the
 // background sits elevationMargin further right), a bar's height from the edge.
 void syncTrayPopup(App& app) {
@@ -2790,6 +3448,30 @@ void drawTrayMenu(App& app) {
     wl_surface_commit(win.surface);
     buffer->busy = true;
     win.needsDraw = moving;
+}
+
+// BatteryIndicator, Resources and ClockWidget: hovering opens their StyledPopup.
+void barPopupHover(App& app, BarWindow& bar) {
+    HoverPopupKind kind = HoverPopupKind::None;
+    Rect target;
+    if (bar.pointerInside) {
+        const BarLayout layout = layoutFor(app, bar, inputsFor(app, bar));
+        const BarHit hit = hitTestBar(layout, bar.pointerX, bar.pointerY);
+        if (hit.region == BarRegion::Battery && layout.batteryVisible) {
+            kind = HoverPopupKind::Battery;
+            target = layout.battery;
+        } else if (hit.region == BarRegion::Resources) {
+            kind = HoverPopupKind::Resources;
+            target = layout.resources;
+        } else if (hit.region == BarRegion::Clock) {
+            kind = HoverPopupKind::Clock;
+            target = layout.clock;
+        }
+    }
+    if (kind == HoverPopupKind::None && app.barHoverOutput != bar.output) return;  // another bar's hover
+    app.barHover = kind;
+    app.barHoverOutput = kind == HoverPopupKind::None ? nullptr : bar.output;
+    app.barHoverTarget = target;
 }
 
 // The bar's tray items: hovering one shows its tooltip.
@@ -4012,7 +4694,8 @@ void destroySidebarRight(App& app) {
     win.buffers.clear();
     if (win.surface) wl_surface_destroy(win.surface);
     app.sidebarRight.reset();
-    app.bluez->close();
+    // Discovery ends with the sidebar; the connection stays for the bar's icon.
+    if (app.bluez->discovering()) app.bluez->setDiscovering(false);
     app.wifi->release();
     app.toggles->hidden();
     app.notifications->setSidebarOpen(false);
@@ -4023,6 +4706,29 @@ void destroySidebarRight(App& app) {
 }
 
 void createSettingsWindow(App& app, int page);
+
+// Bluetooth.defaultAdapter.enabled is BlueZ's Powered: `bluetoothctl power
+// off` leaves the radio unblocked in rfkill, so sysfs alone reads it as on.
+void applyBluezState(App& app) {
+    if (!app.bluez || !app.bluez->known()) return;
+    BluetoothInfo& info = app.bluetooth;
+    info.available = info.available || app.bluez->available();
+    info.enabled = app.bluez->available() && app.bluez->enabled();
+    bool connected = false;
+    for (const BluetoothDevice& device : app.bluez->devices()) connected = connected || device.connected;
+    info.connected = info.enabled && connected;
+}
+
+void ensureBluez(App& app) {
+    if (!app.bluez) {
+        app.bluez = std::make_unique<Bluez>([&app] {
+            applyBluezState(app);
+            redrawSidebarRight(app);
+            markRedraw(app);
+        });
+    }
+    app.bluez->open();
+}
 
 void createSidebarRight(App& app) {
     // PanelWindow without a screen: the focused output.
@@ -4035,13 +4741,12 @@ void createSidebarRight(App& app) {
     const auto changed = [&app] { redrawSidebarRight(app); };
     if (!app.wifi) {
         app.wifi = std::make_unique<Wifi>(changed);
-        app.bluez = std::make_unique<Bluez>(changed);
         app.toggles = std::make_unique<ToggleService>(
             ToggleService::Env{app.translation, app.config, riceShellDir(app), app.paths.configHome,
                                [](const std::vector<std::string>& argv) { spawnDetached(argv); }, changed});
     }
     app.wifi->refresh();
-    app.bluez->open();
+    ensureBluez(app);
     app.notifications->setSidebarOpen(true);
 
     RightEnv env{app.theme, app.translation, app.config, app.persistent, app.network, app.bluetooth, app.audio, app.oskOpen,
@@ -4053,7 +4758,7 @@ void createSidebarRight(App& app) {
     env.openSettings = [&app] {
         if (app.wmBase && !app.settings) createSettingsWindow(app, 0);
     };
-    env.openSession = [] {};  // the session screen is not ported yet
+    env.openSession = [&app] { app.sessionOpen = true; };
     env.toggleKeyboard = [&app] {
         app.oskOpen = !app.oskOpen;
         markRedraw(app);
@@ -5093,6 +5798,9 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
         if (corner->surface == surface) return corner.get();
     }
     if (app.osdWindow && app.osdWindow->surface == surface) return app.osdWindow.get();
+    if (app.osk && app.osk->surface == surface) return app.osk.get();
+    if (app.session && app.session->surface == surface) return app.session.get();
+    if (app.cheatsheet && app.cheatsheet->surface == surface) return app.cheatsheet.get();
     if (app.trayPopup && app.trayPopup->surface == surface) return app.trayPopup.get();
     if (app.trayMenu && app.trayMenu->surface == surface) return app.trayMenu.get();
     if (app.notificationWindow && app.notificationWindow->surface == surface) return app.notificationWindow.get();
@@ -5131,6 +5839,18 @@ void pointerMoved(App& app, Surface& target) {
         MediaControls& controls = *static_cast<MediaWindow&>(target).controls;
         if (target.pointerInside) controls.pointerMotion(target.pointerX, target.pointerY);
         else controls.pointerLeave();
+    } else if (target.kind == SurfaceKind::Osk) {
+        OskView& view = *static_cast<OskWindow&>(target).view;
+        if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
+        else view.pointerLeave();
+    } else if (target.kind == SurfaceKind::Session) {
+        SessionView& view = *static_cast<SessionWindow&>(target).view;
+        if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
+        else view.pointerLeave();
+    } else if (target.kind == SurfaceKind::Cheatsheet) {
+        CheatsheetView& view = *static_cast<CheatsheetWindow&>(target).view;
+        if (target.pointerInside) view.pointerMotion(target.pointerX, target.pointerY);
+        else view.pointerLeave();
     } else if (target.kind == SurfaceKind::Osd) {
         if (target.pointerInside) app.osd.hide();  // MouseArea.onEntered
     } else if (target.kind == SurfaceKind::Notifications) {
@@ -5169,6 +5889,7 @@ void pointerMoved(App& app, Surface& target) {
         target.needsDraw = true;  // bar hover states
         trackBarScroll(app, static_cast<BarWindow&>(target));
         barTrayHover(app, static_cast<BarWindow&>(target));
+        barPopupHover(app, static_cast<BarWindow&>(target));
     }
 }
 
@@ -5233,6 +5954,24 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         if (pressed) handlePress(*seat.app, bar, button);
         else handleRelease(*seat.app, bar, button);
         markRedraw(*seat.app);
+    } else if (target.kind == SurfaceKind::Cheatsheet) {
+        CheatsheetView& view = *static_cast<CheatsheetWindow&>(target).view;
+        if (button == BTN_LEFT) {
+            if (pressed) view.press(target.pointerX, target.pointerY);
+            else view.release(target.pointerX, target.pointerY);
+        }
+    } else if (target.kind == SurfaceKind::Session) {
+        SessionView& view = *static_cast<SessionWindow&>(target).view;
+        if (button == BTN_LEFT) {
+            if (pressed) view.press(target.pointerX, target.pointerY);
+            else view.release(target.pointerX, target.pointerY);
+        }
+    } else if (target.kind == SurfaceKind::Osk) {
+        OskView& view = *static_cast<OskWindow&>(target).view;
+        if (button == BTN_LEFT) {
+            if (pressed) view.press(target.pointerX, target.pointerY);
+            else view.release();
+        }
     } else if (target.kind == SurfaceKind::Overlay) {
         if (pressed) seat.app->overlay->press(target.pointerX, target.pointerY, button);
         else seat.app->overlay->release(target.pointerX, target.pointerY, button);
@@ -5306,9 +6045,16 @@ void pointerFrame(void* data, wl_pointer*) {
         markRedraw(*seat.app);
         return;
     }
-    if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd || focus->kind == SurfaceKind::TrayPopup
+    if (focus->kind == SurfaceKind::Media || focus->kind == SurfaceKind::Osd || focus->kind == SurfaceKind::Osk
+        || focus->kind == SurfaceKind::Session
+        || focus->kind == SurfaceKind::TrayPopup
         || focus->kind == SurfaceKind::ToolTip || focus->kind == SurfaceKind::TrayMenu) {
         return;  // nothing scrolls there
+    }
+    if (focus->kind == SurfaceKind::Cheatsheet) {
+        // A Flickable that only moves sideways takes the wheel sideways too.
+        static_cast<CheatsheetWindow&>(*focus).view->scroll(deltaX != 0 ? deltaX : delta);
+        return;
     }
     if (focus->kind == SurfaceKind::Corner) {
         if (delta != 0) cornerScrolled(*seat.app, static_cast<CornerWindow&>(*focus), delta);
@@ -5387,6 +6133,10 @@ void keyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint3
 }
 
 void setSidebarKeyboardFocus(Surface* target, bool focused) {
+    if (target && target->kind == SurfaceKind::Session) {
+        static_cast<SessionWindow*>(target)->keyboardFocus = focused;
+        return;
+    }
     if (target && target->kind == SurfaceKind::Settings) {
         static_cast<SettingsSurface*>(target)->keyboardFocus = focused;
         return;
@@ -5437,6 +6187,14 @@ void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
 
 // Focused item first (the Anime TextArea and page), then the sidebar's keys.
 void sidebarKey(Seat& seat, uint32_t key) {
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Cheatsheet) {
+        static_cast<CheatsheetWindow&>(*seat.keyboardFocus).view->key(seat.xkb->keysym(key));
+        return;
+    }
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Session) {
+        static_cast<SessionWindow&>(*seat.keyboardFocus).view->key(seat.xkb->keysym(key));
+        return;
+    }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Settings) {
         auto& win = static_cast<SettingsSurface&>(*seat.keyboardFocus);
         if (win.window->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers())) win.needsDraw = true;
@@ -5743,6 +6501,7 @@ void releaseKeyboard(Seat& seat) {
 // keyboard focus; the bar never does.
 void syncKeyboards(App& app) {
     const bool wanted = app.sidebarLeft != nullptr || app.sidebarRight != nullptr || app.settings != nullptr
+                     || app.session != nullptr || app.cheatsheet != nullptr
                      || app.overview != nullptr || !app.regions.empty()
                      || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
     for (auto& seat : app.seats) {
@@ -5834,6 +6593,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
     } else if (std::strcmp(iface, wp_alpha_modifier_v1_interface.name) == 0) {
         app.alphaModifier = static_cast<wp_alpha_modifier_v1*>(
             wl_registry_bind(registry, name, &wp_alpha_modifier_v1_interface, 1));
+    } else if (std::strcmp(iface, zwp_virtual_keyboard_manager_v1_interface.name) == 0) {
+        app.virtualKeyboards = static_cast<zwp_virtual_keyboard_manager_v1*>(
+            wl_registry_bind(registry, name, &zwp_virtual_keyboard_manager_v1_interface, 1));
     } else if (std::strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name) == 0) {
         app.shortcutManager = static_cast<hyprland_global_shortcuts_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_global_shortcuts_manager_v1_interface, 1));
@@ -5876,6 +6638,11 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
             app.trayOverflowOpen = false;
             app.trayOverflowOutput = nullptr;
             destroyTrayPopup(app);
+        }
+        if (app.barHoverOutput == it->get()) {
+            app.barHover = HoverPopupKind::None;
+            app.barHoverOutput = nullptr;
+            destroyHoverPopup(app);
         }
         std::erase_if(app.wallpapers, [&](const auto& win) {
             if (win->output != it->get()) return false;
@@ -5981,6 +6748,8 @@ void pollResources(App& app) {
     if (app.overlay) app.overlay->resourcesSampled();
     app.battery = readBatteryInfo();
     app.bluetooth = readBluetoothInfo();
+    if (app.bluetooth.available) ensureBluez(app);  // (re)connects after bluetoothd restarts
+    applyBluezState(app);
     if (app.media) app.media->controls->update();  // PlayerControl.qml's Timer has the same interval
     markRedraw(app);
 }
@@ -6518,6 +7287,21 @@ std::string handleCommand(App& app, const std::string& command) {
 
     // Overlay.qml IpcHandler { target: "overlay" } (+ state and the
     // taskbar's WidgetButton actions for scripting/tests).
+    // Cheatsheet.qml IpcHandler { target: "cheatsheet" }.
+    if (command == "cheatsheet toggle" || command == "cheatsheet open" || command == "cheatsheet close") {
+        app.cheatsheetOpen = command == "cheatsheet toggle" ? !app.cheatsheetOpen : command == "cheatsheet open";
+        return "ok\n";
+    }
+    // SessionScreen.qml IpcHandler { target: "session" }.
+    if (command == "session toggle" || command == "session open" || command == "session close") {
+        app.sessionOpen = command == "session toggle" ? !app.sessionOpen : command == "session open";
+        return "ok\n";
+    }
+    // OnScreenKeyboard.qml IpcHandler { target: "osk" }.
+    if (command == "osk toggle" || command == "osk open" || command == "osk close") {
+        app.oskOpen = command == "osk toggle" ? !app.oskOpen : command == "osk open";
+        return "ok\n";
+    }
     if (command == "overlay toggle" || command == "overlay open" || command == "overlay close") {
         Overlay& overlay = *app.overlay;
         overlay.setOpen(command == "overlay toggle" ? !overlay.isOpen() : command == "overlay open");
@@ -7261,6 +8045,14 @@ int main(int argc, char** argv) {
         if (app.tray) app.tray->tick(now);
         syncTrayPopup(app);
         drawTrayPopupWindow(app);
+        syncHoverPopup(app);
+        drawHoverPopupWindow(app);
+        syncOsk(app);
+        drawOskWindow(app);
+        syncSession(app);
+        drawSessionWindow(app);
+        syncCheatsheet(app);
+        drawCheatsheetWindow(app);
         drawToolTip(app);
         drawTrayMenu(app);
         syncTrayGrab(app);
@@ -7401,13 +8193,15 @@ int main(int argc, char** argv) {
         const size_t notificationFds = fds.size();
         const NotificationWindow* polledNotifications = app.notificationWindow.get();
         if (app.notificationWindow) app.notificationWindow->view->appendPollFds(fds);
+        // BlueZ stays connected while there is an adapter: the bar shows its Powered state.
+        const bool polledBluez = app.bluez != nullptr;
+        if (polledBluez) fds.push_back({app.bluez->bus().fd(), app.bluez->bus().events(), 0});
         const size_t rightFds = fds.size();
         if (app.wifi) {
-            fds.push_back({app.bluez->bus().fd(), app.bluez->bus().events(), 0});
             app.wifi->appendPollFds(fds);
             app.toggles->jobs().appendPollFds(fds);
         }
-        const size_t toggleFds = rightFds + 1 + 10;
+        const size_t toggleFds = rightFds + 10;
         const bool polledRight = app.wifi != nullptr;
         const size_t listFds = fds.size();
         const RightSidebar* polledList = app.sidebarRight ? app.sidebarRight->view.get() : nullptr;
@@ -7455,10 +8249,10 @@ int main(int argc, char** argv) {
             app.notificationWindow->view->dispatch(fds, notificationFds);
         }
         if (polledRight) {
-            app.wifi->dispatch(fds, rightFds + 1);
+            app.wifi->dispatch(fds, rightFds);
             app.toggles->jobs().dispatch(fds, toggleFds);
-            app.bluez->process();
         }
+        if (polledBluez && app.bluez) app.bluez->process();
         if (polledList && app.sidebarRight && app.sidebarRight->view.get() == polledList) {
             app.sidebarRight->view->dispatch(fds, listFds);
         }
@@ -7562,6 +8356,10 @@ int main(int argc, char** argv) {
     destroyToolTip(app);
     destroyTrayMenu(app);
     destroyTrayPopup(app);
+    destroyHoverPopup(app);
+    destroyOsk(app);
+    destroySession(app);
+    destroyCheatsheet(app);
     app.trayIcons.reset();
     app.tray.reset();  // gives up the watcher name
     destroyNotificationWindow(app);

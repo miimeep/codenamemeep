@@ -44,7 +44,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 32);
+    CHECK(table.size() == 41);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -66,6 +66,12 @@ void testTable() {
     CHECK(command("brightnessDecrease", true) == "brightness decrement");
     CHECK(command("settingsToggle", true) == "settings toggle");
     CHECK(command("barToggle", false).empty());  // press-only
+    CHECK(command("sessionToggle", true) == "session toggle");
+    CHECK(command("sessionOpen", true) == "session open");
+    CHECK(command("cheatsheetToggle", true) == "cheatsheet toggle");
+    CHECK(command("cheatsheetClose", true) == "cheatsheet close");
+    CHECK(command("oskToggle", true) == "osk toggle");
+    CHECK(command("oskOpen", true) == "osk open");
 
     CHECK(findShortcut("searchToggleRelease")->action == ShortcutAction::SearchRelease);
     CHECK(findShortcut("searchToggleReleaseInterrupt")->action == ShortcutAction::SearchInterrupt);
@@ -82,7 +88,7 @@ void testTable() {
     CHECK(command("regionRecord", true) == "region record");
     CHECK(command("regionRecordWithSound", true) == "region recordWithSound");
     for (const char* name : {"lock", "lockFocus", "screenTranslate", "osdTrigger",
-                             "sessionToggle", "cheatsheetToggle", "oskToggle", "panelFamilyCycle"}) {
+                             "panelFamilyCycle"}) {
         CHECK(findShortcut(name) == nullptr);
     }
 }

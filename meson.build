@@ -19,6 +19,8 @@ wayland_protocols_dir = dependency('wayland-protocols').get_variable(pkgconfig: 
 hyprland_protocols_dir = dependency('hyprland-protocols').get_variable(pkgconfig: 'pkgdatadir')
 xdg_xml = wayland_protocols_dir / 'stable/xdg-shell/xdg-shell.xml'
 layer_xml = meson.project_source_root() / 'protocols/wlr-layer-shell-unstable-v1.xml'
+# The on-screen keyboard's keys (wlroots, MIT; Hyprland implements it).
+virtual_keyboard_xml = meson.project_source_root() / 'protocols/virtual-keyboard-unstable-v1.xml'
 focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
 global_shortcuts_xml = hyprland_protocols_dir / 'protocols/hyprland-global-shortcuts-v1.xml'
 toplevel_export_xml = hyprland_protocols_dir / 'protocols/hyprland-toplevel-export-v1.xml'
@@ -28,7 +30,7 @@ generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
 alpha_modifier_xml = wayland_protocols_dir / 'staging/alpha-modifier/alpha-modifier-v1.xml'
 idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, cursor_shape_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
+foreach xml : [xdg_xml, layer_xml, virtual_keyboard_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, cursor_shape_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -107,7 +109,7 @@ services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
   'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
-  'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
+  'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/apps.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
   'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp', 'src/services/songrec.cpp',
   'src/bar/hyprland.cpp'),
   dependencies: [ui_dep, glib, sdbus],
@@ -126,7 +128,7 @@ bar_sources = files(
   'src/bar/svgicon.cpp',
   'src/bar/system.cpp',
   'src/bar/workspaceicons.cpp',
-  'src/bar/trayview.cpp', 'src/bar/traymenu.cpp',
+  'src/bar/trayview.cpp', 'src/bar/traymenu.cpp', 'src/bar/hoverpopup.cpp',
 )
 
 bar_lib = static_library('bar',
@@ -257,12 +259,23 @@ region_dep = declare_dependency(
   dependencies: [ui_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
 )
 
+osk_lib = static_library('osk',
+  files('src/osk/osk.cpp', 'src/session/session.cpp', 'src/cheatsheet/cheatsheet.cpp'),
+  dependencies: [ui_dep, nlohmann_json],
+  include_directories: include_directories('src'),
+)
+osk_dep = declare_dependency(
+  link_with: osk_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, nlohmann_json],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
+  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep, osk_dep, xkbcommon],
   install: true,
 )
 
@@ -323,6 +336,9 @@ install_subdir('assets/icons',
 )
 # What a fresh system needs without the ii rice: helper scripts, the matugen
 # config, the default wallpaper and colours, and the standalone Hyprland config.
+install_data('data/osk/layouts.json',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'osk'),
+)
 install_data('data/colors.default.json',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )
@@ -448,6 +464,14 @@ overview_test = executable('overview-test',
   dependencies: [overview_dep],
 )
 test('overview', overview_test)
+
+shell_test = executable('shell-test',
+  'tests/shell_test.cpp',
+  dependencies: [bar_dep, osk_dep, services_dep, xkbcommon],
+  cpp_args: foundation_args,
+)
+test('shell', shell_test)
+test('kde-colors', find_program('bash'), args: [files('tests/kde_colors_test.sh'), meson.project_source_root()])
 
 region_test = executable('region-test',
   'tests/region_test.cpp',

@@ -127,7 +127,16 @@ void Wifi::dispatch(const std::vector<pollfd>& fds, size_t index) {
     ChildProcess* const all[] = {&read_, &radio_, &rescan_, &connect_, &password_};
     bool done[5] = {};
     for (size_t i = 0; i < 5; ++i) done[i] = all[i]->dispatch(fds, index);
-    if (done[0]) parse(read_.takeOutput());
+    if (done[0]) {
+        const std::string output = read_.takeOutput();
+        // The script runs three nmcli calls; when the last one fails there is
+        // nothing to list: no nmcli (127) or no NetworkManager (8).
+        const int code = read_.exitCode();
+        error_ = code == 127 ? "nmcli is not installed (NetworkManager)"
+               : code != 0   ? "NetworkManager is not running"
+                             : "";
+        parse(output);  // without NetworkManager the list part is empty
+    }
     if (done[3]) {
         if (WifiNetwork* n = find(target_)) n->askingPassword = connect_.exitCode() != 0;
         target_.clear();

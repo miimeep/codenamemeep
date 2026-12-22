@@ -287,7 +287,7 @@ struct View {
     Theme theme;
     TextMeasurer measurer;
     AudioConverterService audio;
-    ImageConverterService image{"/nonexistent"};
+    ImageConverterService image{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     VideoCompressorService video;
     std::vector<std::vector<std::string>> spawned;
     std::unique_ptr<ConverterTab> tab;

@@ -26,7 +26,9 @@ Gemini and Translator parts of the rice are left out on purpose, and a test
 | Super key: tap opens the overview on release; Super+key never does | done (Hyprland config) |
 | Region selector (screenshot, OCR, Lens, record) | done |
 | Settings app: all eight pages | done |
-| Cheatsheet, on-screen keyboard, session screen, lock screen, dock, wallpaper selector | not ported (no keys in the standalone config; with the ii config, the rice's fallbacks run) |
+| Bar hover popups (battery, resources, clock) | done |
+| Cheatsheet (keybinds), on-screen keyboard, session screen | done (Super+/, Super+K, Ctrl+Alt+Del) |
+| Lock screen, dock, wallpaper selector | not ported (hyprlock and switchwall.sh still work) |
 
 ## Build
 
@@ -71,12 +73,21 @@ What it does, each step asked first:
    pillow, materialyoucolor, numpy and opencv. It gives terminal colours,
    "auto" scheme detection and the region selector's window detection.
 4. **Real-ESRGAN** (optional): copied from the ii rice if that exists, else
-   downloaded, into `~/.local/share/codenamemeep/realesrgan`.
+   downloaded (the ncnn build with all three models), into
+   `~/.local/share/codenamemeep/realesrgan`. A packaged
+   `realesrgan-ncnn-vulkan` on PATH (AUR) is used as it is.
 5. **Build**: a release build in `build-install/`, installed into `~/.local`
    (`bin/codenamemeep`, `share/codenamemeep/`).
-6. **Colours**: matugen colours from the bundled wallpaper, so the first
+6. **Notification daemon**: a user D-Bus activation file, so a Plasma, mako,
+   dunst or swaync server can't take the notification name before
+   codenamemeep starts.
+7. **Colours**: matugen colours from the bundled wallpaper, so the first
    login is already themed.
-7. **Hyprland**: copies the standalone config to
+8. **App theming**: kitty (an `include` line in kitty.conf), Qt/KDE apps
+   (kdeglobals colour groups and the qt5ct/qt6ct palette; other settings are
+   kept) and adw-gtk3, all in the wallpaper colours. switchwall.sh keeps
+   them in sync.
+9. **Hyprland**: copies the standalone config to
    `~/.config/hypr/codenamemeep/`. Then, depending on what is already there:
    - no `~/.config/hypr/hyprland.lua`: writes one that only does
      `require("codenamemeep")`. An old `hyprland.conf` is renamed to
@@ -138,7 +149,7 @@ so switching between the two keeps your settings.
    followed by `codenamemeep &`.
 
 To go back: remove the `require` line, uncomment the qs line and reload.
-Binds for features not ported (cheatsheet, session menu, lock, ...) fall back
+Binds for features not ported (lock, wallpaper selector, ...) fall back
 to the rice's own fallbacks automatically. The snippet's comments list every
 bind and its status.
 

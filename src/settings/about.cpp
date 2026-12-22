@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <system_error>
+#include <vector>
 
 #include "overlay/appicons.h"
 #include "overlay/util.h"
@@ -20,6 +21,30 @@ constexpr double kSectionSpacing = 30;  // ContentPage's ColumnLayout
 
 Rect offset(const Rect& r, double dx, double dy) {
     return {r.x + dx, r.y + dy, r.w, r.h};
+}
+
+// iconFolder + "/" + SystemInfo.logo + ".svg" exists only for the names the
+// rice ships (*-symbolic). os-release's LOGO is an icon-theme name
+// (archlinux-logo, fedora-logo-icon, ...), so it is looked up where distros
+// install it, and the distro's symbolic icon is the last resort.
+std::filesystem::path findDistroLogo(const std::filesystem::path& iconsDir, const SystemInfo& info) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<fs::path> candidates{iconsDir / (info.logo + ".svg")};
+    if (!info.logo.empty() && info.logo.find('/') == std::string::npos) {
+        for (const char* dir : {"/usr/share/icons/hicolor/scalable/apps", "/usr/share/pixmaps",
+                                "/usr/share/icons/hicolor/256x256/apps", "/usr/share/icons/hicolor/128x128/apps",
+                                "/usr/share/icons/hicolor/96x96/apps", "/usr/share/icons/hicolor/64x64/apps",
+                                "/usr/share/icons/hicolor/48x48/apps"}) {
+            for (const char* ext : {".svg", ".png"}) candidates.push_back(fs::path(dir) / (info.logo + ext));
+        }
+    }
+    candidates.push_back(iconsDir / (info.distroIcon + ".svg"));
+    candidates.push_back(iconsDir / "linux-symbolic.svg");
+    for (const fs::path& file : candidates) {
+        if (fs::is_regular_file(file, ec)) return file;
+    }
+    return {};
 }
 
 }  // namespace
@@ -52,7 +77,7 @@ AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(
     relative_ = {distro, dotfiles};
 
     // iconFolder + "/" + SystemInfo.logo + ".svg", then the dotfiles picture.
-    logoFiles_.push_back(env_.iconsDir / (info.logo + ".svg"));
+    logoFiles_.push_back(findDistroLogo(env_.iconsDir, info));
     // The dotfiles row shows miipium's own picture (data/miipium.png, 160 px:
     // the 80 px logo at scale 2) instead of the rice icon.
     logoFiles_.push_back(env_.dataDir / "miipium.png");
@@ -202,6 +227,13 @@ void AboutPage::drawColumn(cairo_t* cr, int scale) {
             if (iw > 0 && ih > 0) {
                 const double fit = std::min(section.logo.w / iw, section.logo.h / ih);
                 cairo_save(cr);
+                if (s == 1) {
+                    // miipium's picture is shown as a circle (the Teto avatar).
+                    cairo_new_path(cr);
+                    cairo_arc(cr, section.logo.cx(), section.logo.cy(), std::min(section.logo.w, section.logo.h) / 2, 0,
+                              2 * M_PI);
+                    cairo_clip(cr);
+                }
                 cairo_translate(cr, section.logo.x + (section.logo.w - iw * fit) / 2,
                                 section.logo.y + (section.logo.h - ih * fit) / 2);
                 cairo_scale(cr, fit, fit);

@@ -153,7 +153,7 @@ void testLayout() {
     Theme theme;
     TextMeasurer measurer;
     AudioConverterService audio;
-    ImageConverterService image("/nonexistent");
+    ImageConverterService image("/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models");
     VideoCompressorService video;
     ConverterTab tab({theme, measurer, audio, image, video}, {});
     tab.setPage({15, 67, 425, 958}, 1);

@@ -2346,10 +2346,116 @@ Audit findings that several modules rely on:
     - `no-ai-no-qs` now also scans data/scripts and data/hypr, including
       for rice paths.
 
-Not planned (as of this audit): cheatsheet, on-screen keyboard, session screen
-(wlogout fallback), lock screen (hyprlock fallback), wallpaper selector
-(switchwall.sh still works), dock, screen corners, polkit agent, waffle family.
-Each can become a module on request.
+27. **Real-hardware bug pass (first Arch laptop run).** Done. Fifteen reports,
+    each traced to its cause:
+    1. *Bar hover popups showed nothing:* never ported. Now there is
+       `bar/hoverpopup` (BatteryPopup, ResourcesPopup and ClockWidgetPopup
+       content, layout and drawing). It is a `quickshell:popup` overlay surface
+       with an empty input region, shown while the pointer is on the battery,
+       resources or clock. Content is rebuilt at most once a second, and the
+       surface is redrawn only when the text changes. `BatteryInfo` gained the
+       charge state, rate (W), time to full/empty and health from sysfs
+       (`energy_*`/`power_now`, or `charge_*`/`current_now` × `voltage_now`).
+       Weather has no popup, because the bar's weather module isn't ported.
+    2. *Clipboard:* listing worked, but picking an entry did nothing when it
+       contained `%` or `\`. The entry was printf's format string, so
+       `cliphist decode` got a mangled ID line. Superpaste had the same bug.
+       Both now use `printf '%s\n'`. The overview test drives the launcher
+       with a fake `cliphist` on PATH.
+    3. *Math:* `qalc` was missing from install.sh's packages (libqalculate).
+    4. *On-screen keyboard:* never ported. `osk/osk` is OskContent/OskKey with
+       the rice's three layouts converted to `data/osk/layouts.json`. Keys go
+       through `zwp_virtual_keyboard_v1` (wlroots protocol, MIT) with an xkb
+       keymap built from Hyprland's `input:kb_*`, not ydotool. Behaviour:
+       - Shift: one tap shifts the next key; a second tap within 300 ms is caps.
+       - Other modkeys toggle; pin reserves an exclusive zone.
+       - Every key held down is released when the keyboard closes.
+       - IPC `osk toggle|open|close`; shortcuts `oskToggle/Open/Close`; Super+K.
+    5. *kitty black, Dolphin white:*
+       - The standalone env had no `QT_QPA_PLATFORMTHEME`, so Qt fell back to
+         Fusion. env.lua now sets `kde` when plasma-integration's platform
+         theme is installed, or `qt6ct` when only that is.
+       - Nothing wrote KDE colours. New matugen templates: `kde.colors` →
+         `~/.local/share/color-schemes/Codenamemeep.colors`; `qtct-colors.conf`;
+         `kitty-theme.conf` (M3 neutrals, the rice's base hues).
+       - `scripts/colors/apply-kde-colors.sh`, without Python, swaps
+         kdeglobals' `[Colors:*]`/`[ColorEffects:*]`/`[WM]` groups for the
+         scheme's and keeps every other key. It sets `ColorScheme`, plus
+         `widgetStyle` (Darkly or Breeze) only when none is set. It points
+         qt5ct/qt6ct's `color_scheme_path` at the palette and sends
+         KGlobalSettings `notifyChange`. Reruns are byte-identical (test
+         `kde-colors`).
+       - switchwall.sh runs it whenever the rice's kde-material-you-colors
+         isn't available, and sends `SIGUSR1` to kitty when the venv's
+         applycolor.sh didn't.
+       - install.sh's new "App theming" step: makes the files from the current
+         wallpaper (also for installs whose colors.json is kept), adds the
+         `include` line to kitty.conf, applies kdeglobals/qtct, and offers
+         adw-gtk3. New packages: plasma-integration, breeze, adw-gtk-theme.
+       - `found()` now splits `file:` alternatives on spaces; the old `/`
+         split made every file check (the sound theme) report missing.
+    6. *Network list empty / "could not find plugin kcm_networkmanagement":*
+       - The `apps.*` commands are KDE System Settings modules that exist only
+         with Plasma's packages. `services/apps` wraps a `kcmshell5/6
+         kcm_*` command: if `kcmshell6 --list` lacks the module, it falls back
+         to nm-connection-editor or `$terminal nmtui`; blueman-manager,
+         blueberry or bluetoothctl; pavucontrol(-qt); else a notification.
+       - The Wi-Fi parser checked out against real nmcli output. When the list
+         is empty because nmcli is missing (127) or NetworkManager isn't running,
+         the dialog now says which.
+    7. *Bluetooth icon on while off:* the bar read sysfs/rfkill only, and
+       `bluetoothctl power off` leaves the radio unblocked. The `Bluez`
+       service now stays connected while an adapter exists, and its Powered
+       property (plus connected devices) decides the icon. It used to live
+       only while the right sidebar was open; closing the sidebar now only
+       stops discovery.
+    8. *Battery rectangle:* the fill (unsharpen corners) is now clipped to the
+       track's pill, as ClippedProgressBar's roundingMask does.
+    9. *Power button:* `openSession` was a no-op. `session/session` is
+       SessionScreen: a 4×2 grid, arrow keys and Enter, the focused button's
+       label, download and package-manager warnings, and loginctl/systemctl
+       actions as in the QML. IPC `session …`; Ctrl+Alt+Del.
+    10. *NSFW switch all gray:* `colSurfaceContainerHighest` is translucent
+        (solveOverlayColor), and the outline was filled under it. Now the
+        border is a stroke, as in the Settings switch.
+    11. *Real-ESRGAN:*
+        - install.sh copied only `realesrgan-x4plus*`, so the default model
+          (realesr-animevideov3) was missing.
+        - "latest release" could pick a zip without models.
+        - Now a pinned v0.2.5.0 zip with all models is used, an install counts
+          only when complete, and there is a Vulkan loader check.
+        - `Paths::findRealEsrgan()` finds the install dir, the rice's copy, or
+          a packaged binary on PATH with share/ models (AUR).
+    12. *Super+/:* the cheatsheet was never ported. `cheatsheet/cheatsheet` is
+        the Keybinds page (`hyprctl binds -j`, categories by
+        `Category: text`, `<Number>`/`<Direction>` folding, flowing columns,
+        sideways scroll). Periodic table tab: not ported.
+    13. *Unthemed notifications:* the shell's popups were themed; another
+        server held the name. Plasma's (also mako/dunst/swaync's) D-Bus
+        activation file starts it on the first notification sent before
+        codenamemeep is up. install.sh now writes a user activation file
+        (it takes precedence) that runs `scripts/notifications/activate.sh`:
+        codenamemeep under Hyprland, the system's own server elsewhere. The
+        daemon logs which process holds the name.
+    14. *About:* os-release `LOGO` (e.g. `archlinux-logo`) is an icon-theme
+        name, not one of the rice's `*-symbolic.svg`. It's now looked up in
+        hicolor/pixmaps, then the distro's symbolic icon, then linux. The
+        miipium picture is clipped to a circle.
+    15. *Floating file picker:* kdialog's title is "Open", which no rule
+        matched. Both pickers now get `--title "Open File"`, and both configs
+        float and centre kdialog/zenity and the portals' dialogs by class.
+    - Tests: `shell` (popups, battery sysfs, OSK layouts and shift logic,
+      session keys, cheatsheet grouping, kcm fallback, Real-ESRGAN lookup;
+      `SHELL_TEST_PNG=dir` writes pictures of the new surfaces) and
+      `kde-colors`. 27 tests in total.
+    - Needs after updating: rerun install.sh (theming, notification
+      activation, Real-ESRGAN, packages) and `hyprctl reload` for the new
+      binds, rules and env. `QT_QPA_PLATFORMTHEME` reaches apps only after
+      logging in again.
+
+Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
+selector (switchwall.sh still works), dock, polkit agent, waffle family,
+the cheatsheet's periodic table. Each can become a module on request.
 
 ## Super key and the launcher (diagnosis, before Module 20)
 

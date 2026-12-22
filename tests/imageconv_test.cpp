@@ -59,7 +59,7 @@ struct Spawned {
 };
 
 struct Fixture {
-    ImageConverterService s{"/nonexistent"};
+    ImageConverterService s{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     std::vector<Spawned> spawned;
     Fixture() {
         s.testSpawn = [this](Job job, const std::vector<std::string>& argv) { spawned.push_back({job, argv}); };
@@ -253,7 +253,7 @@ void testUpscale() {
     ImageConverterService& s = f.s;
     s.setMode(Mode::Upscale);
     s.enqueuePaths({"/u/a.png"});
-    CHECK(s.status() == Status::Error && s.statusMessage() == "Real-ESRGAN not found in ~/.local/share/codenamemeep/realesrgan/.");
+    CHECK(s.status() == Status::Error && s.statusMessage() == "Real-ESRGAN not found: run install.sh or install realesrgan-ncnn-vulkan.");
     s.tick(std::chrono::steady_clock::now() + std::chrono::seconds(4));
     s.setUpscaleProbeForTest(true);
     s.enqueuePaths({"/u/a.png", "/u/b.gif", "/u/c.jpg"});  // GIFs are not upscaled
@@ -308,7 +308,7 @@ struct View {
     Theme theme;
     TextMeasurer measurer;
     AudioConverterService audio;
-    ImageConverterService image{"/nonexistent"};
+    ImageConverterService image{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     VideoCompressorService video;
     std::vector<Spawned> spawned;
     ConverterTab tab{{theme, measurer, audio, image, video}, {}};
