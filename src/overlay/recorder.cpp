@@ -1,3 +1,4 @@
+#include "foundation/paths.h"
 #include "overlay/recorder.h"
 
 #include <cmath>
@@ -83,9 +84,9 @@ RecorderWidget::Layout RecorderWidget::layout(const OverlayFrame& frame) const {
 
 std::vector<std::string> RecorderWidget::command(int index) const {
     switch (index) {
-        case 0: return {"qs", "-p", shellDir_, "ipc", "call", "region", "screenshot"};
+        case 0: return {selfExecutable(), "region", "screenshot"};
         case 1: return {"bash", "-c", "grim - | wl-copy"};
-        case 2: return {"qs", "-p", shellDir_, "ipc", "call", "region", "recordWithSound"};
+        case 2: return {selfExecutable(), "region", "recordWithSound"};
         case 3: return {shellDir_ + "/scripts/videos/record.sh", "--fullscreen", "--sound"};
         case 4: {
             // Qt.openUrlExternally(`file://${Config.options.screenRecord.savePath}`)

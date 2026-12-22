@@ -64,6 +64,7 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "overview/overview.h"
+#include "region/region.h"
 #include "services/songrec.h"
 #include "services/todo.h"
 #include "rightbar/toggleservice.h"
@@ -99,6 +100,7 @@ using namespace codenamemeep;
 #include "xdg-shell-client-protocol.h"
 #include "hyprland-focus-grab-v1-client-protocol.h"
 #include "hyprland-toplevel-export-v1-client-protocol.h"
+#include "cursor-shape-v1-client-protocol.h"
 #include "hyprland-global-shortcuts-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "alpha-modifier-v1-client-protocol.h"
@@ -108,6 +110,9 @@ using namespace codenamemeep;
 // argument type of capture_toplevel_with_wlr_toplevel_handle (version 2),
 // which is never sent: only the type's name is needed to link.
 extern "C" {
+// cursor-shape-v1 likewise names zwp_tablet_tool_v2 for get_tablet_tool_v2.
+extern const wl_interface zwp_tablet_tool_v2_interface;
+const wl_interface zwp_tablet_tool_v2_interface = {"zwp_tablet_tool_v2", 1, 0, nullptr, 0, nullptr};
 extern const wl_interface zwlr_foreign_toplevel_handle_v1_interface;
 const wl_interface zwlr_foreign_toplevel_handle_v1_interface = {"zwlr_foreign_toplevel_handle_v1", 3, 0, nullptr, 0,
                                                                 nullptr};
@@ -167,7 +172,7 @@ struct Output {
 };
 
 enum class SurfaceKind { Bar, SidebarLeft, Overlay, Settings, Media, Osd, Notifications, SidebarRight, Corner, TrayPopup,
-                         ToolTip, TrayMenu, Overview };
+                         ToolTip, TrayMenu, Overview, Region };
 
 // Per-wl_surface drawing and pointer state shared by every window type.
 struct Surface {
@@ -375,6 +380,48 @@ struct OverviewWindow : Surface {
 struct PreviewCapture;
 void destroyPreviewCapture(App& app);
 
+// RegionSelection.qml's PanelWindow, one per screen: exists from the moment
+// its frozen frame (grim) is ready until the selection ends -- or, while a
+// region is recorded, as a click-through breathing border.
+struct RegionWindow : Surface {
+    RegionWindow(const Theme& theme, const Translation& translation) : Surface(SurfaceKind::Region), ui(theme, translation) {}
+    ~RegionWindow() override {
+        if (image) cairo_surface_destroy(image);
+    }
+    Output* output = nullptr;
+    zwlr_layer_surface_v1* layer = nullptr;
+    wp_alpha_modifier_surface_v1* alpha = nullptr;
+    bool mapped = false;
+    bool closed = false;
+    bool keyboardFocus = false;
+    PanelUi ui;
+    std::unique_ptr<RegionView> view;
+    cairo_surface_t* image = nullptr;  // the frozen screen, device pixels
+    std::string screenshotPath;
+    std::unique_ptr<ChildProcess> content;  // find_regions.py
+    bool postApplied = false;               // the recording phase's input region is set
+    Rect postRect;  // recording: the surface shrinks to the border (screen coordinates)
+    uint32_t appliedAlpha = UINT32_MAX;
+    double logicalWidth = 0;
+    double logicalHeight = 0;
+};
+
+// The selector between its request and its windows: one grim per screen and,
+// for a recording, `pidof wf-recorder` (a second request stops a recording).
+struct RegionPrep {
+    SnipAction action = SnipAction::Copy;
+    SelectionMode mode = SelectionMode::RectCorners;
+    Clock::time_point openedAt{};
+    struct Shot {
+        Output* output = nullptr;
+        std::string path;
+        std::unique_ptr<ChildProcess> grim;
+    };
+    std::vector<Shot> shots;
+    std::unique_ptr<ChildProcess> pidof;
+    bool recordingShouldStop = false;
+};
+
 // SidebarRight.qml's PanelWindow: exists only while sidebarRightOpen
 // (keepRightSidebarLoaded, which would keep it in memory, is ignored).
 struct SidebarRightWindow : Surface {
@@ -524,6 +571,7 @@ struct Seat {
     wl_seat* seat = nullptr;
     uint32_t capabilities = 0;
     wl_pointer* pointer = nullptr;
+    wp_cursor_shape_device_v1* cursorDevice = nullptr;
     Surface* focus = nullptr;
     // Bound only while a keyboard-interactive surface exists.
     wl_keyboard* keyboard = nullptr;
@@ -566,6 +614,10 @@ struct App {
     xdg_wm_base* wmBase = nullptr;
     hyprland_focus_grab_manager_v1* focusGrabManager = nullptr;
     hyprland_toplevel_export_manager_v1* toplevelExport = nullptr;
+    wp_cursor_shape_manager_v1* cursorShape = nullptr;
+    std::unique_ptr<RegionPrep> regionPrep;
+    std::vector<std::unique_ptr<RegionWindow>> regions;
+    bool regionDismiss = false;   // RegionSelection.dismiss(): closed after the event
     std::unique_ptr<PreviewCapture> previewCapture;  // the overview's one capture in flight
     unsigned previewCaptures = 0;   // started, for `search state`
     unsigned overviewRefreshes = 0;
@@ -3040,7 +3092,7 @@ void runUtilButton(App& app, UtilKind kind) {
     const std::string scripts = (riceShellDir(app) / "scripts").string();
     switch (kind) {
         case UtilKind::ScreenSnip:
-            spawnDetached({"qs", "-p", riceShellDir(app).string(), "ipc", "call", "region", "screenshot"});
+            spawnDetached({selfExecutable(), "region", "screenshot"});
             break;
         case UtilKind::ScreenRecord:
             spawnDetached({scripts + "/videos/record.sh"});
@@ -4398,9 +4450,9 @@ void createOverview(App& app) {
     OverviewView::Env env;
     env.close = [&app] { app.overviewOpen = false; };
     env.regionSearch = [&app] {
-        // The Lens button: `qs -p shellPath ipc call region search`, until the
-        // region selector is ported.
-        spawnDetached({"qs", "-p", riceShellDir(app).string(), "ipc", "call", "region", "search"});
+        // The Lens button: `qs ipc call region search`, a process of its own as
+        // in the QML, so the overview is gone from the screen grim captures.
+        spawnDetached({selfExecutable(), "region", "search"});
     };
     env.songRecRunning = [&app] { return app.songRec && app.songRec->running(); };
     env.toggleSongRec = [&app] {
@@ -4559,6 +4611,317 @@ void drawOverview(App& app) {
     ++app.overviewFrames;
 }
 
+// ---------------------------------------------------------------- region selector
+
+std::string boolText(bool value);
+
+void regionLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
+    auto& win = *static_cast<RegionWindow*>(data);
+    zwlr_layer_surface_v1_ack_configure(layer, serial);
+    win.width = width;
+    win.height = height;
+    win.configured = true;
+    win.needsDraw = true;
+}
+void regionLayerClosed(void* data, zwlr_layer_surface_v1*) {
+    static_cast<RegionWindow*>(data)->closed = true;
+}
+const zwlr_layer_surface_v1_listener kRegionLayerListener = {regionLayerConfigure, regionLayerClosed};
+
+std::string recordScript(const App& app) {
+    return (riceShellDir(app) / "scripts" / "videos" / "record.sh").string();  // Directories.recordScriptPath
+}
+
+void closeRegion(App& app) {
+    const bool had = app.regionPrep || !app.regions.empty();
+    app.regionPrep.reset();  // running grims are terminated with their group
+    for (auto& win : app.regions) {
+        for (auto& seat : app.seats) {
+            if (seat->focus == win.get()) seat->focus = nullptr;
+            if (seat->keyboardFocus == win.get()) seat->keyboardFocus = nullptr;
+        }
+        if (win->frame) wl_callback_destroy(win->frame);
+        if (win->alpha) wp_alpha_modifier_surface_v1_destroy(win->alpha);
+        if (win->layer) zwlr_layer_surface_v1_destroy(win->layer);
+        win->buffers.clear();
+        if (win->surface) wl_surface_destroy(win->surface);
+    }
+    app.regions.clear();
+    app.regionDismiss = false;
+    if (!had) return;
+    syncKeyboards(app);
+    dropIconResolver(app);
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+// RegionSelector.qml screenshot()/search()/ocr()/record()/recordWithSound().
+void openRegion(App& app, SnipAction action) {
+    const bool recording = action == SnipAction::Record || action == SnipAction::RecordWithSound;
+    const bool open = app.regionPrep || !app.regions.empty();
+    // regionSelectorOpen = true on an open selector changes nothing; a
+    // recording request closes it first, so a running recording stops.
+    if (open && !recording) return;
+    if (open) closeRegion(app);
+    const RegionConfig config = RegionConfig::read(app.config);
+    auto prep = std::make_unique<RegionPrep>();
+    prep->action = action;
+    prep->mode = action == SnipAction::Search && config.useCircleSelection ? SelectionMode::Circle
+                                                                           : SelectionMode::RectCorners;
+    prep->openedAt = Clock::now();
+    const std::filesystem::path dir = app.paths.screenshotTempDir();
+    for (auto& output : app.outputs) {
+        if (!output->done || output->name.empty()) continue;
+        RegionPrep::Shot shot;
+        shot.output = output.get();
+        shot.path = (dir / ("image-" + output->name)).string();
+        shot.grim = std::make_unique<ChildProcess>();
+        // TempScreenshotProcess
+        shot.grim->start({"bash", "-c",
+                          "mkdir -p '" + shellSingleQuoteEscape(dir.string()) + "' && grim -o '" +
+                              shellSingleQuoteEscape(output->name) + "' '" + shellSingleQuoteEscape(shot.path) + "'"});
+        prep->shots.push_back(std::move(shot));
+    }
+    if (recording) {
+        prep->pidof = std::make_unique<ChildProcess>();
+        prep->pidof->start({"pidof", "wf-recorder"});
+    }
+    if (prep->shots.empty()) return;
+    app.regionPrep = std::move(prep);
+}
+
+bool regionPrepRunning(const RegionPrep& prep) {
+    if (prep.pidof && prep.pidof->running()) return true;
+    return std::any_of(prep.shots.begin(), prep.shots.end(), [](const auto& s) { return s.grim && s.grim->running(); });
+}
+
+void createRegionWindows(App& app, RegionPrep& prep) {
+    const RegionConfig config = RegionConfig::read(app.config);
+    const auto& dir = app.paths.runtimeDir;
+    const std::string monitors = hyprlandRequest(dir, "j/monitors");
+    const std::string clients = hyprlandRequest(dir, "j/clients");
+    const std::string layers = hyprlandRequest(dir, "j/layers");
+    for (RegionPrep::Shot& shot : prep.shots) {
+        Output* output = shot.output;
+        if (std::none_of(app.outputs.begin(), app.outputs.end(), [&](const auto& o) { return o.get() == output; })) {
+            continue;
+        }
+        auto win = std::make_unique<RegionWindow>(app.theme, app.translation);
+        win->app = &app;
+        win->output = output;
+        win->screenshotPath = shot.path;
+        // ScreencopyView { live: false }: the frame grim just wrote.
+        cairo_surface_t* image = cairo_image_surface_create_from_png(shot.path.c_str());
+        if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) {
+            win->image = image;
+        } else {
+            cairo_surface_destroy(image);
+        }
+        const int32_t scale = std::max(1, output->scale);
+        const bool rotated = (output->transform & 1) != 0;
+        win->logicalWidth = static_cast<double>(rotated ? output->modeHeight : output->modeWidth) / scale;
+        win->logicalHeight = static_cast<double>(rotated ? output->modeWidth : output->modeHeight) / scale;
+        RegionView::Env env;
+        env.dismiss = [&app] { app.regionDismiss = true; };
+        env.run = [](std::vector<std::string> argv) { spawnDetached(argv); };
+        env.guessIcon = [&app](const std::string& c) { return iconResolver(app).guessIcon(c); };
+        win->view = std::make_unique<RegionView>(win->ui, config, prep.action, prep.mode, win->logicalWidth,
+                                                 win->logicalHeight, scale, shot.path, recordScript(app),
+                                                 std::move(env), prep.openedAt);
+        win->view->setTargets(parseRegionTargets(monitors, clients, layers, output->name));
+        if (config.content) {
+            // imageDetectionProcess
+            win->content = std::make_unique<ChildProcess>();
+            win->content->start({"bash", "-c",
+                                 (riceShellDir(app) / "scripts" / "images" / "find-regions-venv.sh").string() +
+                                     " --hyprctl --image '" + shellSingleQuoteEscape(shot.path) + "' --max-width " +
+                                     std::to_string(std::lround(win->logicalWidth * 0.5)) + " --max-height " +
+                                     std::to_string(std::lround(win->logicalHeight * 0.5)) + " "},
+                                true);
+        }
+        win->surface = wl_compositor_create_surface(app.compositor);
+        win->layer = zwlr_layer_shell_v1_get_layer_surface(app.layerShell, win->surface, output->output,
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+                                                           "quickshell:regionSelector");
+        zwlr_layer_surface_v1_add_listener(win->layer, &kRegionLayerListener, win.get());
+        zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                                                         ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                                                         ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        zwlr_layer_surface_v1_set_exclusive_zone(win->layer, -1);  // ExclusionMode.Ignore
+        zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer,
+                                                         ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
+        if (app.alphaModifier) win->alpha = wp_alpha_modifier_v1_get_surface(app.alphaModifier, win->surface);
+        wl_surface_commit(win->surface);
+        app.regions.push_back(std::move(win));
+    }
+    syncKeyboards(app);
+}
+
+void syncRegion(App& app, Clock::time_point now) {
+    if (app.regionDismiss) closeRegion(app);
+    for (const auto& win : app.regions) {
+        if (win->closed) {
+            closeRegion(app);
+            break;
+        }
+    }
+    if (app.regionPrep && !regionPrepRunning(*app.regionPrep)) {
+        std::unique_ptr<RegionPrep> prep = std::move(app.regionPrep);
+        if (prep->pidof && prep->recordingShouldStop) {
+            // A recording is running: this request stops it.
+            spawnDetached({recordScript(app)});
+        } else {
+            createRegionWindows(app, *prep);
+        }
+    }
+    for (auto& win : app.regions) {
+        win->ui.tick(now);
+        if (win->ui.dirty || win->view->animating(now) || win->view->timeoutMs(now) == 0) win->needsDraw = true;
+    }
+}
+
+void drawRegion(App& app, RegionWindow& win) {
+    if (!win.configured || win.frame) return;
+    const Clock::time_point now = Clock::now();
+    const int32_t scale = std::max(1, win.output->scale);
+    const int width = static_cast<int>(win.width) * scale;
+    const int height = static_cast<int>(win.height) * scale;
+    if (win.view->recording()) {
+        if (!win.postApplied) {
+            // mask: Region { item: null }: clicks go through to the screen.
+            wl_region* empty = wl_compositor_create_region(app.compositor);
+            wl_surface_set_input_region(win.surface, empty);
+            wl_region_destroy(empty);
+            zwlr_layer_surface_v1_set_keyboard_interactivity(win.layer,
+                                                             ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+            // Only the dashed border is left: a surface of its size, not of
+            // the screen's, for as long as the recording runs.
+            const Rect r = win.view->region();
+            const double bx = std::max(0.0, std::round(r.x) - 1);
+            const double by = std::max(0.0, std::round(r.y) - 1);
+            win.postRect = {bx, by, std::max(1.0, std::round(r.x + r.w) + 1 - bx),
+                            std::max(1.0, std::round(r.y + r.h) + 1 - by)};
+            zwlr_layer_surface_v1_set_anchor(win.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+            zwlr_layer_surface_v1_set_margin(win.layer, static_cast<int32_t>(by), 0, 0, static_cast<int32_t>(bx));
+            zwlr_layer_surface_v1_set_size(win.layer, static_cast<uint32_t>(win.postRect.w),
+                                           static_cast<uint32_t>(win.postRect.h));
+            win.configured = false;  // drawn again at the configure
+            win.buffers.clear();
+            wl_surface_commit(win.surface);
+            win.postApplied = true;
+            win.needsDraw = true;
+            if (win.image) {
+                cairo_surface_destroy(win.image);  // not shown any more
+                win.image = nullptr;
+            }
+#ifdef __GLIBC__
+            malloc_trim(0);
+#endif
+            return;
+        }
+        // The breathing border: the surface's alpha, one frame callback at a time.
+        if (!win.needsDraw && win.alpha) {
+            const auto alpha =
+                static_cast<uint32_t>(std::llround(std::clamp(win.view->postOpacity(now), 0.0, 1.0) * UINT32_MAX));
+            if (alpha != win.appliedAlpha) {
+                wp_alpha_modifier_surface_v1_set_multiplier(win.alpha, alpha);
+                wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+                win.appliedAlpha = alpha;
+            }
+            win.frame = wl_surface_frame(win.surface);
+            wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+            wl_surface_commit(win.surface);
+            return;
+        }
+    }
+    if (!win.needsDraw) return;
+    ShmBuffer* buffer = win.buffers.acquire(app.shm, width, height);
+    if (!buffer) return;
+    cairo_t* cr = cairo_create(buffer->surface);
+    cairo_scale(cr, scale, scale);
+    if (win.postApplied) cairo_translate(cr, -win.postRect.x, -win.postRect.y);
+    win.ui.begin(cr, {0, 0, static_cast<double>(win.width), static_cast<double>(win.height)}, now);
+    win.view->draw(win.image, now);
+    win.ui.end();
+    cairo_destroy(cr);
+    cairo_surface_flush(buffer->surface);
+    if (scale != win.bufferScale) {
+        wl_surface_set_buffer_scale(win.surface, scale);
+        win.bufferScale = scale;
+    }
+    if (win.alpha && !win.view->recording() && win.appliedAlpha != UINT32_MAX) {
+        wp_alpha_modifier_surface_v1_set_multiplier(win.alpha, UINT32_MAX);
+        win.appliedAlpha = UINT32_MAX;
+    }
+    win.frame = wl_surface_frame(win.surface);
+    wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
+    wl_surface_attach(win.surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, width, height);
+    wl_surface_commit(win.surface);
+    buffer->busy = true;
+    win.mapped = true;
+    win.needsDraw = false;
+    win.ui.dirty = false;
+}
+
+int regionTimeoutMs(const App& app, Clock::time_point now) {
+    int timeout = -1;
+    for (const auto& win : app.regions) {
+        if (win->needsDraw && !win->frame && win->configured) return 0;
+        if (win->view->recording() && !win->frame) return 0;
+        const int t = win->view->timeoutMs(now);
+        if (t >= 0 && (timeout < 0 || t < timeout)) timeout = t;
+        const int u = win->ui.timeoutMs(now);
+        if (u >= 0 && (timeout < 0 || u < timeout)) timeout = u;
+    }
+    if (app.regionDismiss) return 0;
+    return timeout;
+}
+
+// The selector's processes in a fixed order, for the poll list.
+std::vector<ChildProcess*> regionProcesses(App& app) {
+    std::vector<ChildProcess*> out;
+    if (app.regionPrep) {
+        for (auto& shot : app.regionPrep->shots) out.push_back(shot.grim.get());
+        if (app.regionPrep->pidof) out.push_back(app.regionPrep->pidof.get());
+    }
+    for (auto& win : app.regions) {
+        if (win->content) out.push_back(win->content.get());
+    }
+    return out;
+}
+
+void regionProcessExited(App& app, ChildProcess* process) {
+    if (app.regionPrep && app.regionPrep->pidof.get() == process) {
+        app.regionPrep->recordingShouldStop = process->exitCode() == 0;
+        return;
+    }
+    for (auto& win : app.regions) {
+        if (win->content.get() != process) continue;
+        // imageDimensionCollector: content regions, filtered against the windows.
+        if (process->exitCode() == 0) win->view->setImageRegions(parseImageRegions(process->takeOutput()));
+        win->content.reset();
+        win->needsDraw = true;
+    }
+}
+
+std::string regionState(const App& app) {
+    std::string out = "open=" + boolText(app.regionPrep || !app.regions.empty()) + "\n";
+    out += "preparing=" + boolText(app.regionPrep != nullptr) + "\n";
+    out += "windows=" + std::to_string(app.regions.size()) + "\n";
+    for (const auto& win : app.regions) {
+        const Rect r = win->view->region();
+        out += win->output->name + " recording=" + boolText(win->view->recording()) +
+               " mode=" + (win->view->mode() == SelectionMode::Circle ? "circle" : "rect") +
+               " frame=" + boolText(win->image != nullptr) + " region=" + std::to_string(std::lround(r.x)) + "," +
+               std::to_string(std::lround(r.y)) + " " + std::to_string(std::lround(r.w)) + "x" +
+               std::to_string(std::lround(r.h)) + " content=" + boolText(win->content && win->content->running()) +
+               "\n";
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- screen corners
 
 void cornerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t serial, uint32_t width, uint32_t height) {
@@ -4687,6 +5050,9 @@ Surface* surfaceFor(App& app, wl_surface* surface) {
     if (app.media && app.media->surface == surface) return app.media.get();
     if (app.sidebarRight && app.sidebarRight->surface == surface) return app.sidebarRight.get();
     if (app.overview && app.overview->surface == surface) return app.overview.get();
+    for (auto& region : app.regions) {
+        if (region->surface == surface) return region.get();
+    }
     for (auto& corner : app.corners) {
         if (corner->surface == surface) return corner.get();
     }
@@ -4744,6 +5110,11 @@ void pointerMoved(App& app, Surface& target) {
         if (target.pointerInside) view.motion(target.pointerX, target.pointerY);
         else view.leave();
         target.needsDraw = true;
+    } else if (target.kind == SurfaceKind::Region) {
+        RegionView& view = *static_cast<RegionWindow&>(target).view;
+        if (target.pointerInside) view.motion(target.pointerX, target.pointerY);
+        else view.leave();
+        target.needsDraw = true;
     } else if (target.kind == SurfaceKind::Corner) {
         cornerPointerMoved(app, static_cast<CornerWindow&>(target), false);
     } else if (target.kind == SurfaceKind::TrayPopup) {
@@ -4765,10 +5136,18 @@ void pointerMoved(App& app, Surface& target) {
     }
 }
 
-void pointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
+void pointerEnter(void* data, wl_pointer* pointer, uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
     auto& seat = *static_cast<Seat*>(data);
     seat.focus = surfaceFor(*seat.app, surface);
     if (!seat.focus) return;
+    // Qt's arrow, or the region selector's Qt.CrossCursor.
+    if (seat.app->cursorShape) {
+        if (!seat.cursorDevice) seat.cursorDevice = wp_cursor_shape_manager_v1_get_pointer(seat.app->cursorShape, pointer);
+        wp_cursor_shape_device_v1_set_shape(seat.cursorDevice, serial,
+                                            seat.focus->kind == SurfaceKind::Region
+                                                ? WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR
+                                                : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+    }
     enterOffset(*seat.app, *seat.focus, surface);
     seat.focus->pointerInside = true;
     seat.focus->pointerX = wl_fixed_to_double(x) + seat.focus->inputOffsetX;
@@ -4845,6 +5224,11 @@ void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button,
         if (pressed) view.press(target.pointerX, target.pointerY, button);
         else view.release(target.pointerX, target.pointerY, button);
         target.needsDraw = true;
+    } else if (target.kind == SurfaceKind::Region) {
+        RegionView& view = *static_cast<RegionWindow&>(target).view;
+        if (pressed) view.press(target.pointerX, target.pointerY, button);
+        else view.release(target.pointerX, target.pointerY, button);
+        target.needsDraw = true;
     } else if (target.kind == SurfaceKind::Corner) {
         if (pressed && button == BTN_LEFT) cornerAction(*seat.app, static_cast<CornerWindow&>(target));
     } else if (target.kind == SurfaceKind::TrayPopup) {
@@ -4908,6 +5292,11 @@ void pointerFrame(void* data, wl_pointer*) {
     }
     if (focus->kind == SurfaceKind::Overview) {
         static_cast<OverviewWindow&>(*focus).view->wheel(wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
+        focus->needsDraw = true;
+        return;
+    }
+    if (focus->kind == SurfaceKind::Region) {
+        static_cast<RegionWindow&>(*focus).view->wheel(wheel ? (steps != 0 ? steps : delta / 15) : delta, wheel);
         focus->needsDraw = true;
         return;
     }
@@ -4977,6 +5366,12 @@ void setSidebarKeyboardFocus(Surface* target, bool focused) {
         win->view->setKeyboardFocus(focused);
         return;
     }
+    if (target && target->kind == SurfaceKind::Region) {
+        auto* win = static_cast<RegionWindow*>(target);
+        win->keyboardFocus = focused;
+        win->ui.active = focused;
+        return;
+    }
     if (target && target->kind == SurfaceKind::Overview) {
         auto* win = static_cast<OverviewWindow*>(target);
         win->keyboardFocus = focused;
@@ -5018,6 +5413,12 @@ void sidebarKey(Seat& seat, uint32_t key) {
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::SidebarRight) {
         static_cast<SidebarRightWindow&>(*seat.keyboardFocus)
             .view->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
+        return;
+    }
+    if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Region) {
+        auto& win = static_cast<RegionWindow&>(*seat.keyboardFocus);
+        win.view->key(seat.xkb->keysym(key));
+        win.needsDraw = true;
         return;
     }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Overview) {
@@ -5301,7 +5702,7 @@ void releaseKeyboard(Seat& seat) {
 // keyboard focus; the bar never does.
 void syncKeyboards(App& app) {
     const bool wanted = app.sidebarLeft != nullptr || app.sidebarRight != nullptr || app.settings != nullptr
-                     || app.overview != nullptr
+                     || app.overview != nullptr || !app.regions.empty()
                      || (app.overlayWindow && app.overlay->keyboardMode() != Overlay::KeyboardMode::None);
     for (auto& seat : app.seats) {
         const bool can = (seat->capabilities & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
@@ -5327,6 +5728,8 @@ void seatCapabilities(void* data, wl_seat*, uint32_t capabilities) {
         seat.pointer = wl_seat_get_pointer(seat.seat);
         wl_pointer_add_listener(seat.pointer, &kPointerListener, &seat);
     } else if (!hasPointer && seat.pointer) {
+        if (seat.cursorDevice) wp_cursor_shape_device_v1_destroy(seat.cursorDevice);
+        seat.cursorDevice = nullptr;
         wl_pointer_release(seat.pointer);
         seat.pointer = nullptr;
         seat.focus = nullptr;
@@ -5393,6 +5796,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
     } else if (std::strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name) == 0) {
         app.shortcutManager = static_cast<hyprland_global_shortcuts_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_global_shortcuts_manager_v1_interface, 1));
+    } else if (std::strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        app.cursorShape = static_cast<wp_cursor_shape_manager_v1*>(
+            wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1));
     } else if (std::strcmp(iface, hyprland_toplevel_export_manager_v1_interface.name) == 0) {
         app.toplevelExport = static_cast<hyprland_toplevel_export_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_toplevel_export_manager_v1_interface, 1));
@@ -6261,6 +6667,22 @@ std::string handleCommand(App& app, const std::string& command) {
         redrawOverview(app);
         return "ok\n";
     }
+    // RegionSelector.qml IpcHandler { target: "region" }
+    if (command == "region state") return regionState(app);
+    if (command == "region screenshot" || command == "region search" || command == "region ocr" ||
+        command == "region record" || command == "region recordWithSound") {
+        const std::string what = command.substr(7);
+        openRegion(app, what == "screenshot" ? SnipAction::Copy
+                        : what == "search"   ? SnipAction::Search
+                        : what == "ocr"      ? SnipAction::CharRecognition
+                        : what == "record"   ? SnipAction::Record
+                                             : SnipAction::RecordWithSound);
+        return "ok\n";
+    }
+    if (command == "region close") {
+        app.regionDismiss = true;
+        return "ok\n";
+    }
     // SidebarRight.qml IpcHandler { target: "sidebarRight" }
     if (command == "sidebarRight state") return "open=" + boolText(app.sidebarRightOpen) + "\n";
     if (command == "sidebarRight toggle" || command == "sidebarRight open" || command == "sidebarRight close") {
@@ -6496,6 +6918,8 @@ void printUsage() {
         "  shortcuts state | shortcuts register | shortcuts press NAME | shortcuts release NAME\n"
         "  search state | search toggle | search open | search close | search workspacesToggle\n"
         "  search toggleReleaseInterrupt | search clipboardToggle | search emojiToggle | search type TEXT\n"
+        "  region screenshot | region search | region ocr | region record | region recordWithSound\n"
+        "  region state | region close\n"
         "\n"
         "environment:\n"
         "  CODENAMEMEEP_SHORTCUT_APPID   global shortcut app id (default quickshell)\n");
@@ -6688,6 +7112,7 @@ int main(int argc, char** argv) {
         syncSidebarLeft(app);
         syncSidebarRight(app, now);
         syncOverview(app, now);
+        syncRegion(app, now);
         syncCorners(app);
         {
             Overlay& overlay = *app.overlay;
@@ -6776,6 +7201,7 @@ int main(int argc, char** argv) {
         drawMediaWindow(app);
         drawSidebarRight(app);
         drawOverview(app);
+        for (auto& win : app.regions) drawRegion(app, *win);
         app.osd.tick(now);
         syncOsdWindow(app);
         drawOsdWindow(app);
@@ -6839,6 +7265,7 @@ int main(int argc, char** argv) {
             consider(win->view->timeoutMs(now));
         }
         if (!app.overviewOpen != !app.overview) consider(0);
+        if (app.regionPrep || !app.regions.empty()) consider(regionTimeoutMs(app, now));
         if (app.bluez) consider(app.bluez->bus().timeoutMs(now));
         if (!app.delayedCommand.empty()) consider(msUntil(now, app.delayedDue));
         if (app.osd.deadline()) consider(msUntil(now, *app.osd.deadline()));
@@ -6939,6 +7366,9 @@ int main(int argc, char** argv) {
         const size_t overviewFds = fds.size();
         const OverviewView* polledOverview = app.overview ? app.overview->view.get() : nullptr;
         if (app.overview) app.overview->view->appendPollFds(fds);
+        const std::vector<ChildProcess*> regionProcs = regionProcesses(app);
+        const size_t regionFds = fds.size();
+        for (ChildProcess* process : regionProcs) process->appendPollFds(fds);
         const size_t songRecFds = fds.size();
         const SongRec* polledSongRec = app.songRec.get();
         if (app.songRec) app.songRec->appendPollFds(fds);
@@ -6986,6 +7416,12 @@ int main(int argc, char** argv) {
         if (polledOverview && app.overview && app.overview->view.get() == polledOverview) {
             size_t index = overviewFds;
             app.overview->view->dispatch(fds, index, Clock::now());
+        }
+        if (!regionProcs.empty() && regionProcs == regionProcesses(app)) {
+            size_t index = regionFds;
+            for (ChildProcess* process : regionProcs) {
+                if (process->dispatch(fds, index)) regionProcessExited(app, process);
+            }
         }
         if (polledSongRec && app.songRec.get() == polledSongRec) {
             size_t index = songRecFds;
@@ -7065,6 +7501,7 @@ int main(int argc, char** argv) {
     }
     destroySidebarRight(app);
     destroyOverview(app);
+    closeRegion(app);
     app.songRec.reset();  // stops a recognition in progress
     for (auto& corner : app.corners) destroyCorner(app, *corner);
     app.corners.clear();
@@ -7106,6 +7543,11 @@ int main(int argc, char** argv) {
     if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
     if (app.toplevelExport) hyprland_toplevel_export_manager_v1_destroy(app.toplevelExport);
+    for (auto& seat : app.seats) {
+        if (seat->cursorDevice) wp_cursor_shape_device_v1_destroy(seat->cursorDevice);
+        seat->cursorDevice = nullptr;
+    }
+    if (app.cursorShape) wp_cursor_shape_manager_v1_destroy(app.cursorShape);
     if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
     if (app.viewporter) wp_viewporter_destroy(app.viewporter);
     if (app.alphaModifier) wp_alpha_modifier_v1_destroy(app.alphaModifier);

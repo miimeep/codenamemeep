@@ -21,7 +21,7 @@
 --   * Fallbacks: every `qsIsAlive || fallback` bind now runs its fallback only
 --     when no client has registered the matching quickshell:NAME shortcut
 --     (asked via `hyprctl -j globalshortcuts`). So the fallback still works for
---     features codenamemeep has not ported (OCR, region tools, ...), and stops
+--     features codenamemeep has not ported (session menu, lock, ...), and stops
 --     on its own once a later module registers the shortcut.
 --   * Super+I opens the codenamemeep Settings window; brightness keys use
 --     `codenamemeep brightness ...`; Ctrl+Super+R restarts codenamemeep.
@@ -111,7 +111,7 @@ hl.on("hyprland.start", function()
 end)
 
 --[[ Status of every quickshell: global shortcut in the ii rice
-     (as of Module 21c). "ported" = codenamemeep registers it; the binds above
+     (as of Module 22). "ported" = codenamemeep registers it; the binds above
      and in hyprland/keybinds.lua work unchanged.
 --   barToggle                     ported   Super+J
 --   barOpen                       ported
@@ -137,11 +137,11 @@ end)
 --   sidebarRightToggle            ported   Super+N
 --   sidebarRightOpen              ported
 --   sidebarRightClose             ported
---   regionScreenshot              planned  Module 22 (Super+Shift+S; hyprshot fallback until then)
---   regionRecord                  planned  Module 22 (Super+Shift+R, Super+Alt+R; record.sh fallback)
---   regionRecordWithSound         planned  Module 22
---   regionSearch                  not planned  Google Lens; snip_to_search.sh fallback stays
---   regionOcr                     not planned  tesseract fallback stays
+--   regionScreenshot              ported   Super+Shift+S (native region selector)
+--   regionRecord                  ported   Super+Shift+R, Super+Alt+R (again: stops the recording)
+--   regionRecordWithSound         ported   (not bound by default)
+--   regionSearch                  ported   Super+Shift+A (Google Lens upload, as ScreenshotAction.qml)
+--   regionOcr                     ported   Super+Shift+X (tesseract, as ScreenshotAction.qml)
 --   screenTranslate               not planned  translator path (out of scope)
 --   overviewWorkspacesToggle      ported   Super+Tab, 4-finger swipe
 --   overviewWorkspacesClose       ported

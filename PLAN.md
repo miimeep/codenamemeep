@@ -2100,6 +2100,50 @@ Audit findings that several modules rely on:
       captured with `grim` and freed when the selection ends.
     - `search` (Google Lens) and `ocr` are not ported (search is the Lens/web flow;
       OCR optional later).
+    - Done (`src/region/region.{h,cpp}`, windows in main.cpp). All five actions are
+      ported after all (screenshot, search, ocr, record, recordWithSound): they
+      differ only in ScreenshotAction's command, which is built byte for byte as
+      the QML builds it (unit-tested), so search and OCR came at no cost. IPC
+      `region screenshot|search|ocr|record|recordWithSound|state|close` and the
+      five `region*` global shortcuts; the overview's Lens button, the left
+      sidebar's snip button, the quick panel's Screen snip toggle and the overlay
+      recorder widget now call `codenamemeep region ...` (/proc/self/exe) instead
+      of `qs ipc call region ...`.
+    - Per screen: `grim -o NAME` into /tmp/codenamemeep/media/screenshot/image-NAME
+      (and `pidof wf-recorder` for a recording), then an overlay layer
+      (`quickshell:regionSelector`, all anchors, exclusive -1, keyboard on demand)
+      showing that frame, the darkening, the dashed border with its size label, aim
+      lines, window/layer/content target regions (find_regions.py as in the QML),
+      the cursor guide (description folding after 1 s), the Rect/Circle toolbar
+      sliding in, and the close FAB. Click takes the targeted region with the
+      selection padding; circle mode takes the stroke's bounds; right button
+      annotates (swappy/satty). Crosshair cursor (cursor-shape-v1; the other
+      surfaces now ask for the default arrow on enter, as Qt does).
+    - Recording phase: the selector stays as a click-through breathing border.
+      The QML redraws it each frame; here the surface shrinks to the border's
+      own rectangle and the breathing is the surface alpha (wp_alpha_modifier),
+      so nothing is repainted. A second record request stops the recording.
+    - QML quirks kept: a click on nothing still runs the command with a 0x0
+      crop after dismissing (magick reads it as "to the edge");
+      `contentRegionOpacity` is declared `bool`, so content regions are opaque;
+      window regions are compared with the layers in global coordinates (wrong
+      on a second monitor, as in the QML); a request while open does nothing
+      unless it is a recording. Not ported: the label icons (showLabel is off).
+    - Rig check against qs (`RegionSelection` with a scratch screenshotDir; only
+      Copy and the looks were run under qs, since its record/search would run
+      the real record.sh or upload): the same clipboard image for a drag
+      (480x240) and a circle (246x256); guide, size label, aim lines, toolbar
+      and circle stroke at the same pixels. Found on the way: the guide text
+      sits 6 px left of its Row slot (anchored to its Loader's right edge with
+      rightMargin 6), and Row children are centred with Qt's rounding. Left: the
+      Rect tab's `activity_zone` glyph is measured 2 px wider than Qt does, so
+      that tab is 2 px wider (Circle matches).
+    - Memory (kB RSS / anon): before 49,864 / 7,456; open 66,884 / 15,948 (the
+      frame and one full-screen buffer); closed 50,520 / 7,684; after 20 more
+      open/close cycles 50,660 / 7,824, after 10 copies 50,580 / 7,744;
+      recording 51,448 / 8,016 (66,644 before the surface shrank); after it
+      ends 50,712 / 7,876. fds 12, 2 threads. CPU: 0-3 ticks per 3 s open and
+      idle, 9 while recording (alpha commits only), 2 closed (the bar clock).
 23. **Settings: Interface page, translations, desktop scripts** (the former
     Module 12). `InterfaceConfig.qml` toggles as the Interface page body in the
     Module 11 window, `en_US.json` strings, eza/Kitty fix docs. The keybind work

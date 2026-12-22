@@ -122,4 +122,18 @@ fs::path Paths::tempImagesDir() const {
     return fs::path("/tmp") / "codenamemeep" / "media" / "images";
 }
 
+// Directories.screenshotTemp ("/tmp/quickshell/media/screenshot").
+fs::path Paths::screenshotTempDir() const {
+    return fs::path("/tmp") / "codenamemeep" / "media" / "screenshot";
+}
+
+std::string selfExecutable() {
+    static const std::string path = [] {
+        std::error_code ec;
+        const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+        return ec ? std::string("codenamemeep") : exe.string();
+    }();
+    return path;
+}
+
 }  // namespace codenamemeep

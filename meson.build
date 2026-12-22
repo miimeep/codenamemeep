@@ -21,12 +21,13 @@ layer_xml = meson.project_source_root() / 'protocols/wlr-layer-shell-unstable-v1
 focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
 global_shortcuts_xml = hyprland_protocols_dir / 'protocols/hyprland-global-shortcuts-v1.xml'
 toplevel_export_xml = hyprland_protocols_dir / 'protocols/hyprland-toplevel-export-v1.xml'
+cursor_shape_xml = wayland_protocols_dir / 'staging/cursor-shape/cursor-shape-v1.xml'
 
 generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
 alpha_modifier_xml = wayland_protocols_dir / 'staging/alpha-modifier/alpha-modifier-v1.xml'
 idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, cursor_shape_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -241,12 +242,24 @@ overview_dep = declare_dependency(
   dependencies: [ui_dep, services_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
 )
 
+region_lib = static_library('region',
+  files('src/region/region.cpp'),
+  dependencies: [ui_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
+  include_directories: include_directories('src'),
+)
+
+region_dep = declare_dependency(
+  link_with: region_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
+)
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
+  dependencies: [wayland_client, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
 )
 
 foundation_test = executable('foundation-test',
@@ -406,3 +419,9 @@ overview_test = executable('overview-test',
   dependencies: [overview_dep],
 )
 test('overview', overview_test)
+
+region_test = executable('region-test',
+  'tests/region_test.cpp',
+  dependencies: [region_dep],
+)
+test('region', region_test)

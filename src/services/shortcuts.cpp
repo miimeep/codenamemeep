@@ -53,6 +53,12 @@ const std::vector<ShortcutSpec>& portedShortcuts() {
          A::SearchInterrupt, nullptr, nullptr},
         {"overviewClipboardToggle", "Toggle clipboard query on overview widget", A::ClipboardToggle, nullptr, nullptr},
         {"overviewEmojiToggle", "Toggle emoji query on overview widget", A::EmojiToggle, nullptr, nullptr},
+        {"regionScreenshot", "Takes a screenshot of the selected region", A::Command, "region screenshot", nullptr},
+        {"regionSearch", "Searches the selected region", A::Command, "region search", nullptr},
+        {"regionOcr", "Recognizes text in the selected region", A::Command, "region ocr", nullptr},
+        {"regionRecord", "Records the selected region", A::Command, "region record", nullptr},
+        {"regionRecordWithSound", "Records the selected region with sound", A::Command, "region recordWithSound",
+         nullptr},
     };
     return table;
 }

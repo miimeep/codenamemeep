@@ -44,7 +44,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 27);
+    CHECK(table.size() == 32);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -76,8 +76,12 @@ void testTable() {
     CHECK(findShortcut("overviewEmojiToggle")->action == ShortcutAction::EmojiToggle);
 
     // Never registered: features not ported, or kept on their fallback.
-    for (const char* name : {"lock", "lockFocus", "regionScreenshot",
-                             "regionSearch", "screenTranslate", "osdTrigger",
+    CHECK(command("regionScreenshot", true) == "region screenshot");
+    CHECK(command("regionSearch", true) == "region search");
+    CHECK(command("regionOcr", true) == "region ocr");
+    CHECK(command("regionRecord", true) == "region record");
+    CHECK(command("regionRecordWithSound", true) == "region recordWithSound");
+    for (const char* name : {"lock", "lockFocus", "screenTranslate", "osdTrigger",
                              "sessionToggle", "cheatsheetToggle", "oskToggle", "panelFamilyCycle"}) {
         CHECK(findShortcut(name) == nullptr);
     }

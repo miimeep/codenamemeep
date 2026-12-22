@@ -1,3 +1,4 @@
+#include "foundation/paths.h"
 #include "rightbar/quickpanel.h"
 
 #include <algorithm>
@@ -222,7 +223,7 @@ QuickToggle QuickPanel::toggle(const std::string& type) const {
         t.tooltip = t.name;
         t.action = [this, snip] {
             env_.close();
-            if (snip) env_.spawnAfterClose({"qs", "-p", env_.shellDir.string(), "ipc", "call", "region", "screenshot"});
+            if (snip) env_.spawnAfterClose({selfExecutable(), "region", "screenshot"});
             else env_.spawnAfterClose({"hyprpicker", "-a"});
         };
     } else if (type == "onScreenKeyboard") {

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "foundation/paths.h"
 #include "bar/system.h"
 #include "foundation/store.h"
 #include "foundation/theme.h"
@@ -136,8 +137,8 @@ void testRecorder() {
     CHECK(near(l.folderButton.x, 168) && near(l.folderButton.y, 214) && near(l.folderButton.h, 36));
     CHECK(l.folderButton.w >= 202 && l.folderButton.w <= 203);
 
-    CHECK((w.command(0) == std::vector<std::string>{"qs", "-p", "/home/u/.config/quickshell/ii", "ipc", "call", "region",
-                                                   "screenshot"}));
+    CHECK((w.command(0) == std::vector<std::string>{selfExecutable(), "region", "screenshot"}));
+    CHECK((w.command(2) == std::vector<std::string>{selfExecutable(), "region", "recordWithSound"}));
     CHECK((w.command(1) == std::vector<std::string>{"bash", "-c", "grim - | wl-copy"}));
     CHECK(w.command(3)[0] == "/home/u/.config/quickshell/ii/scripts/videos/record.sh");
     CHECK((w.command(4) == std::vector<std::string>{"xdg-open", "file:///home/u/Videos"}));

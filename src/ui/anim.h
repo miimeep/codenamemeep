@@ -59,6 +59,8 @@ struct TabIndexPair {
     Tween lead;
     Tween trail;
     bool placed = false;
+    int leadMs = 100;   // idx1Duration
+    int trailMs = 300;  // idx2Duration
 
     // The first index is taken as is (a binding's initial value has no Behavior).
     void moveTo(double index, Clock::time_point now);

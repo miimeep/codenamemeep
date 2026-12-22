@@ -41,6 +41,8 @@ public:
     std::filesystem::path notificationImagesDir() const;
     // Directories.tempImages, namespaced like the other caches.
     std::filesystem::path tempImagesDir() const;
+    // Directories.screenshotTemp, namespaced the same way.
+    std::filesystem::path screenshotTempDir() const;
 
     // Bundled data (config/state defaults and translations).
     std::filesystem::path dataDir() const;
@@ -51,5 +53,9 @@ public:
 private:
     static std::filesystem::path envOr(const char* name, const std::filesystem::path& fallback);
 };
+
+// This program's own path (/proc/self/exe), for commands that call back
+// into it (`codenamemeep region screenshot` instead of `qs ipc call ...`).
+std::string selfExecutable();
 
 }  // namespace codenamemeep

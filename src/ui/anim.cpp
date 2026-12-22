@@ -93,8 +93,8 @@ void TabIndexPair::moveTo(double index, Clock::time_point now) {
         placed = true;
         return;
     }
-    lead.animateTo(index, 100, Easing::OutSine, now);
-    trail.animateTo(index, 300, Easing::OutSine, now);
+    lead.animateTo(index, leadMs, Easing::OutSine, now);
+    trail.animateTo(index, trailMs, Easing::OutSine, now);
 }
 
 double TabIndexPair::low(Clock::time_point now) const {
