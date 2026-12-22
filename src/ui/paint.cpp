@@ -6,6 +6,7 @@
 #include <numbers>
 #include <sstream>
 
+#include <fontconfig/fontconfig.h>
 #include <hb-ot.h>
 #include <pango/pangocairo.h>
 
@@ -103,6 +104,19 @@ void fillRounded(cairo_t* cr, const Rect& r, double radius, const Color& c) {
     roundedRect(cr, r, radius);
     setColor(cr, c);
     cairo_fill(cr);
+}
+
+void preferTwemoji() {
+    static const char kRules[] =
+        "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig>"
+        "<match target=\"pattern\"><test name=\"family\" compare=\"eq\"><string>Noto Color Emoji</string></test>"
+        "<edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>Twemoji</string></edit></match>"
+        "<match target=\"pattern\">"
+        "<edit name=\"family\" mode=\"append_last\" binding=\"weak\"><string>Twemoji</string></edit></match>"
+        "</fontconfig>";
+    if (!FcInit()) return;
+    FcConfig* config = FcConfigGetCurrent();
+    FcConfigParseAndLoadFromMemory(config, reinterpret_cast<const FcChar8*>(kRules), FcTrue);
 }
 
 PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& style) {

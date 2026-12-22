@@ -158,7 +158,7 @@ DEPS=(
     "xdg-desktop-portal-hyprland|file:/usr/lib/xdg-desktop-portal-hyprland /usr/libexec/xdg-desktop-portal-hyprland|gui-libs/xdg-desktop-portal-hyprland|xdg-desktop-portal-hyprland"
     "freedesktop sounds|file:/usr/share/sounds/freedesktop/stereo/complete.oga|x11-themes/sound-theme-freedesktop|sound-theme-freedesktop"
     "JetBrains Mono NF|font:JetBrains Mono NF|media-fonts/nerdfonts|ttf-jetbrains-mono-nerd"
-    "Colour emoji font (the emoji search, as ii: Twemoji)|font:Twemoji/Noto Color Emoji|media-fonts/noto-emoji|ttf-twemoji"
+    "Twemoji (the emoji font, as ii; preferred over Noto Color Emoji)|font:Twemoji|media-fonts/twemoji|ttf-twemoji"
     # runtime tools
     "ffmpeg|cmd:ffmpeg|media-video/ffmpeg|ffmpeg"
     "lame|cmd:lame|media-sound/lame|lame"

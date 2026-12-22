@@ -9,6 +9,7 @@ wayland_client = dependency('wayland-client')
 cairo = dependency('cairo')
 pangocairo = dependency('pangocairo')
 pangoft2 = dependency('pangoft2')
+fontconfig = dependency('fontconfig')
 harfbuzz = dependency('harfbuzz')
 xkbcommon = dependency('xkbcommon')
 nlohmann_json = dependency('nlohmann_json')
@@ -88,7 +89,7 @@ ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
   'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/rightbar/lineedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
   'src/ui/anim.cpp', 'src/ui/effects.cpp', 'src/ui/cover.cpp', 'src/ui/blur.cpp'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, libpng, giflib],
+  dependencies: [foundation_dep, cairo, pangocairo, fontconfig, harfbuzz, libjpeg, libwebp, libpng, giflib],
   include_directories: include_directories('src'),
   # Its pixel loops (blur, image scaling) run within animation frames.
   override_options: ['optimization=2'],
@@ -97,7 +98,7 @@ ui_lib = static_library('ui',
 ui_dep = declare_dependency(
   link_with: ui_lib,
   include_directories: include_directories('src'),
-  dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, libpng, giflib],
+  dependencies: [foundation_dep, cairo, pangocairo, fontconfig, harfbuzz, libjpeg, libwebp, libpng, giflib],
 )
 
 glib = dependency('glib-2.0')
@@ -471,6 +472,8 @@ shell_test = executable('shell-test',
   cpp_args: foundation_args,
 )
 test('shell', shell_test)
+emoji_font_test = executable('emoji-font-test', 'tests/emoji_font_test.cpp', dependencies: [ui_dep, fontconfig])
+test('emoji-font', emoji_font_test)
 test('dots', find_program('bash'), args: [files('tests/dots_test.sh'), meson.project_source_root()])
 
 region_test = executable('region-test',

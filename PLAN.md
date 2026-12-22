@@ -2518,7 +2518,7 @@ Audit findings that several modules rely on:
       `~/.config/hypr/hyprland/scripts/fuzzel-emoji.sh`, so a standalone
       install searched nothing. The file is now bundled verbatim
       (`data/dots/fuzzel-emoji.sh`) as the fallback. A colour emoji font is
-      a dependency: Twemoji as ii (ttf-twemoji), or Noto Color Emoji.
+      a dependency: Twemoji as ii (ttf-twemoji); see item 32.
     - NetworkManager: new install.sh step. It enables and starts the service
       on systemd or OpenRC, and warns about networkd/iwd/dhcpcd/wpa_supplicant
       fighting it.
@@ -2569,6 +2569,18 @@ Audit findings that several modules rely on:
     Checked over a plain, a maximized and a fullscreen window (3 runs each):
     the terminal tiles. Super+D (a dispatcher, not a client request) still
     maximizes.
+
+32. **Twemoji instead of Noto Color Emoji.** Done.
+    - install.sh requires Twemoji: media-fonts/twemoji on Gentoo, ttf-twemoji
+      on Arch.
+    - The daemon calls `preferTwemoji()` (ui/paint.cpp) at startup. It
+      loads two fontconfig rules into its own process: Twemoji goes before
+      Noto Color Emoji in every fallback list, and at the end of lists
+      without an emoji font. Emoji then render in Twemoji even where the
+      system prefers Noto, and the UI fonts keep their digits, '#' and '*'.
+    - Test emoji-font: under a config that puts Noto first, emoji come out
+      in Twemoji and Google Sans Flex / JetBrains Mono NF text is
+      unchanged. It is skipped (77) without both fonts.
 
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,

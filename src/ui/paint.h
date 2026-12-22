@@ -38,6 +38,13 @@ void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, 
 // Pango layout for `style`, with the font's default optical size pinned the
 // way Qt renders variable fonts. Caller unrefs.
 PangoLayout* makeLayout(cairo_t* cr, const std::string& text, const TextStyle& style);
+
+// Emoji are drawn with Twemoji, as in the ii rice, even where fontconfig
+// would fall back to Noto Color Emoji first: Twemoji goes in front of Noto in
+// every fallback list, and at the end of lists without an emoji font. Text the
+// requested font covers (digits, '#', '*') stays in it. Without Twemoji
+// installed, nothing changes. Call once, before the first layout.
+void preferTwemoji();
 // A layout wrapped at `width` (Text.Wrap; Text.WordWrap when `wordOnly`).
 // `markup`: the text is Pango markup. Caller unrefs.
 PangoLayout* makeWrappedLayout(cairo_t* cr, const std::string& text, const TextStyle& style, double width,

@@ -7855,6 +7855,7 @@ int main(int argc, char** argv) {
         std::puts("codenamemeep is already running");
         return 0;
     }
+    preferTwemoji();
 
     App app;
     if (!loadFoundation(app, "codenamemeep")) return 1;
