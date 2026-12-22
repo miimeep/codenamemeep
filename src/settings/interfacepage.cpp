@@ -151,7 +151,7 @@ std::vector<FormItem> interfaceItems(const std::function<std::string(const char*
                     tr("When enabled keeps the content of the right sidebar loaded to reduce the delay when opening,\nat "
                        "the cost of around 15MB of consistent RAM usage. Delay significance depends on your system's "
                        "performance.\nUsing a custom kernel like linux-cachyos might help")),
-         formSwitch("translate", tr("Enable translator"), "sidebar.translator.enable"),
+         // "Enable translator" is left out (dot-changes ai-removal.txt).
          formSubsection(tr("Quick toggles"),
                         {notFilling(formSelection("sidebar.quickToggles.style",
                                                   {{"password_2", tr("Classic"), "classic"},

@@ -16,6 +16,7 @@ public:
     std::filesystem::path stateHome;
     std::filesystem::path cacheHome;
     std::filesystem::path runtimeDir;
+    std::filesystem::path dataHome;  // $XDG_DATA_HOME
 
     static Paths detect();
 
@@ -49,6 +50,11 @@ public:
     std::filesystem::path defaultsDir() const;
     std::filesystem::path translationsDir() const;
     std::filesystem::path iconsDir() const;  // assets/icons (CustomIcon's iconFolder)
+    // Real-ESRGAN-ncnn-vulkan (binary and models): $CODENAMEMEEP_REALESRGAN_DIR,
+    // else $XDG_DATA_HOME/codenamemeep/realesrgan (where install.sh puts it),
+    // else the rice's scripts/realesrgan when that has the binary. The data
+    // dir when none exists, so the "not found" text names where it goes.
+    std::filesystem::path realesrganDir() const;
 
 private:
     static std::filesystem::path envOr(const char* name, const std::filesystem::path& fallback);

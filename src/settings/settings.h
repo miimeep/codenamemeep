@@ -70,6 +70,9 @@ struct SettingsEnv {
     // Quickshell.iconPath(name): the icon theme lookup.
     std::function<std::optional<std::filesystem::path>(const std::string&, int)> iconPath;
     Color linkColor;  // the Qt palette's Link role (kdeglobals [Colors:View] ForegroundLink)
+    std::filesystem::path shellDir;       // the rice (scripts/ for switchwall.sh and the random walls)
+    std::filesystem::path configHome;     // Directories.config (hypr/hyprlock.conf)
+    std::vector<std::string> languages;   // Translation.allAvailableLanguages, sorted
 };
 
 struct SettingsHost {
@@ -79,6 +82,7 @@ struct SettingsHost {
     std::function<void(const std::string&, bool)> setBool;  // Config.options.<key> = value
     std::function<void(const std::string&, const json&)> setValue;  // the same, any value
     std::function<void()> requestPaste;  // read the clipboard, then SettingsWindow::paste()
+    std::function<void(const std::vector<std::string>&)> run;  // Quickshell.execDetached
 };
 
 // A ContentPage (StyledFlickable around a centred ColumnLayout, 20 px top
@@ -101,7 +105,7 @@ public:
 
     void draw(cairo_t* cr, int scale, Clock::time_point now = Clock::now());
     // The last draw left a colour or ripple moving.
-    bool animating() const { return fx_.running() || velocity_ != 0; }
+    virtual bool animating() const { return fx_.running() || velocity_ != 0; }
     // Returns true when the page needs a redraw.
     bool hover(double x, double y);
     bool press(double x, double y, uint32_t button);
@@ -136,6 +140,8 @@ protected:
     virtual void columnHover(double, double) {}
     virtual void columnPress(double, double, uint32_t) {}
     virtual void columnRelease(double, double, uint32_t) {}
+    // A popup's own scrolling; true when the wheel was taken.
+    virtual bool columnWheel(double, double, double, bool) { return false; }
 
     std::string tr(const char* text) const;
     const Rect& popupBounds() const { return popupBounds_; }  // the window, for tooltips

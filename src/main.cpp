@@ -1539,11 +1539,12 @@ AudioConverterService& audioConverterService(App& app) {
     return *app.audioConverter;
 }
 
-// ImageConverter.qml: upscaleProbe runs on creation; the Real-ESRGAN binary
-// lives in the rice's scripts/realesrgan (Quickshell.shellPath).
+// ImageConverter.qml: upscaleProbe runs on creation. The Real-ESRGAN binary
+// was in the rice's scripts/realesrgan (Quickshell.shellPath); see
+// Paths::realesrganDir for where it is looked for now.
 ImageConverterService& imageConverterService(App& app) {
     if (!app.imageConverter) {
-        const std::filesystem::path dir = app.paths.configHome / "quickshell" / "ii" / "scripts" / "realesrgan";
+        const std::filesystem::path dir = app.paths.realesrganDir();
         app.imageConverter = std::make_unique<ImageConverterService>(dir.string());
         app.imageConverter->onChanged = [&app] { markSidebarRedraw(app); };
     }
@@ -3510,6 +3511,23 @@ const xdg_toplevel_listener kSettingsToplevelListener = {
 // created on demand.
 void configChanged(App& app);
 
+std::filesystem::path riceShellDir(const App& app);
+
+// Translation.allAvailableLanguages: the *.json names in the translations
+// and generated dirs, sorted and unique. Scanned each time the window opens.
+std::vector<std::string> availableLanguages(const App& app) {
+    std::vector<std::string> out;
+    for (const auto& dir : {app.paths.translationsDir(), app.paths.configHome / "illogical-impulse" / "translations"}) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (entry.path().extension() == ".json") out.push_back(entry.path().stem().string());
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 void createSettingsWindow(App& app, int page) {
     if (app.settings || !app.wmBase) return;
     auto win = std::make_unique<SettingsSurface>();
@@ -3520,7 +3538,8 @@ void createSettingsWindow(App& app, int page) {
         app.theme, app.renderer->textMeasurer(), app.config, &app.translation, app.systemInfo, app.paths.iconsDir(),
         app.paths.configFile(), std::filesystem::temp_directory_path() / "codenamemeep-icons",
         [icons](const std::string& name, int size) { return icons->iconPath(name, size); },
-        kdeLinkColor(app.paths.configHome / "kdeglobals")});
+        kdeLinkColor(app.paths.configHome / "kdeglobals"), riceShellDir(app), app.paths.configHome,
+        availableLanguages(app)});
     SettingsHost host;
     App* appPtr = &app;
     host.close = [appPtr] {
@@ -3541,6 +3560,7 @@ void createSettingsWindow(App& app, int page) {
         appPtr->pasteTarget = PasteTarget::Settings;
         requestPaste(*appPtr);
     };
+    host.run = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
     win->window = std::make_unique<SettingsWindow>(*win->env, std::move(host), page);
 
     win->surface = wl_compositor_create_surface(app.compositor);

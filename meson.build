@@ -207,9 +207,9 @@ notifications_dep = declare_dependency(
 )
 
 settings_lib = static_library('settings',
-  files('src/settings/settings.cpp', 'src/settings/about.cpp', 'src/settings/barpage.cpp',
-        'src/settings/form.cpp', 'src/settings/interfacepage.cpp'),
-  dependencies: [ui_dep, overlay_dep, xkbcommon],
+  files('src/settings/settings.cpp', 'src/settings/about.cpp', 'src/settings/form.cpp',
+        'src/settings/interfacepage.cpp', 'src/settings/pages.cpp'),
+  dependencies: [ui_dep, overlay_dep, sidebar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
 
@@ -262,6 +262,7 @@ executable('codenamemeep',
   'src/ui/shm.cpp',
   generated,
   dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
+  install: true,
 )
 
 foundation_test = executable('foundation-test',
@@ -293,7 +294,21 @@ install_data(
   'data/states.default.json',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )
-install_data('data/translations/en_US.json',
+install_data(
+  'data/translations/de_DE.json',
+  'data/translations/en_US.json',
+  'data/translations/es_MX.json',
+  'data/translations/fr_FR.json',
+  'data/translations/he_HE.json',
+  'data/translations/id_ID.json',
+  'data/translations/it_IT.json',
+  'data/translations/ja_JP.json',
+  'data/translations/pt_BR.json',
+  'data/translations/ru_RU.json',
+  'data/translations/tr_TR.json',
+  'data/translations/uk_UA.json',
+  'data/translations/vi_VN.json',
+  'data/translations/zh_CN.json',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'translations'),
 )
 

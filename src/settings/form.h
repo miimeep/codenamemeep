@@ -37,6 +37,12 @@ struct FormItem {
         Hint,        // a StyledText line (smallie, subtext) and an optional button on its right
         Notice,      // NoticeBox
         Label,       // ContentSubsectionLabel
+        Column,      // ColumnLayout (spacing 5)
+        Spacer,      // Item { Layout.fillWidth: true }
+        ComboBox,    // StyledComboBox (options: displayName/value; icon = buttonIcon)
+        Slider,      // ConfigSlider (XS StyledSlider)
+        Button,      // RippleButtonWithIcon
+        Custom,      // a page's own item (FormCustom)
     };
     Kind kind = Kind::Section;
     std::string icon;
@@ -60,6 +66,14 @@ struct FormItem {
     std::string buttonText;
     std::string buttonTooltip;
     std::function<std::string(const SettingsStore&)> url;
+    // Button: the action; `doneIcon`/`doneText` show for 1.5 s after it (copy buttons).
+    std::function<void()> action;
+    std::string doneIcon;
+    std::string doneText;
+    double radius = -1;    // Button: buttonRadius (rounding.small when negative)
+    bool notice = false;   // Button: the NoticeBox colours (primary container)
+    std::vector<double> stops;  // Slider: stopIndicatorValues
+    std::shared_ptr<struct FormCustom> custom;
     FormPredicate enabled;  // also disables the children
     FormPredicate visible;
     std::vector<FormItem> children;
@@ -75,6 +89,36 @@ struct FormItem {
     std::vector<std::pair<bool, bool>> ends;  // Selection: leftmost/rightmost on their line
     int focusIndex = -1;  // TextArea / Spin: index into FormPage's editors
 };
+
+class FormPage;
+
+// What a FormCustom item gets to work with.
+struct FormContext {
+    const SettingsEnv& env;
+    SettingsHost& host;
+    Effects& fx;
+    FxKey key;          // a range of 64 keys of its own
+    int hoveredPart;    // -1 when not hovered
+    int pressedPart;    // -1 when not pressed
+    double pressX;
+    double pressY;
+};
+
+// A page's one-off item (the Quick page's wallpaper row): laid out, drawn and
+// clicked through these.
+struct FormCustom {
+    virtual ~FormCustom() = default;
+    virtual double layout(FormItem& item, double x, double y, double width, const FormContext& ctx) = 0;
+    virtual void draw(cairo_t* cr, const FormItem& item, FormContext& ctx) = 0;
+    virtual int hit(const FormItem&, double, double) const { return -1; }
+    virtual void click(FormItem&, int, FormContext&) {}
+    virtual std::string tooltip(const FormItem&, int) const { return {}; }
+    virtual int timeoutMs(std::chrono::steady_clock::time_point) const { return -1; }
+    virtual bool tick(std::chrono::steady_clock::time_point) { return false; }
+};
+
+// StyledSwitch at `r` (its height sets the scale); `down` follows the row.
+void drawSettingsSwitch(cairo_t* cr, Effects& fx, FxKey key, const Rect& r, bool checked, bool down, const Theme& theme);
 
 // JavaScript's == for option values (false == 0, "1" == 1).
 bool looseEquals(const json& a, const json& b);
@@ -92,6 +136,13 @@ FormItem formPlainRow(std::vector<FormItem> children);
 FormItem formHint(std::string text);
 FormItem formNotice(std::string icon, std::string text);
 FormItem formLabel(std::string text);
+FormItem formColumn(std::vector<FormItem> children);
+FormItem formSpacer();
+FormItem formComboBox(std::string icon, std::string key, std::vector<FormOption> options);
+FormItem formSlider(std::string icon, std::string text, std::string key, double from, double to,
+                    std::vector<double> stops);
+FormItem formButton(std::string icon, std::string text, std::function<void()> action, std::string tooltip = {});
+FormItem formCustom(std::shared_ptr<FormCustom> custom);
 FormItem when(FormItem item, FormPredicate enabled);
 FormItem showIf(FormItem item, FormPredicate visible);
 FormItem notFilling(FormItem item);
@@ -108,6 +159,7 @@ public:
     int timeoutMs(Clock::time_point now) const override;
     bool tick(Clock::time_point now) override;
     bool textFocused() const override;
+    bool animating() const override;
 
     // For tests: the item under a point and the focused editor's text.
     const FormItem* itemAt(double x, double y) const;
@@ -120,11 +172,13 @@ protected:
     void columnHover(double x, double y) override;
     void columnPress(double x, double y, uint32_t button) override;
     void columnRelease(double x, double y, uint32_t button) override;
+    bool columnWheel(double x, double y, double dy, bool discrete) override;
 
 private:
+    void closeCombo();
     struct Hit {
         FormItem* item = nullptr;
-        int part = -1;  // Selection: option; Spin: 0 down, 1 up, 2 text; Hint: 0 button
+        int part = -1;  // Selection: option; Spin: 0 down, 1 up, 2 text; Hint: 0 button; ComboBox: 0, popup rows 100+
         bool operator==(const Hit& o) const { return item == o.item && part == o.part; }
     };
     struct Editor {
@@ -157,6 +211,21 @@ private:
     double pressY_ = -1;
     // SpinBox autoRepeat: after 300 ms, every 100 ms while an indicator is held.
     std::optional<Clock::time_point> repeatAt_;
+    // The open ComboBox popup (one at a time) and its list's scroll.
+    FormItem* combo_ = nullptr;
+    double comboScroll_ = 0;
+    Rect comboPopup_;
+    int comboHovered_ = -1;
+    int comboPressed_ = -1;
+    Clock::time_point comboChanged_{};
+    bool comboClosing_ = false;
+    // Buttons showing their "done" state until the time.
+    std::vector<std::pair<const FormItem*, Clock::time_point>> done_;
+    void layoutCombo();
+    void drawCombo(cairo_t* cr);
+    double sliderValue(const FormItem& item) const;
+    void setSliderAt(FormItem& item, double x);
+    FormContext context(const FormItem& item);
     mutable bool cursorDrawn_ = false;
 };
 

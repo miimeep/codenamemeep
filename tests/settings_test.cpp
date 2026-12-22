@@ -16,9 +16,9 @@
 #include "foundation/sysinfo.h"
 #include "overlay/appicons.h"
 #include "settings/about.h"
-#include "settings/barpage.h"
 #include "settings/form.h"
 #include "settings/interfacepage.h"
+#include "settings/pages.h"
 #include "settings/settings.h"
 
 using namespace codenamemeep;
@@ -136,7 +136,8 @@ struct Env {
                                "SUPPORT_URL='https://www.gentoo.org/support/'\n"
                                "BUG_REPORT_URL='https://bugs.gentoo.org/'\n")),
           env{theme, measurer, config, nullptr, info, fs::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
-              "/home/u/.config/illogical-impulse/config.json", "/tmp/cnm-test-settings-icons", {}, {}} {
+              "/home/u/.config/illogical-impulse/config.json", "/tmp/cnm-test-settings-icons", {}, {},
+              "/home/u/.config/quickshell/ii", "/home/u/.config", {"en_US", "ja_JP", "zh_CN"}} {
         config.root() = json::parse(R"({"windows": {"showTitlebar": true, "centerTitle": true}})");
         env.linkColor = {0.56, 0.79, 0.99, 1};
         host.close = [this] { ++closes; };
@@ -228,53 +229,6 @@ void testAboutLayout() {
 // The Bar page's Tray section (BarConfig.qml): the header as About's, then two
 // 40 px ConfigSwitch rows 4 apart; clicks write tray.invertPinnedItems /
 // tray.monochromeIcons through the host.
-void testBarPage() {
-    Env e;
-    std::vector<std::pair<std::string, bool>> writes;
-    e.host.setBool = [&](const std::string& key, bool value) {
-        writes.emplace_back(key, value);
-        e.config.set(key, value);
-    };
-    e.config.set("tray.invertPinnedItems", false);
-    e.config.set("tray.monochromeIcons", true);
-    SettingsWindow w(e.env, e.host, 2);
-    BarPage* page = dynamic_cast<BarPage*>(w.page());
-    CHECK(page != nullptr);
-    if (!page) return;
-    page->setViewport(w.layout(Clock::now()).page);
-    const std::vector<SettingsSection>& s = page->sections();
-    CHECK(s.size() == 1 && s[0].rows.size() == 2);
-    if (s.size() != 1 || s[0].rows.size() != 2) return;
-    CHECK(s[0].title == "Tray" && s[0].symbol == "shelf_auto_hide");
-    // Header as About's: icon 334,66 (hanging 2 px above the 24 px title row), title 363,68.
-    CHECK(s[0].headerIcon.x == 334 && s[0].headerIcon.y == 66);
-    CHECK(s[0].headerText.x == 363 && s[0].headerText.y == 68 && s[0].headerText.h == 24);
-    // Rows from 68 + 24 + 6, 44 apart, the column's 600 px wide.
-    CHECK_RECT(s[0].rows[0].rect, 334, 98, 600, 40);
-    CHECK_RECT(s[0].rows[1].rect, 334, 142, 600, 40);
-    CHECK_RECT(s[0].rows[0].toggle, 887, 106, 39, 24);
-    CHECK(s[0].rows[0].icon.x == 343 && s[0].rows[0].text.x == 371);
-    CHECK(s[0].rows[0].key == "tray.invertPinnedItems" && s[0].rows[1].key == "tray.monochromeIcons");
-    CHECK(s[0].rows[0].symbol == "keep" && s[0].rows[1].symbol == "colors");
-
-    // A click anywhere on the row flips it.
-    w.pointerMotion(500, 118);
-    w.press(500, 118, kSettingsLeftButton);
-    w.release(500, 118, kSettingsLeftButton);
-    CHECK(writes.size() == 1 && writes.back() == std::make_pair(std::string("tray.invertPinnedItems"), true));
-    CHECK(e.config.getBool("tray.invertPinnedItems", false));
-    w.press(900, 160, kSettingsLeftButton);
-    w.release(900, 160, kSettingsLeftButton);
-    CHECK(writes.size() == 2 && writes.back() == std::make_pair(std::string("tray.monochromeIcons"), false));
-    // Released off the row: no click.
-    w.press(500, 118, kSettingsLeftButton);
-    w.release(500, 300, kSettingsLeftButton);
-    CHECK(writes.size() == 2);
-    // Right clicks do nothing.
-    w.press(500, 118, kSettingsRightButton);
-    w.release(500, 118, kSettingsRightButton);
-    CHECK(writes.size() == 2);
-}
 
 void testCollapsed() {
     Env e;
@@ -554,7 +508,274 @@ void testInterfacePage() {
     cairo_surface_destroy(surface);
 }
 
+// The form pages: build, lay out, draw, and their page-specific writes.
+struct FormEnv : Env {
+    std::vector<std::string> writes;
+    std::vector<std::vector<std::string>> runs;
+    FormEnv() {
+        host.setValue = [this](const std::string& key, const json& value) {
+            config.set(key, value);
+            writes.push_back(key + "=" + value.dump());
+        };
+        host.setBool = [this](const std::string& key, bool value) { host.setValue(key, value); };
+        host.run = [this](const std::vector<std::string>& argv) { runs.push_back(argv); };
+    }
+};
+
+void click(SettingsPage& page, double x, double y) {
+    page.motion(x, y);
+    page.press(x, y, kSettingsLeftButton);
+    page.release(x, y, kSettingsLeftButton);
+}
+
+void click(SettingsPage& page, const Rect& r) { click(page, r.cx(), r.cy()); }
+
+const FormItem* findKind(const std::vector<FormItem>& items, FormItem::Kind kind) {
+    for (const FormItem& item : items) {
+        if (item.kind == kind && item.shown) return &item;
+        if (const FormItem* found = findKind(item.children, kind)) return found;
+    }
+    return nullptr;
+}
+
+void drawPage(SettingsPage& page) {
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1100, 3000);
+    cairo_t* cr = cairo_create(surface);
+    page.draw(cr, 1);
+    CHECK(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+}
+
+// Sections stack without overlapping and every shown item has a size.
+void checkStacked(const std::vector<FormItem>& items) {
+    for (size_t i = 1; i < items.size(); ++i) {
+        if (items[i].shown && items[i - 1].shown) CHECK(items[i].rect.y >= items[i - 1].rect.bottom());
+    }
+}
+
+void testFormPages() {
+    for (int index : {0, 1, 2, 3, 5, 6}) {
+        FormEnv e;
+        std::unique_ptr<SettingsPage> base = makeFormPage(index, e.env, e.host);
+        auto* page = dynamic_cast<FormPage*>(base.get());
+        CHECK(page != nullptr);
+        if (!page) continue;
+        page->setViewport({100, 50, 900, 20000});
+        checkStacked(page->items());
+        drawPage(*page);
+    }
+    FormEnv other;
+    CHECK(makeFormPage(4, other.env, other.host) == nullptr);  // Interface has its own file
+}
+
+void testBarFormPage() {
+    FormEnv e;
+    e.config.set("tray.invertPinnedItems", false);
+    SettingsWindow w(e.env, e.host, 2);
+    auto* page = dynamic_cast<FormPage*>(w.page());
+    CHECK(page != nullptr);
+    if (!page) return;
+    page->setViewport({100, 50, 900, 20000});
+    const std::vector<FormItem>& items = page->items();
+    CHECK(items.size() == 7);
+    CHECK(items[2].text == "Tray" && items[2].icon == "shelf_auto_hide");
+
+    const FormItem* tray = findItem(items, "tray.invertPinnedItems");
+    CHECK(tray && tray->rect.h == 40);
+    click(*page, tray->rect);
+    CHECK(e.config.getBool("tray.invertPinnedItems"));
+
+    // Bar position: one selection over two bools.
+    const FormItem* position = findItem(items, "bar.bottom");
+    CHECK(position && position->cells.size() == 4);
+    click(*page, position->cells[3]);  // Right: bottom | vertical
+    CHECK(e.config.getBool("bar.bottom") && e.config.getBool("bar.vertical"));
+    CHECK(position->current(e.config) == 3);
+    click(*page, position->cells[1]);  // Left
+    CHECK(!e.config.getBool("bar.bottom") && e.config.getBool("bar.vertical"));
+
+    // The Automatically hide subsection stays at its implicit width beside the filling one.
+    const FormItem* autoHide = findItem(items, "bar.autoHide.enable");
+    CHECK(autoHide && autoHide->rect.right() <= items[1].rect.right() + 0.5);
+    CHECK(autoHide->rect.x > position->rect.right());
+    click(*page, autoHide->cells[1]);
+    CHECK(e.config.getBool("bar.autoHide.enable"));
+
+    // Number style: compared and written as JSON text.
+    const FormItem* numbers = findItem(items, "bar.workspaces.numberMap");
+    CHECK(numbers && numbers->cells.size() == 3);
+    click(*page, numbers->cells[2]);
+    const json* map = e.config.find("bar.workspaces.numberMap");
+    CHECK(map && map->is_array() && map->size() == 20 && (*map)[3] == "IV");
+    click(*page, numbers->cells[0]);
+    CHECK(e.config.find("bar.workspaces.numberMap")->empty());
+}
+
+void testGeneralPage() {
+    FormEnv e;
+    e.config.set("audio.protection.enable", false);
+    std::unique_ptr<SettingsPage> page = makeFormPage(1, e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    const std::vector<FormItem>& items = form->items();
+    CHECK(items.size() == 7 && items[2].text == "Language");
+
+    // Disabled while protection is off.
+    const FormItem* maxAllowed = findItem(items, "audio.protection.maxAllowed");
+    CHECK(maxAllowed && !maxAllowed->active);
+
+    // The language combo: 40 px, a popup under it, the option written on release.
+    const FormItem* combo = findItem(items, "language.ui");
+    CHECK(combo && combo->kind == FormItem::Kind::ComboBox && combo->rect.h == 40);
+    CHECK(combo->options.size() == 4 && combo->options[2].value == "ja_JP");
+    click(*form, combo->rect);
+    CHECK(form->animating());
+    const double rowY = combo->rect.bottom() + 4 + 8 + 2 * 42 + 20;  // the third row
+    click(*form, combo->rect.cx(), rowY);
+    CHECK(e.config.getString("language.ui") == "ja_JP");
+
+    // The weeb policy sits in a column inside a row.
+    const FormItem* weeb = findItem(items, "policies.weeb");
+    CHECK(weeb && weeb->cells.size() == 3);
+    click(*form, weeb->cells[1]);
+    CHECK(e.config.getInt("policies.weeb") == 1);
+
+    // Time format: written, and hyprlock.conf switched in the config dir.
+    const FormItem* format = findItem(items, "time.format");
+    click(*form, format->cells[1]);
+    CHECK(e.config.getString("time.format") == "h:mm ap");
+    CHECK(e.runs.size() == 1 && e.runs[0].size() == 3 &&
+          e.runs[0][2].find("/home/u/.config/hypr/hyprlock.conf") != std::string::npos &&
+          e.runs[0][2].find("TIME12/") != std::string::npos);
+
+    // Battery's "at" spin box follows automatic suspend.
+    const FormItem* at = findItem(items, "battery.suspend");
+    CHECK(at && !at->active);
+    // The row hugs its switch and spin box (Layout.fillWidth: false).
+    CHECK(at->control.right() < items[1].rect.right() - 150);
+    click(*form, findItem(items, "battery.automaticSuspend")->rect);
+    form->setViewport({100, 50, 900, 20000});
+    CHECK(findItem(form->items(), "battery.suspend")->active);
+}
+
+void testQuickPage() {
+    FormEnv e;
+    e.config.set("policies.weeb", 1);
+    std::unique_ptr<SettingsPage> page = makeFormPage(0, e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    const std::vector<FormItem>& items = form->items();
+    CHECK(items.size() == 3 && items[2].kind == FormItem::Kind::Notice);
+    const FormItem* row = findKind(items, FormItem::Kind::Custom);
+    CHECK(row && row->rect.h == 200);
+    // Konachan, osu!, Choose file stacked 40 apart beside the 340 px preview.
+    const double bx = row->rect.x + 345 + 20;
+    click(*form, bx, row->rect.y + 17);
+    click(*form, bx, row->rect.y + 57);
+    click(*form, bx, row->rect.y + 97);
+    CHECK(e.runs.size() == 3);
+    CHECK(e.runs[0].back().find("random_konachan_wall.sh") != std::string::npos);
+    CHECK(e.runs[1].back().find("random_osu_wall.sh") != std::string::npos);
+    CHECK(e.runs[2].size() == 1 && e.runs[2][0] == "/home/u/.config/quickshell/ii/scripts/colors/switchwall.sh");
+    // Dark: the right half of the rest.
+    click(*form, row->rect.right() - 20, row->rect.y + 180);
+    CHECK(e.runs.size() == 4 && e.runs[3].back().find("--mode dark --noswitch") != std::string::npos);
+    // The palette runs switchwall --noswitch after writing.
+    const FormItem* palette = findItem(items, "appearance.palette.type");
+    click(*form, palette->cells[5]);
+    CHECK(e.config.getString("appearance.palette.type") == "scheme-monochrome");
+    CHECK(e.runs.size() == 5 && e.runs[4].back().find("switchwall.sh --noswitch") != std::string::npos);
+    // Without the weeb policy the random buttons go.
+    e.config.set("policies.weeb", 0);
+    form->setViewport({100, 50, 900, 20000});
+    click(*form, bx, row->rect.y + 17);
+    CHECK(e.runs.size() == 6 && e.runs[5].size() == 1);  // Choose file is first now
+
+    // Copy path: copies the config file and shows "Path copied" for 1.5 s.
+    const FormItem* copy = findKind(items[2].children, FormItem::Kind::Button);
+    CHECK(copy && copy->rect.right() <= items[2].rect.right() - 8 + 0.5);
+    click(*form, copy->rect);
+    CHECK(e.copied.size() == 1 && e.copied[0] == "/home/u/.config/illogical-impulse/config.json");
+    const int t = form->timeoutMs(Clock::now());
+    CHECK(t > 1400 && t <= 1500);
+    CHECK(!form->tick(Clock::now()));
+    CHECK(form->tick(Clock::now() + std::chrono::milliseconds(1600)));
+}
+
+void testBackgroundPage() {
+    FormEnv e;
+    e.config.root() = json::parse(R"({"background": {"widgets": {"clock": {"style": "digital", "styleLocked": "cookie",
+        "showOnlyWhenLocked": false, "digital": {"font": {"weight": 350}}, "cookie": {"dialNumberStyle": "full",
+        "hourMarks": true, "timeIndicators": true}}}}})");
+    std::unique_ptr<SettingsPage> page = makeFormPage(3, e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    const std::vector<FormItem>& items = form->items();
+    CHECK(items.size() == 3 && items[2].text == "Widget: Weather");
+    // Both clock styles present: digital and cookie settings shown.
+    CHECK(findText(items, "Digital clock settings") && findText(items, "Cookie clock settings"));
+    const FormItem* weight = findItem(items, "background.widgets.clock.digital.font.weight");
+    CHECK(weight && weight->kind == FormItem::Kind::Slider && near(weight->label.w, 120));
+    // Pressing a slider sets the value under the pointer; dragging follows.
+    const Rect c = weight->control;
+    form->press(c.x + c.w / 2, c.cy(), kSettingsLeftButton);
+    const double mid = e.config.getDouble("background.widgets.clock.digital.font.weight");
+    CHECK(mid > 400 && mid < 600);
+    form->motion(c.right() + 50, c.cy());
+    CHECK(near(e.config.getDouble("background.widgets.clock.digital.font.weight"), 1000));
+    form->release(c.right() + 50, c.cy(), kSettingsLeftButton);
+    // The dial style turns hour marks off unless dots/full, and digits off for numbers.
+    const FormItem* dial = findItem(items, "background.widgets.clock.cookie.dialNumberStyle");
+    CHECK(dial && dial->cells.size() == 4);
+    click(*form, dial->cells[3]);
+    CHECK(e.config.getString("background.widgets.clock.cookie.dialNumberStyle") == "numbers");
+    CHECK(!e.config.getBool("background.widgets.clock.cookie.hourMarks"));
+    CHECK(!e.config.getBool("background.widgets.clock.cookie.timeIndicators"));
+    // Only when locked hides the unlocked style, and digital settings with it.
+    click(*form, findItem(items, "background.widgets.clock.showOnlyWhenLocked")->rect);
+    form->setViewport({100, 50, 900, 20000});
+    CHECK(!findText(form->items(), "Digital clock settings"));
+    CHECK(!findText(form->items(), "Clock style") && findText(form->items(), "Clock style (locked)"));
+}
+
+void testServicesAdvancedPages() {
+    FormEnv e;
+    std::unique_ptr<SettingsPage> services = makeFormPage(5, e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(services.get());
+    form->setViewport({100, 50, 900, 20000});
+    CHECK(form->items().size() == 6 && form->items()[0].text == "Music Recognition");
+    const FormItem* action = findItem(form->items(), "search.prefix.action");
+    const FormItem* emojis = findItem(form->items(), "search.prefix.emojis");
+    CHECK(action && emojis && near(action->rect.w, emojis->rect.w) && near(action->rect.y, emojis->rect.y));
+
+    std::unique_ptr<SettingsPage> advanced = makeFormPage(6, e.env, e.host);
+    auto* adv = dynamic_cast<FormPage*>(advanced.get());
+    adv->setViewport({100, 50, 900, 20000});
+    e.config.set("appearance.wallpaperTheming.terminalGenerationProps.harmony", 0.4);
+    const FormItem* harmony = findItem(adv->items(), "appearance.wallpaperTheming.terminalGenerationProps.harmony");
+    CHECK(harmony && harmony->factor == 100);
+    click(*adv, harmony->control.right() - 5, harmony->control.cy());
+    CHECK(near(e.config.getDouble("appearance.wallpaperTheming.terminalGenerationProps.harmony"), 0.5));
+}
+
+void dumpItems(const std::vector<FormItem>& items, int depth) {
+    for (const FormItem& i : items) {
+        if (!i.shown) continue;
+        std::cerr << std::string(depth * 2, ' ') << static_cast<int>(i.kind) << " " << i.text << i.key << " " << i.rect.x
+                  << "," << i.rect.y << " " << i.rect.w << "x" << i.rect.h << "\n";
+        dumpItems(i.children, depth + 1);
+    }
+}
+
 void testRender() {
+    if (const char* dump = std::getenv("FORM_DUMP")) {
+        FormEnv e;
+        auto page = makeFormPage(std::atoi(dump), e.env, e.host);
+        if (!page) page = makeInterfacePage(e.env, e.host);
+        page->setViewport({0, 0, 900, 20000});
+        dumpItems(dynamic_cast<FormPage*>(page.get())->items(), 0);
+    }
     Env e;
     // Optional visual check with a real theme and icon theme.
     std::unique_ptr<AppIconResolver> icons;
@@ -600,7 +821,12 @@ int main() {
     testPages();
     testExpandedLayout();
     testAboutLayout();
-    testBarPage();
+    testFormPages();
+    testBarFormPage();
+    testGeneralPage();
+    testQuickPage();
+    testBackgroundPage();
+    testServicesAdvancedPages();
     testCollapsed();
     testInput();
     testAboutInput();

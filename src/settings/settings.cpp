@@ -12,7 +12,7 @@
 #include "foundation/i18n.h"
 #include "overlay/appicons.h"
 #include "settings/about.h"
-#include "settings/barpage.h"
+#include "settings/pages.h"
 #include "settings/interfacepage.h"
 #include "overlay/util.h"
 #include "sidebar/converter.h"  // qtCenterOffset, qtSymbolWidth
@@ -83,11 +83,9 @@ std::string lower(std::string s) {
 }
 
 std::unique_ptr<SettingsPage> makePage(int index, const SettingsEnv& env, SettingsHost& host) {
-    // About and the Bar page's Tray section so far; the other pages' bodies come later.
-    if (index == 2) return std::make_unique<BarPage>(env, host);
     if (index == 4) return makeInterfacePage(env, host);
     if (index == 7) return std::make_unique<AboutPage>(env, host);
-    return nullptr;
+    return makeFormPage(index, env, host);
 }
 
 }  // namespace
@@ -259,6 +257,7 @@ bool SettingsPage::release(double x, double y, uint32_t button) {
 
 bool SettingsPage::wheel(double x, double y, double dy, bool discrete) {
     if (!viewport_.contains(x, y)) return false;
+    if (columnWheel(x, y, dy, discrete)) return true;
     const double before = contentY_;
     if (discrete) {
         const Clock::time_point now = Clock::now();

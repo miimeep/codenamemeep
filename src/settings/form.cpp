@@ -8,8 +8,8 @@
 #include <cmath>
 
 #include "overlay/util.h"       // cell, textHeight, drawToolTip
-#include "settings/barpage.h"   // drawSettingsSwitch
 #include "sidebar/converter.h"  // qtCenterOffset, qtSymbolWidth
+#include "sidebar/convwidgets.h"  // drawXsSlider
 
 namespace codenamemeep {
 
@@ -89,9 +89,53 @@ std::string numberText(double v) {
     return buf;
 }
 
+// QtQuick Text with WordWrap: line i's baseline at i * the (ceiled) line
+// height, so n lines are n * lineHeight tall (Pango's own spacing differs
+// by a pixel over a few lines).
+double qtWrappedHeight(const TextMeasurer& m, const std::string& text, const TextStyle& style, double width) {
+    const double one = m.measureWrapped("Abc", style, 1e6, false, true).height;
+    const double all = m.measureWrapped(text, style, width, false, true).height;
+    const double lines = one > 0 ? std::max(1.0, std::round(all / one)) : 1;
+    return lines * m.lineHeight(style);
+}
+
+void drawWrappedOnQtBaselines(cairo_t* cr, const TextMeasurer& m, const std::string& text, const TextStyle& style,
+                              const Rect& box, const Color& color) {
+    PangoLayout* layout = makeWrappedLayout(cr, text, style, box.w);
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
+    setColor(cr, color);
+    const double ascent = m.ascent(style);
+    const double step = m.lineHeight(style);
+    PangoLayoutIter* iter = pango_layout_get_iter(layout);
+    int i = 0;
+    do {
+        PangoLayoutLine* line = pango_layout_iter_get_line_readonly(iter);
+        PangoRectangle logical;
+        pango_layout_iter_get_line_extents(iter, nullptr, &logical);
+        cairo_move_to(cr, box.x + logical.x / static_cast<double>(PANGO_SCALE), std::round(box.y + ascent + i * step));
+        pango_cairo_show_layout_line(cr, line);
+        ++i;
+    } while (pango_layout_iter_next_line(iter));
+    pango_layout_iter_free(iter);
+    g_object_unref(layout);
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ builders
+
+void drawSettingsSwitch(cairo_t* cr, Effects& fx, FxKey key, const Rect& r, bool checked, bool down, const Theme& theme) {
+    const double scale = r.h / 32;
+    const AnimationSpec& fast = theme.animation.elementMoveFast;
+    const Color track = fx.color(key, theme.color(checked ? "colPrimary" : "colSurfaceContainerHighest"), fast);
+    const Color border = fx.color(key + 1, checked ? theme.color("colPrimary") : theme.m3("m3outline"), fast);
+    fillRounded(cr, r, r.h / 2, track);
+    strokeInside(cr, r, r.h / 2, 2 * scale, border);
+    const double size = fx.value(key + 2, (down ? 28 : checked ? 24 : 16) * scale, theme.animation.elementMoveSmall);
+    const double margin = fx.value(key + 3, (checked ? (down ? 22 : 24) : (down ? 2 : 8)) * scale, theme.animation.elementMoveSmall);
+    fillRounded(cr, {r.x + margin, r.y + (r.h - size) / 2, size, size}, size / 2,
+                fx.color(key + 4, checked ? theme.m3("m3onPrimary") : theme.m3("m3outline"), fast));
+}
 
 FormItem formSection(std::string icon, std::string title, std::vector<FormItem> children) {
     FormItem item;
@@ -186,6 +230,59 @@ FormItem formLabel(std::string text) {
     FormItem item;
     item.kind = FormItem::Kind::Label;
     item.text = std::move(text);
+    return item;
+}
+
+FormItem formColumn(std::vector<FormItem> children) {
+    FormItem item;
+    item.kind = FormItem::Kind::Column;
+    item.children = std::move(children);
+    return item;
+}
+
+FormItem formSpacer() {
+    FormItem item;
+    item.kind = FormItem::Kind::Spacer;
+    return item;
+}
+
+FormItem formComboBox(std::string icon, std::string key, std::vector<FormOption> options) {
+    FormItem item;
+    item.kind = FormItem::Kind::ComboBox;
+    item.buttonIcon = std::move(icon);
+    item.key = std::move(key);
+    item.options = std::move(options);
+    return item;
+}
+
+FormItem formSlider(std::string icon, std::string text, std::string key, double from, double to,
+                    std::vector<double> stops) {
+    FormItem item;
+    item.kind = FormItem::Kind::Slider;
+    item.icon = std::move(icon);
+    item.text = std::move(text);
+    item.key = std::move(key);
+    item.from = from;
+    item.to = to;
+    item.stops = std::move(stops);
+    return item;
+}
+
+FormItem formButton(std::string icon, std::string text, std::function<void()> action, std::string tooltip) {
+    FormItem item;
+    item.kind = FormItem::Kind::Button;
+    item.buttonIcon = std::move(icon);
+    item.buttonText = std::move(text);
+    item.action = std::move(action);
+    item.tooltip = std::move(tooltip);
+    item.fillWidth = false;
+    return item;
+}
+
+FormItem formCustom(std::shared_ptr<FormCustom> custom) {
+    FormItem item;
+    item.kind = FormItem::Kind::Custom;
+    item.custom = std::move(custom);
     return item;
 }
 
@@ -299,6 +396,46 @@ double FormPage::implicitWidth(const FormItem& item) const {
             if (item.kind == FormItem::Kind::Row && n > 1) w += kRowSpacing * (n - 1);
             return w;
         }
+        case FormItem::Kind::Selection: {
+            // A Flow with no width of its own lays its buttons out in one line.
+            const TextStyle symbol = materialSymbol(theme, theme.pixelSize.larger, 0);
+            double w = 0;
+            for (const FormOption& opt : item.options) {
+                double cw = opt.label.empty() ? 0 : cell(m.naturalWidth(opt.label, labelStyle(opt.label)));
+                if (!opt.icon.empty()) cw += cell(qtSymbolWidth(m, opt.icon, symbol)) + (opt.label.empty() ? 0 : 4);
+                w += cw + 2 * kChipPadX;
+            }
+            if (item.options.size() > 1) w += kFlowSpacing * (item.options.size() - 1);
+            return w;
+        }
+        case FormItem::Kind::Subsection:
+        case FormItem::Kind::Column: {
+            double w = 0;
+            if (item.kind == FormItem::Kind::Subsection) {
+                if (!item.text.empty()) w = 2 + cell(m.naturalWidth(item.text, labelStyle(item.text)));
+                if (!item.tooltip.empty()) {
+                    w += (item.text.empty() ? 0 : kLayoutSpacing) +
+                         cell(qtSymbolWidth(m, "info", materialSymbol(theme, theme.pixelSize.large, 0)));
+                }
+            }
+            for (const FormItem& child : item.children) {
+                if (child.visible && !child.visible(env_.config)) continue;
+                double cw = implicitWidth(child);
+                if (child.kind == FormItem::Kind::Spin || child.kind == FormItem::Kind::Slider) cw += 2 * kSpinMargin;
+                w = std::max(w, cw);
+            }
+            return w;
+        }
+        case FormItem::Kind::Label:
+            return 2 + cell(m.naturalWidth(item.text, labelStyle(item.text)));
+        case FormItem::Kind::Button: {
+            const TextStyle symbol = materialSymbol(theme, theme.pixelSize.larger, 1);
+            const std::string& icon = item.buttonIcon;
+            const std::string& text = item.buttonText;
+            double w = 2 * kHintButtonPad + cell(qtSymbolWidth(m, icon, symbol));
+            if (!text.empty()) w += kLayoutSpacing + cell(m.naturalWidth(text, labelStyle(text)));
+            return w;
+        }
         default:
             return 0;
     }
@@ -312,7 +449,7 @@ double FormPage::layoutChildren(std::vector<FormItem>& items, double x, double y
         item.shown = !item.visible || item.visible(env_.config);
         if (!item.shown) continue;
         if (any) top += spacing;
-        if (item.kind == FormItem::Kind::Spin) {
+        if (item.kind == FormItem::Kind::Spin || item.kind == FormItem::Kind::Slider) {
             top += layoutItem(item, x + kSpinMargin, top, width - 2 * kSpinMargin, active);  // Layout margins
         } else {
             top += layoutItem(item, x, top, width, active);
@@ -342,34 +479,45 @@ void FormPage::layoutRow(FormItem& row, double x, double y, double width, bool a
         double total = kRowSpacing * (kids.size() - 1);
         int fill = 0;
         for (FormItem* k : kids) {
-            double w = k->kind == FormItem::Kind::TextArea ? 0 : implicitWidth(*k);
-            if (k->kind == FormItem::Kind::Spin) w += 2 * kSpinMargin;
+            double w = k->kind == FormItem::Kind::TextArea || k->kind == FormItem::Kind::ComboBox ? 0 : implicitWidth(*k);
+            if (k->kind == FormItem::Kind::Spin || k->kind == FormItem::Kind::Slider) w += 2 * kSpinMargin;
             widths.push_back(w);
             total += w;
             if (k->fillWidth) ++fill;
         }
+        // Qt's grid engine grows them in proportion to their preferred
+        // (implicit) widths; equally when those are all zero.
         const double extra = width - total;
+        double preferred = 0;
         for (size_t i = 0; i < kids.size(); ++i) {
-            if (kids[i]->fillWidth && fill > 0) widths[i] += extra / fill;
+            if (kids[i]->fillWidth) preferred += widths[i];
+        }
+        for (size_t i = 0; i < kids.size(); ++i) {
+            if (!kids[i]->fillWidth || fill == 0) continue;
+            widths[i] += preferred > 0 ? extra * widths[i] / preferred : extra / fill;
         }
     }
     double cx = x;
+    std::vector<double> heights(kids.size());
     for (size_t i = 0; i < kids.size(); ++i) {
         double w = widths[i];
         double ix = cx;
         // Layout margins (ConfigSpinBox) only count inside a RowLayout.
-        if (row.kind == FormItem::Kind::Row && kids[i]->kind == FormItem::Kind::Spin) {
+        if (row.kind == FormItem::Kind::Row &&
+            (kids[i]->kind == FormItem::Kind::Spin || kids[i]->kind == FormItem::Kind::Slider)) {
             ix += kSpinMargin;
             w -= 2 * kSpinMargin;
         }
         const double h = layoutItem(*kids[i], ix, y, w, active);
+        heights[i] = h;  // with its top margin (a subsection's), as the layout cell
         kids[i]->rect.x = ix;
         height = std::max(height, h);
         cx += widths[i] + (row.kind == FormItem::Kind::Row ? kRowSpacing : 0);
     }
     // RowLayout centres its children vertically (AlignVCenter by default).
-    for (FormItem* k : kids) {
-        const double dy = qtCenterOffset(height, k->rect.h);
+    for (size_t i = 0; i < kids.size(); ++i) {
+        FormItem* k = kids[i];
+        const double dy = qtCenterOffset(height, heights[i]);
         if (dy == 0) continue;
         const double ix = k->rect.x;
         layoutItem(*k, ix, y + dy, k->rect.w, active);
@@ -512,7 +660,10 @@ double FormPage::layoutItem(FormItem& item, double x, double y, double width, bo
         case FormItem::Kind::Row:
         case FormItem::Kind::PlainRow: {
             double h = 0;
-            layoutRow(item, x, y, width, item.active, h);
+            // A ConfigRow with Layout.fillWidth: false keeps its implicit width.
+            const double w = item.kind == FormItem::Kind::Row && !item.fillWidth ? std::min(width, implicitWidth(item)) : width;
+            layoutRow(item, x, y, w, item.active, h);
+            item.rect.w = w;
             item.rect.h = h;
             break;
         }
@@ -541,16 +692,80 @@ double FormPage::layoutItem(FormItem& item, double x, double y, double width, bo
             const double sh = textHeight(m, symbol);
             const double textX = x + 8 + cell(sw) + 8;
             const double textW = x + width - 8 - textX;
-            const double th = m.measureWrapped(item.text, labelStyle(item.text), textW, false, true).height;
+            const double th = qtWrappedHeight(m, item.text, labelStyle(item.text), textW);
             item.icon1 = {x + 8, y + 8, sw, sh};
             item.label = {textX, y + 8, textW, th};
-            item.rect.h = std::max(sh, th) + 16;
+            double inner = th;
+            if (!item.children.empty()) {
+                // buttonRow: a RowLayout under the text, 4 px apart.
+                FormItem row = formRow(false, {});
+                double rowH = 0;
+                std::vector<FormItem> kids = std::move(item.children);
+                row.children = std::move(kids);
+                layoutRow(row, textX, y + 8 + th + 4, textW, item.active, rowH);
+                item.children = std::move(row.children);
+                inner = th + 4 + rowH;
+            }
+            item.rect.h = std::max(sh, inner) + 16;
             break;
         }
         case FormItem::Kind::Label: {
             const TextStyle style = labelStyle(item.text);
             item.label = {x + 2, y, m.naturalWidth(item.text, style), textHeight(m, style)};
             item.rect.h = item.label.h;
+            break;
+        }
+        case FormItem::Kind::Column:
+            item.rect.h = layoutChildren(item.children, x, y, width, kLayoutSpacing, item.active);
+            break;
+        case FormItem::Kind::Spacer:
+            break;
+        case FormItem::Kind::ComboBox: {
+            // StyledComboBox: 40 px, the icon and text 16 px in, the arrow 16 px from the right.
+            item.rect.h = 40;
+            const TextStyle symbol = materialSymbol(theme, theme.pixelSize.larger, 0);
+            const double sh = textHeight(m, symbol);
+            double cx = x + 16;
+            if (!item.buttonIcon.empty()) {
+                const double sw = qtSymbolWidth(m, item.buttonIcon, symbol);
+                item.icon1 = {cx, y + qtCenterOffset(40, sh), sw, sh};
+                cx += cell(sw) + 8;
+            }
+            const double th = textHeight(m, labelStyle("Abc"));
+            const double aw = qtSymbolWidth(m, "keyboard_arrow_down", symbol);
+            item.control = {x + width - aw - 16, y + std::round(20 - sh / 2), aw, sh};
+            item.label = {cx, y + qtCenterOffset(40, th), x + width - 16 - cx, th};
+            break;
+        }
+        case FormItem::Kind::Slider: {
+            // ConfigSlider: icon, a 120 px label, then the XS slider filling the row.
+            const TextStyle style = labelStyle(item.text);
+            const double th = textHeight(m, style);
+            const double h = std::max(kXsSliderHeight, th);
+            double cx = x;
+            if (!item.icon.empty()) {
+                const TextStyle symbol = materialSymbol(theme, theme.pixelSize.larger, 0);
+                const double sw = qtSymbolWidth(m, item.icon, symbol);
+                const double sh = textHeight(m, symbol);
+                item.icon1 = {cx, y + qtCenterOffset(h, sh), sw, sh};
+                cx += cell(sw) + 10;
+            }
+            item.label = {cx, y + qtCenterOffset(h, th), 120, th};
+            cx += 120 + 10;
+            item.control = {cx, y + qtCenterOffset(h, kXsSliderHeight), x + width - cx, kXsSliderHeight};
+            item.rect.h = h;
+            break;
+        }
+        case FormItem::Kind::Button: {
+            item.rect.h = kHintButtonHeight;
+            item.control = item.rect;
+            const bool fill = item.fillWidth;
+            if (!fill) item.control.w = item.rect.w = implicitWidth(item);
+            break;
+        }
+        case FormItem::Kind::Custom: {
+            const FormContext ctx = context(item);
+            item.rect.h = item.custom->layout(item, x, y, width, ctx);
             break;
         }
     }
@@ -804,12 +1019,79 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
             const Color fg = theme.color("colOnPrimaryContainer");
             drawTextOnQtBaseline(cr, m, item.icon.empty() ? "info" : item.icon, materialSymbol(theme, theme.pixelSize.huge, 0),
                                  item.icon1, fg);
-            PangoLayout* layout = makeWrappedLayout(cr, item.text, labelStyle(item.text), item.label.w);
-            pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
-            cairo_move_to(cr, item.label.x, item.label.y);
-            setColor(cr, fg);
-            pango_cairo_show_layout(cr, layout);
-            g_object_unref(layout);
+            drawWrappedOnQtBaselines(cr, m, item.text, labelStyle(item.text), item.label, fg);
+            for (const FormItem& child : item.children) {
+                if (child.shown) drawItem(cr, child);
+            }
+            break;
+        }
+        case FormItem::Kind::Column:
+            for (const FormItem& child : item.children) {
+                if (child.shown) drawItem(cr, child);
+            }
+            break;
+        case FormItem::Kind::Spacer:
+            break;
+        case FormItem::Kind::ComboBox: {
+            const bool open = combo_ == &item && !comboClosing_;
+            const Color bg = isPressed && !open ? theme.color("colSecondaryContainerActive")
+                             : isHovered        ? theme.color("colSecondaryContainerHover")
+                                                : theme.color("colSecondaryContainer");
+            fillRounded(cr, item.rect, item.rect.h / 2, fx_.color(key, bg, theme.animation.elementMoveFast));
+            if (!item.buttonIcon.empty()) drawIcon(cr, item.buttonIcon, theme.pixelSize.larger, 0, item.icon1, onSecondary);
+            const json* value = env_.config.find(item.key);
+            std::string text = item.options.empty() ? std::string() : item.options[0].label;
+            for (const FormOption& opt : item.options) {
+                if (value && *value == opt.value) text = opt.label;
+            }
+            drawTextOnQtBaseline(cr, m, text, labelStyle(text), item.label, onSecondary);
+            // The arrow turns while the popup is open (elementMoveFast).
+            const double turn = fx_.value(key + 1, open ? 180 : 0, theme.animation.elementMoveFast);
+            drawSymbol(cr, "keyboard_arrow_down", theme, theme.pixelSize.larger, item.control, onSecondary, turn);
+            break;
+        }
+        case FormItem::Kind::Slider: {
+            if (!item.icon.empty()) drawIcon(cr, item.icon, theme.pixelSize.larger, 0, item.icon1, onSecondary);
+            drawTextOnQtBaseline(cr, m, item.text, labelStyle(item.text), item.label, onSecondary);
+            const double span = item.to - item.from;
+            const double pos = span != 0 ? std::clamp((sliderValue(item) - item.from) / span, 0.0, 1.0) : 0;
+            std::vector<double> stops;
+            for (double v : item.stops) stops.push_back(span != 0 ? (v - item.from) / span : 0);
+            drawXsSlider(cr, theme, item.control, pos, isPressed, stops);
+            break;
+        }
+        case FormItem::Kind::Button: {
+            const Rect& b = item.control;
+            const double radius = item.radius >= 0 ? item.radius : theme.rounding.small;
+            const Color rest = item.notice ? withAlpha(theme.color("colPrimaryContainer"), 0) : theme.color("colLayer2");
+            const Color hover = item.notice ? theme.color("colPrimaryContainerHover") : theme.color("colLayer1Hover");
+            const Color ripple = item.notice ? theme.color("colPrimaryContainerActive") : theme.color("colLayer1Active");
+            cairo_push_group(cr);
+            fx_.rippleButton(cr, key, b, radius, rest, isHovered ? hover : rest, ripple, isPressed, pressX_, pressY_, theme);
+            bool done = false;
+            for (const auto& d : done_) done = done || d.first == &item;
+            const std::string& icon = done && !item.doneIcon.empty() ? item.doneIcon : item.buttonIcon;
+            const std::string& text = done && !item.doneText.empty() ? item.doneText : item.buttonText;
+            const TextStyle symbol = materialSymbol(theme, theme.pixelSize.larger, 1);
+            const double sw = qtSymbolWidth(m, icon, symbol);
+            const double sh = textHeight(m, symbol);
+            drawIcon(cr, icon, theme.pixelSize.larger, 1, {b.x + kHintButtonPad, b.y + qtCenterOffset(b.h, sh), sw, sh},
+                     onSecondary);
+            if (!text.empty()) {
+                const TextStyle style = labelStyle(text);
+                const double th = textHeight(m, style);
+                drawTextOnQtBaseline(cr, m, text, style,
+                                     {b.x + kHintButtonPad + cell(sw) + kLayoutSpacing, b.y + qtCenterOffset(b.h, th),
+                                      m.naturalWidth(text, style), th},
+                                     onSecondary);
+            }
+            cairo_pop_group_to_source(cr);
+            cairo_paint_with_alpha(cr, dim);  // RippleButton: opacity 0.4 when disabled
+            break;
+        }
+        case FormItem::Kind::Custom: {
+            FormContext ctx = context(item);
+            item.custom->draw(cr, item, ctx);
             break;
         }
     }
@@ -822,7 +1104,16 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
 
 // StyledToolTip: shown while the item (or a subsection's info symbol) is hovered.
 void FormPage::drawOverlay(cairo_t* cr) {
-    if (!hovered_.item) return;
+    if (combo_) drawCombo(cr);
+    // The slider's value tooltip while it is held (usePercentTooltip: false).
+    if (pressed_.item && pressed_.item->kind == FormItem::Kind::Slider) {
+        const FormItem& item = *pressed_.item;
+        const double span = item.to - item.from;
+        const double pos = span != 0 ? std::clamp((sliderValue(item) - item.from) / span, 0.0, 1.0) : 0;
+        drawXsSliderTooltip(cr, env_.theme, item.control, pos, numberText(std::round(sliderValue(item))));
+        return;
+    }
+    if (!hovered_.item || combo_) return;
     const FormItem& item = *hovered_.item;
     std::string text = item.tooltip;
     Rect anchor = item.rect;
@@ -831,8 +1122,90 @@ void FormPage::drawOverlay(cairo_t* cr) {
         text = item.buttonTooltip;
         anchor = item.control;
     }
+    if (item.kind == FormItem::Kind::Custom) {
+        text = item.custom->tooltip(item, hovered_.part);
+    }
     if (text.empty()) return;
     drawToolTip(cr, env_.theme, text, anchor, popupBounds());
+}
+
+FormContext FormPage::context(const FormItem& item) {
+    const FxKey key = fxKey(3, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&item) & 0xffffff), 0);
+    return FormContext{env_,
+                       host_,
+                       fx_,
+                       key,
+                       hovered_.item == &item ? hovered_.part : -1,
+                       pressed_.item == &item ? pressed_.part : -1,
+                       pressX_,
+                       pressY_};
+}
+
+double FormPage::sliderValue(const FormItem& item) const {
+    return std::clamp(env_.config.getDouble(item.key, item.from), std::min(item.from, item.to),
+                      std::max(item.from, item.to));
+}
+
+void FormPage::setSliderAt(FormItem& item, double x) {
+    const double pos = xsSliderPositionAt(item.control, x);
+    write(item.key, item.from + pos * (item.to - item.from));  // onValueChanged, continuous (stepSize 0)
+}
+
+// The popup: under the box (4 px), as wide, at most 300 tall, 8 px padding,
+// 40 px rows 2 apart.
+void FormPage::layoutCombo() {
+    if (!combo_) return;
+    const Rect& b = combo_->rect;
+    const double content = combo_->options.size() * 42.0 - 2;
+    const double h = std::min(content + 16, 300.0);
+    comboPopup_ = {b.x, b.bottom() + 4, b.w, h};
+    comboScroll_ = std::clamp(comboScroll_, 0.0, std::max(0.0, content - (h - 16)));
+}
+
+void FormPage::drawCombo(cairo_t* cr) {
+    layoutCombo();
+    const Theme& theme = env_.theme;
+    const TextMeasurer& m = env_.measurer;
+    // enter/exit: opacity over elementMoveFast.
+    const double t = std::clamp(std::chrono::duration<double, std::milli>(Clock::now() - comboChanged_).count() /
+                                    theme.animation.elementMoveFast.duration,
+                                0.0, 1.0);
+    const double opacity = comboClosing_ ? 1 - t : t;
+    cairo_push_group(cr);
+    drawShadow(cr, comboPopup_, theme.rounding.normal, theme.color("colShadow"), 0.9 * theme.sizes.elevationMargin);
+    fillRounded(cr, comboPopup_, theme.rounding.normal, theme.m3("m3surfaceContainerHigh"));
+    cairo_save(cr);
+    cairo_rectangle(cr, comboPopup_.x + 8, comboPopup_.y + 8, comboPopup_.w - 16, comboPopup_.h - 16);
+    cairo_clip(cr);
+    const json* value = env_.config.find(combo_->key);
+    int current = 0;
+    for (size_t i = 0; i < combo_->options.size(); ++i) {
+        if (value && *value == combo_->options[i].value) current = static_cast<int>(i);
+    }
+    for (size_t i = 0; i < combo_->options.size(); ++i) {
+        const Rect row{comboPopup_.x + 8, comboPopup_.y + 8 + i * 42.0 - comboScroll_, comboPopup_.w - 16, 40};
+        if (row.bottom() < comboPopup_.y || row.y > comboPopup_.bottom()) continue;
+        const bool isCurrent = static_cast<int>(i) == current;
+        const bool hov = comboHovered_ == static_cast<int>(i);
+        const bool down = comboPressed_ == static_cast<int>(i);
+        const Color bg = isCurrent ? (down  ? theme.color("colSecondaryContainerActive")
+                                      : hov ? theme.color("colSecondaryContainerHover")
+                                            : theme.color("colSecondaryContainer"))
+                                   : (down  ? theme.color("colLayer3Active")
+                                      : hov ? theme.color("colLayer3Hover")
+                                            : withAlpha(theme.color("colLayer3"), 0));
+        fillRounded(cr, row, theme.rounding.small, bg);
+        const Color fg = isCurrent ? theme.color("colOnSecondaryContainer") : theme.color("colOnLayer3");
+        const std::string& text = combo_->options[i].label;
+        const TextStyle style = labelStyle(text);
+        // The delegate's contentItem: anchors margins are ignored (no anchors.fill), so
+        // the text starts at the ItemDelegate's padding.
+        const double th = textHeight(m, style);
+        drawTextOnQtBaseline(cr, m, text, style, {row.x + 12, row.y + qtCenterOffset(row.h, th), row.w - 24, th}, fg);
+    }
+    cairo_restore(cr);
+    cairo_pop_group_to_source(cr);
+    cairo_paint_with_alpha(cr, opacity);
 }
 
 // ------------------------------------------------------------------ input
@@ -878,6 +1251,25 @@ FormPage::Hit FormPage::hitIn(std::vector<FormItem>& items, double x, double y) 
             case FormItem::Kind::Hint:
                 if (!item.buttonText.empty() && item.control.contains(x, y)) return {&item, 0};
                 break;
+            case FormItem::Kind::Column:
+            case FormItem::Kind::Notice: {
+                const Hit h = hitIn(item.children, x, y);
+                if (h.item) return h;
+                break;
+            }
+            case FormItem::Kind::ComboBox:
+            case FormItem::Kind::Button:
+                if (item.rect.contains(x, y)) return {&item, 0};
+                break;
+            case FormItem::Kind::Slider:
+                if (item.control.contains(x, y)) return {&item, 0};
+                break;
+            case FormItem::Kind::Custom:
+                if (item.rect.contains(x, y)) {
+                    const int part = item.custom->hit(item, x, y);
+                    if (part >= 0) return {&item, part};
+                }
+                break;
             default:
                 break;
         }
@@ -895,7 +1287,38 @@ const FormItem* FormPage::itemAt(double x, double y) const {
 }
 
 void FormPage::columnHover(double x, double y) {
+    // Dragging a slider moves it (and its option) with the pointer.
+    if (pressed_.item && pressed_.item->kind == FormItem::Kind::Slider) setSliderAt(*pressed_.item, x);
+    if (combo_ && !comboClosing_) {
+        layoutCombo();
+        comboHovered_ = -1;
+        const Rect inner{comboPopup_.x + 8, comboPopup_.y + 8, comboPopup_.w - 16, comboPopup_.h - 16};
+        if (inner.contains(x, y)) {
+            const double offset = y - inner.y + comboScroll_;
+            const int row = static_cast<int>(offset / 42);
+            if (offset - row * 42 < 40 && row < static_cast<int>(combo_->options.size())) comboHovered_ = row;
+        }
+        hovered_ = comboPopup_.contains(x, y) ? Hit{} : hitAt(x, y);
+        return;
+    }
     hovered_ = hitAt(x, y);
+}
+
+bool FormPage::columnWheel(double x, double y, double dy, bool discrete) {
+    if (!combo_ || comboClosing_) return false;
+    layoutCombo();
+    if (!comboPopup_.contains(x, y)) return true;  // the page stays put under the popup
+    comboScroll_ += discrete ? dy * 42 : dy;
+    layoutCombo();
+    columnHover(x, y);
+    return true;
+}
+
+void FormPage::closeCombo() {
+    if (!combo_ || comboClosing_) return;
+    comboClosing_ = true;
+    comboChanged_ = Clock::now();
+    comboHovered_ = comboPressed_ = -1;
 }
 
 void FormPage::focusEditor(int index, double x) {
@@ -944,6 +1367,16 @@ void FormPage::stepSpin(FormItem& item, int direction) {
 }
 
 void FormPage::columnPress(double x, double y, uint32_t button) {
+    if (combo_ && !comboClosing_) {
+        // The popup takes presses on its rows; a press elsewhere closes it.
+        layoutCombo();
+        if (comboPopup_.contains(x, y)) {
+            if (button == kSettingsLeftButton) comboPressed_ = comboHovered_;
+            return;
+        }
+        closeCombo();
+        if (hitAt(x, y).item == combo_) return;  // a press on the box only closes
+    }
     if (button != kSettingsLeftButton) return;
     pressed_ = hitAt(x, y);
     pressX_ = x;
@@ -961,11 +1394,24 @@ void FormPage::columnPress(double x, double y, uint32_t button) {
         // The indicators step on press and repeat while held.
         stepSpin(*item, pressed_.part == 1 ? 1 : -1);
         repeatAt_ = Clock::now() + std::chrono::milliseconds(kRepeatDelayMs);
+    } else if (item && item->kind == FormItem::Kind::Slider) {
+        setSliderAt(*item, x);  // Slider jumps to the press
     }
 }
 
 void FormPage::columnRelease(double x, double y, uint32_t button) {
     if (button != kSettingsLeftButton) return;
+    if (combo_ && !comboClosing_ && comboPressed_ >= 0) {
+        // onActivated: the option under the release.
+        const int row = comboPressed_;
+        columnHover(x, y);
+        if (comboHovered_ == row) {
+            write(combo_->key, combo_->options[static_cast<size_t>(row)].value);
+            closeCombo();
+        }
+        comboPressed_ = -1;
+        return;
+    }
     const Hit was = pressed_;
     pressed_ = {};
     repeatAt_.reset();
@@ -987,12 +1433,46 @@ void FormPage::columnRelease(double x, double y, uint32_t button) {
         case FormItem::Kind::Hint:
             if (item.url && host_.openUrl) host_.openUrl(item.url(env_.config));
             break;
+        case FormItem::Kind::ComboBox:
+            combo_ = &item;
+            comboClosing_ = false;
+            comboChanged_ = Clock::now();
+            comboScroll_ = 0;
+            {
+                // The list opens with the current item just in view (ListView.currentIndex).
+                layoutCombo();
+                const json* value = env_.config.find(item.key);
+                for (size_t i = 0; i < item.options.size(); ++i) {
+                    if (value && *value == item.options[i].value) {
+                        comboScroll_ = std::max(0.0, i * 42.0 + 40 - (comboPopup_.h - 16));
+                    }
+                }
+            }
+            layoutCombo();
+            break;
+        case FormItem::Kind::Button:
+            if (item.action) item.action();
+            if (!item.doneText.empty() || !item.doneIcon.empty()) {
+                std::erase_if(done_, [&](const auto& d) { return d.first == &item; });
+                done_.emplace_back(&item, Clock::now() + std::chrono::milliseconds(1500));
+            }
+            break;
+        case FormItem::Kind::Custom: {
+            FormContext ctx = context(item);
+            item.custom->click(item, was.part, ctx);
+            break;
+        }
         default:
             break;
     }
 }
 
 bool FormPage::key(uint32_t keysym, const std::string& utf8, KeyModifiers mods) {
+    if (combo_ && !comboClosing_) {
+        if (keysym != XKB_KEY_Escape) return false;
+        closeCombo();  // closePolicy: CloseOnEscape
+        return true;
+    }
     if (focused_ < 0) return false;
     Editor& e = *editors_[static_cast<size_t>(focused_)];
     FormItem& item = *e.item;
@@ -1038,8 +1518,15 @@ void FormPage::paste(const std::string& text) {
     if (e.item->kind == FormItem::Kind::TextArea) write(e.item->key, e.edit.text());
 }
 
+bool FormPage::animating() const {
+    if (SettingsPage::animating()) return true;
+    // The popup's fade.
+    return combo_ && std::chrono::duration<double, std::milli>(Clock::now() - comboChanged_).count() <
+                         env_.theme.animation.elementMoveFast.duration + 20;
+}
+
 bool FormPage::textFocused() const {
-    return focused_ >= 0;
+    return focused_ >= 0 || (combo_ && !comboClosing_);  // the popup takes Escape
 }
 
 std::string FormPage::editorText() const {
@@ -1048,6 +1535,22 @@ std::string FormPage::editorText() const {
 
 int FormPage::timeoutMs(Clock::time_point now) const {
     int t = -1;
+    const auto until = [&](Clock::time_point at) {
+        const int r = static_cast<int>(std::max<long long>(
+            0, std::chrono::duration_cast<std::chrono::milliseconds>(at - now).count()));
+        t = t < 0 ? r : std::min(t, r);
+    };
+    for (const auto& d : done_) until(d.second);
+    std::function<void(const std::vector<FormItem>&)> custom = [&](const std::vector<FormItem>& items) {
+        for (const FormItem& item : items) {
+            if (item.custom) {
+                const int c = item.custom->timeoutMs(now);
+                if (c >= 0) t = t < 0 ? c : std::min(t, c);
+            }
+            custom(item.children);
+        }
+    };
+    custom(items_);
     if (focused_ >= 0) t = editors_[static_cast<size_t>(focused_)]->edit.timeoutMs(now);
     if (repeatAt_) {
         const int r = static_cast<int>(std::max<long long>(
@@ -1059,6 +1562,24 @@ int FormPage::timeoutMs(Clock::time_point now) const {
 
 bool FormPage::tick(Clock::time_point now) {
     bool redraw = false;
+    if (std::erase_if(done_, [&](const auto& d) { return now >= d.second; }) > 0) redraw = true;
+    std::function<void(std::vector<FormItem>&)> custom = [&](std::vector<FormItem>& items) {
+        for (FormItem& item : items) {
+            if (item.custom && item.custom->tick(now)) redraw = true;
+            custom(item.children);
+        }
+    };
+    custom(items_);
+    if (combo_) {
+        const double ms = std::chrono::duration<double, std::milli>(now - comboChanged_).count();
+        if (ms < env_.theme.animation.elementMoveFast.duration) {
+            redraw = true;
+        } else if (comboClosing_) {
+            combo_ = nullptr;
+            comboClosing_ = false;
+            redraw = true;
+        }
+    }
     if (focused_ >= 0 && editors_[static_cast<size_t>(focused_)]->edit.cursorVisible(now) != cursorDrawn_) redraw = true;
     if (repeatAt_ && now >= *repeatAt_ && pressed_.item && pressed_.item->kind == FormItem::Kind::Spin) {
         stepSpin(*pressed_.item, pressed_.part == 1 ? 1 : -1);

@@ -2193,6 +2193,44 @@ Audit findings that several modules rely on:
     Interface. Port them in small batches, one or two pages per turn, each verified
     against the offscreen reference and the memory rule. Add the shared
     ContentSection/ConfigSwitch/ConfigSpinBox/… widgets as pages need them.
+    - Done. `src/settings/pages.cpp` builds Quick, General, Bar, Background,
+      Services and Advanced on the Module 23 form engine; the old hand-laid
+      `BarPage` is gone (its switch drawer moved into form.cpp). New form kinds:
+      StyledComboBox (40 px pill, rotating arrow, 300 px max popup with 40 px
+      rows 2 apart, fade, Escape/press-outside close, wheel scroll), ConfigSlider
+      (the XS StyledSlider from the converter, 120 px label, value tooltip while
+      held), RippleButtonWithIcon (with a 1.5 s "done" state for Copy path),
+      ColumnLayout, a fill spacer, NoticeBox button rows, and a page-owned custom
+      item (Quick's 340 x 200 wallpaper preview decoded once at the shown size,
+      Konachan/osu!/Choose file/Light/Dark buttons with keycaps).
+    - Page actions go through `SettingsHost::run` (execDetached): switchwall.sh
+      (Light/Dark, palette, Choose file), the random wallpaper scripts, and the
+      hyprlock.conf `$TIME`/`$TIME12` sed when the time format changes, all on
+      the rice's scripts in `~/.config/quickshell/ii`. The language list scans
+      the bundled and generated translation dirs (all 14 ii translations are
+      now installed).
+    - Left out, per dot-changes `ai-removal.txt`: General's "Generate
+      translation with Gemini" and AI policy, Services' AI system prompt,
+      Background's "Auto styling with Gemini" (and Interface's translator
+      toggle). The QML reference for the comparison was a scratch copy of ii with
+      the same items removed.
+    - Checked against `qs -p settings.qml`: Quick, Bar and Services match row
+      for row; General, Background and Advanced within 1 px. Fixed on the way:
+      - Qt's RowLayout grows fill items in proportion to their implicit widths
+        (not equal shares): "Bar style" sat 3 px left.
+      - Vertical centring in a row counts a subsection's 4 px top margin.
+      - Wrapped StyledText lines are `lineHeight` apart on Qt baselines (the
+        NoticeBox was 1 px taller).
+      - A ConfigRow with `Layout.fillWidth: false` (Battery's suspend "at") keeps
+        its implicit width.
+    - Differences left: the random-wallpaper buttons don't show "Be patient..."
+      while the script runs; the combo popup has no keyboard navigation (Escape
+      closes it).
+    - Memory (kB RSS / anon): before 48,492 / 6,404; Quick open (wallpaper
+      preview) 68,284 / 16,616; after visiting all six pages 77,492 / 23,432;
+      closed 55,712 / 9,224; after 10/20/30 rounds of opening all six pages
+      55,964 / 56,032 / 56,072 (anon 9,476 / 9,544 / 9,584): flat. CPU 1 tick per
+      3 s open and idle, 2 closed.
 24. **Installer (`install.sh`).**
     - Detect the distro from `/etc/os-release` (the Module 11 parser rules) and the
       package manager: Gentoo `emerge`, Arch `pacman`. Anything else gets a list of
