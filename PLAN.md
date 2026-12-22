@@ -2291,7 +2291,10 @@ Audit findings that several modules rely on:
       shows the bar redraw matters.
     - Settings → About: the dotfiles row reads "miipium" and links to
       https://github.com/miimeep/codenamemeep (its other buttons still point to
-      end-4's docs and issues). The logo stays the rice icon.
+      end-4's docs and issues). Its logo is `data/miipium.png`: the
+      repo-root `image-135.png` cropped to a centred square and downscaled to
+      160 px (80 px at scale 2; 100 KB decoded), installed to
+      `share/codenamemeep/`. It isn't in `assets/icons`, which must stay all SVG.
 
 Not planned (as of this audit): cheatsheet, on-screen keyboard, session screen
 (wlogout fallback), lock screen (hyprlock fallback), wallpaper selector

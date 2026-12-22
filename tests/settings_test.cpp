@@ -137,7 +137,8 @@ struct Env {
                                "BUG_REPORT_URL='https://bugs.gentoo.org/'\n")),
           env{theme, measurer, config, nullptr, info, fs::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
               "/home/u/.config/illogical-impulse/config.json", "/tmp/cnm-test-settings-icons", {}, {},
-              "/home/u/.config/quickshell/ii", "/home/u/.config", {"en_US", "ja_JP", "zh_CN"}} {
+              "/home/u/.config/quickshell/ii", "/home/u/.config", {"en_US", "ja_JP", "zh_CN"},
+              fs::path(CODENAMEME_SOURCE_ROOT) / "data"} {
         config.root() = json::parse(R"({"windows": {"showTitlebar": true, "centerTitle": true}})");
         env.linkColor = {0.56, 0.79, 0.99, 1};
         host.close = [this] { ++closes; };
@@ -226,6 +227,11 @@ void testAboutLayout() {
     };
     CHECK(near(rowCentre(s[1]), rowCentre(s[0]), 1));
     CHECK(s[1].nameText == "miipium" && s[1].linkText == "https://github.com/miimeep/codenamemeep");
+    // The dotfiles logo: the bundled 160 px miipium picture, decoded at that size.
+    cairo_surface_t* pic = cairo_image_surface_create_from_png((e.env.dataDir / "miipium.png").c_str());
+    CHECK(cairo_surface_status(pic) == CAIRO_STATUS_SUCCESS && cairo_image_surface_get_width(pic) == 160 &&
+          cairo_image_surface_get_height(pic) == 160);
+    cairo_surface_destroy(pic);
     CHECK(s[1].buttons[1].rect.y == 401 && near(s[1].buttons[1].rect.x, 490, 1) && near(s[1].buttons[1].rect.w, 87, 1));
     CHECK(near(s[1].buttons[3].rect.x, 712, 2) && near(s[1].buttons[3].rect.w, 95, 1));
     // 368 + 100 < 694: nothing to scroll at 750 px.

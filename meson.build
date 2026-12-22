@@ -292,6 +292,7 @@ test('sidebar', sidebar_test)
 install_data(
   'data/config.default.json',
   'data/states.default.json',
+  'data/miipium.png',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )
 install_data(

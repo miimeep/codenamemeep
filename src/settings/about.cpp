@@ -51,10 +51,11 @@ AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(
     };
     relative_ = {distro, dotfiles};
 
-    // iconFolder + "/" + SystemInfo.logo + ".svg", and Quickshell.iconPath("illogical-impulse").
+    // iconFolder + "/" + SystemInfo.logo + ".svg", then the dotfiles picture.
     logoFiles_.push_back(env_.iconsDir / (info.logo + ".svg"));
-    std::optional<std::filesystem::path> rice = env_.iconPath ? env_.iconPath("illogical-impulse", 80) : std::nullopt;
-    logoFiles_.push_back(rice ? *rice : std::filesystem::path{});
+    // The dotfiles row shows miipium's own picture (data/miipium.png, 160 px:
+    // the 80 px logo at scale 2) instead of the rice icon.
+    logoFiles_.push_back(env_.dataDir / "miipium.png");
     logos_.assign(logoFiles_.size(), nullptr);
     logoScales_.assign(logoFiles_.size(), 0);
 }

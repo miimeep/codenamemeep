@@ -73,6 +73,7 @@ struct SettingsEnv {
     std::filesystem::path shellDir;       // the rice (scripts/ for switchwall.sh and the random walls)
     std::filesystem::path configHome;     // Directories.config (hypr/hyprlock.conf)
     std::vector<std::string> languages;   // Translation.allAvailableLanguages, sorted
+    std::filesystem::path dataDir;        // bundled data (About's miipium.png)
 };
 
 struct SettingsHost {

@@ -3539,7 +3539,7 @@ void createSettingsWindow(App& app, int page) {
         app.paths.configFile(), std::filesystem::temp_directory_path() / "codenamemeep-icons",
         [icons](const std::string& name, int size) { return icons->iconPath(name, size); },
         kdeLinkColor(app.paths.configHome / "kdeglobals"), riceShellDir(app), app.paths.configHome,
-        availableLanguages(app)});
+        availableLanguages(app), app.paths.dataDir()});
     SettingsHost host;
     App* appPtr = &app;
     host.close = [appPtr] {
