@@ -2258,6 +2258,23 @@ Audit findings that several modules rely on:
       the Module 12 snippet `docs/hyprland/codenamemeep.lua` into
       `~/.config/hypr/custom/` and print the one `require` line to add.
     - No edits to the user's Hyprland config or rice files.
+    - Done. `install.sh` (`--dry-run`, `--yes`, `--prefix`). Reads os-release
+      without sourcing it; checks 19 build deps (pkg-config modules, commands,
+      libgif) and 24 runtime tools, prints the `emerge --ask --noreplace` /
+      `pacman -S --needed` line for what is missing and runs it with sudo/doas
+      only on an explicit yes (`--yes` never answers sudo or network questions).
+      Real-ESRGAN: finds the latest Linux zip through the GitHub API, shows the
+      sha256, asks again, then puts the binary and the two x4plus models in
+      `$XDG_DATA_HOME/codenamemeep/realesrgan`. The daemon now looks in
+      `$CODENAMEMEEP_REALESRGAN_DIR`, that dir, then the rice's
+      `scripts/realesrgan` (`Paths::realesrganDir`). Builds release into
+      `build-install/`, runs the tests (failures only warn: they need the rice
+      fonts) and `meson install`s (the executable gained `install: true`; it
+      was never installed before). Offers to copy the Hyprland snippet to
+      `~/.config/hypr/custom/` (backing up an older copy) and prints the
+      `require` line; offers the eza theme.yml and Kitty `symbol_map` with a
+      .bak. Never edits keybinds/execs, never runs hyprctl or qs. Uninstall:
+      `ninja -C build-install uninstall`. Tested end to end with a scratch HOME.
 25. **Parity, tests, docs.** `meson test -C build`, confirm no AI paths and no `qs`
     invocations remain (grep in CI), and a README documenting modules, build,
     switch-over (snippet, swaync) and memory figures. Final commit.
