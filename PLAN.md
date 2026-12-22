@@ -2559,6 +2559,17 @@ Audit findings that several modules rely on:
       redraw to the next real minute, which made testTimerTab fail now and
       then.
 
+31. **New terminals covering other windows.** Done. kitty sends
+    `xdg_toplevel.set_maximized()` about 25 ms after its window appears; the
+    exact moment depends on timing, as WAYLAND_DEBUG showed in a nested
+    Hyprland. Hyprland honours the request, so the new terminal filled the
+    workspace over the window it should tile beside, until Super+D or a drag.
+    ii's rules don't stop this. rules.lua and the ii-mode overlay now add
+    Hyprland's stock `suppress_event = "maximize"` rule for all classes.
+    Checked over a plain, a maximized and a fullscreen window (3 runs each):
+    the terminal tiles. Super+D (a dispatcher, not a client request) still
+    maximizes.
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,
 the cheatsheet's periodic table. Each can become a module on request.

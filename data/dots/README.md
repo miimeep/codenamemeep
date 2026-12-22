@@ -69,5 +69,5 @@ removed, a header added).
   gsettings give the same theme to apps that draw their own cursor.
 
 Other GPL-3.0 material from the rice in this repository: `data/scripts/`
-(see its README) and `data/hypr/general.lua`/`rules.lua` (verbatim), plus
+(see its README) and `data/hypr/general.lua`/`rules.lua` (verbatim, except one added rule), plus
 `keybinds.lua` and `execs.lua` (adapted). The same licence applies to them.

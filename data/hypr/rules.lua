@@ -1,5 +1,6 @@
 -- Window, workspace and layer rules: ii's hyprland/rules.lua. The quickshell:*
--- layer namespaces are the ones codenamemeep's surfaces use.
+-- layer namespaces are the ones codenamemeep's surfaces use. One addition at
+-- the end (suppress-maximize-events).
 -- ######## Window rules ########
 
 -- Disable blur for xwayland context menus
@@ -175,3 +176,9 @@ hl.layer_rule({ match = { namespace = "quickshell:wTaskView" }, no_anim = true})
 
 -- Launchers need to be FAST
 hl.layer_rule({ match = { namespace = "gtk4-layer-shell" }, no_anim = true})
+
+-- codenamemeep addition (not in ii): ignore maximize requests from apps, as
+-- Hyprland's own example config does. kitty asks to be maximized right after
+-- its window appears (depending on timing), so a new terminal covered the
+-- window beside it until Super+D or a drag. Super+D still maximizes.
+hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, suppress_event = "maximize" })

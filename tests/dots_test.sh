@@ -25,4 +25,5 @@ grep -q '^### DATA ###$' dots/fuzzel-emoji.sh || fail "emoji list has no data ma
 [ "$(sed '1,/^### DATA ###$/d' dots/fuzzel-emoji.sh | grep -c .)" -gt 1000 ] || fail "emoji list too short"
 grep -q 'hl.env("XCURSOR_THEME", "Bibata-Modern-Classic")' hypr/env.lua || fail "env.lua: XCURSOR_THEME"
 grep -q 'hyprctl setcursor Bibata-Modern-Classic 24' hypr/execs.lua || fail "execs.lua: setcursor"
+grep -q 'suppress_event = "maximize"' hypr/rules.lua || fail "rules.lua: apps may maximize themselves (kitty covers other windows)"
 echo "dots: all checks passed"

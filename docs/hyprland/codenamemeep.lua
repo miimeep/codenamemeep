@@ -117,6 +117,12 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(CNM)
 end)
 
+-- codenamemeep addition (not in ii): ignore maximize requests from apps, as
+-- Hyprland's own example config does. kitty asks to be maximized right after
+-- its window appears (depending on timing), so a new terminal covered the
+-- window beside it until Super+D or a drag. Super+D still maximizes.
+hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, suppress_event = "maximize" })
+
 --[[ Status of every quickshell: global shortcut in the ii rice
      (as of Module 22). "ported" = codenamemeep registers it; the binds above
      and in hyprland/keybinds.lua work unchanged.
