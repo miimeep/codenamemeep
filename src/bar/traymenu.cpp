@@ -93,9 +93,11 @@ TrayMenuPage TrayMenuView::buildPage(int32_t id, bool isSubMenu, bool showPin) c
                             + textWidth(env_.tr(pinned_ ? "Unpin" : "Pin"), theme.pixelSize.small);
         add(pin, 0, kRowHeight, 0);
     }
-    TrayMenuRow rule;
-    rule.kind = TrayMenuRow::Kind::Rule;
-    add(rule, 4, 1, 4);
+    if (showRule_ || isSubMenu || showPin) {
+        TrayMenuRow rule;
+        rule.kind = TrayMenuRow::Kind::Rule;
+        add(rule, 4, 1, 4);
+    }
     // The entry's RowLayout: [check column] [icon column] label [submenu chevron
     // Loader]; the Loader takes its spacing even when empty.
     double columns = 0;

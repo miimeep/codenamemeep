@@ -72,6 +72,12 @@ WorkspaceView computeWorkspaceView(const HyprlandSnapshot& snapshot,
 // HyprlandXkb.qml
 struct XkbState {
     std::vector<std::string> layoutCodes;
+    // The main keyboard's xkb settings as Hyprland reports them.
+    std::string layoutList;   // "us,ru"
+    std::string variantList;  // ",phonetic"
+    std::string optionList;   // "grp:win_space_toggle"
+    int activeIndex = 0;      // active_layout_index
+    std::string mainKeyboard; // its device name (switchxkblayout)
     std::string currentLayoutName;
     std::string currentLayoutCode;
     std::map<std::string, std::string> cache;

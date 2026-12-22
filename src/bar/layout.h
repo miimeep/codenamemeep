@@ -206,6 +206,7 @@ enum class BarRegion {
     RightSidebarButton,
     TrayOverflow,
     TrayItem,  // index: in BarInputs::trayPinned
+    KeyboardLayout,  // the layout code among the right button's indicators: the layout menu
 };
 
 struct BarHit {

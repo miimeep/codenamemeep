@@ -74,6 +74,8 @@ public:
     // The menu's tree; call again whenever it changes.
     void setMenu(const DbusMenuEntry* root);
     void setPinned(bool pinned) { pinned_ = pinned; }
+    // The rule under Pin/Back (off for the shell's own menus, which have neither).
+    void setShowRule(bool show) { showRule_ = show; }
 
     // PopupWindow implicit size: the widest and tallest page on the stack,
     // plus the background's padding and the elevation margins.
@@ -111,6 +113,7 @@ private:
     Host host_;
     std::string itemId_;
     bool pinned_ = false;
+    bool showRule_ = true;
     const DbusMenuEntry* root_ = nullptr;
     std::vector<int32_t> stack_ = {0};
     std::vector<TrayMenuPage> pages_;

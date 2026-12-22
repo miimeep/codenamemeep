@@ -3,6 +3,7 @@
 namespace codenamemeep {
 
 bool Config::loadDefault(const Paths& paths) {
+    paths.migrateLegacyConfig();
     const bool ok = load(paths.configFile(), paths.defaultsDir() / "config.default.json", 50);
     if (!loaded()) return ok;
 

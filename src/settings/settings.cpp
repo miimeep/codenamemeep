@@ -14,6 +14,7 @@
 #include "settings/about.h"
 #include "settings/pages.h"
 #include "settings/interfacepage.h"
+#include "settings/hyprpages.h"
 #include "overlay/util.h"
 #include "sidebar/converter.h"  // qtCenterOffset, qtSymbolWidth
 
@@ -84,7 +85,9 @@ std::string lower(std::string s) {
 
 std::unique_ptr<SettingsPage> makePage(int index, const SettingsEnv& env, SettingsHost& host) {
     if (index == 4) return makeInterfacePage(env, host);
-    if (index == 7) return std::make_unique<AboutPage>(env, host);
+    if (index == 7) return makeDisplaysPage(env, host);
+    if (index == 8) return makeKeybindsPage(env, host);
+    if (index == 9) return std::make_unique<AboutPage>(env, host);
     return makeFormPage(index, env, host);
 }
 
@@ -99,6 +102,8 @@ const std::vector<SettingsPageInfo>& settingsPages() {
         {"Interface", "bottom_app_bar", 0, "interface"},
         {"Services", "settings", 0, "services"},
         {"Advanced", "construction", 0, "advanced"},
+        {"Displays", "monitor", 0, "displays"},
+        {"Keybinds", "keyboard", 0, "keybinds"},
         {"About", "info", 0, "about"},
     };
     return pages;
@@ -455,13 +460,15 @@ SettingsLayout SettingsWindow::layout(Clock::time_point now) const {
         if (e) columnW = std::max(columnW, cell(kItemSize + 20 + textWidths.back()));
     }
     if (e) columnW = std::max({columnW, l.fab.w, 8.0 + 40});
+    // The buttons close up (to 48 px) when the window is too short for 56 each.
+    const double step = std::clamp((height_ - kPad - l.tabTop) / static_cast<double>(pages.size()), 48.0, kItemSize);
     for (size_t i = 0; i < pages.size(); ++i) {
-        const double by = l.tabTop + kItemSize * static_cast<double>(i);
+        const double by = l.tabTop + step * static_cast<double>(i);
         const double tw = textWidths[i];
         SettingsRailButton b;
         b.visualWidth = e ? kItemSize + 20 + tw : kItemSize;
-        b.hit = {kPad + 5, by, columnW, kItemSize};
-        const Rect iconBox{kPad + 5, by + (kItemSize - kHighlightHeight) / 2, kItemSize, kHighlightHeight};
+        b.hit = {kPad + 5, by, columnW, step};
+        const Rect iconBox{kPad + 5, by + (step - kHighlightHeight) / 2, kItemSize, kHighlightHeight};
         const TextStyle symbolStyle = materialSymbol(theme, 24, 0);
         b.symbol = centeredSymbol(m, pages[i].icon, symbolStyle, iconBox);
         const TextStyle textStyle = styledText(theme, pages[i].name, 14);
@@ -470,13 +477,14 @@ SettingsLayout SettingsWindow::layout(Clock::time_point now) const {
         const Rect textExpanded{iconBox.right(), iconBox.y + qtCenterOffset(kHighlightHeight, th), tw, th};
         b.text = lerpRect(textCollapsed, textExpanded, p);
         const Rect bgCollapsed = iconBox;
-        const Rect bgExpanded{kPad + 5, by, kItemSize + 20 + tw, kItemSize};
+        const Rect bgExpanded{kPad + 5, by, kItemSize + 20 + tw, step};
         b.background = lerpRect(bgCollapsed, bgExpanded, p);
         l.tabs.push_back(b);
     }
     const SettingsRailButton& current = l.tabs[static_cast<size_t>(currentPage_)];
-    l.highlight = {kPad + 5, l.tabTop + highlightTop_.value(now), current.visualWidth,
-                   e ? kItemSize : kHighlightHeight};
+    // (The highlight's tween runs in 56 px steps.)
+    l.highlight = {kPad + 5, l.tabTop + highlightTop_.value(now) * step / kItemSize, current.visualWidth,
+                   e ? step : kHighlightHeight};
 
     // Content container and the page Loader.
     const double contentX = kPad + 5 + railW + 5 + kPad;

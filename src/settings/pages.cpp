@@ -12,6 +12,7 @@
 #include <cmath>
 
 #include "foundation/i18n.h"
+#include "settings/hyprpages.h"
 #include "overlay/util.h"  // cell, textHeight
 #include "sidebar/converter.h"
 #include "ui/image.h"
@@ -295,6 +296,7 @@ std::vector<FormItem> quickItems(const SettingsEnv& env, SettingsHost& host, con
     };
     page.push_back(formSection("format_paint", tr("Wallpaper & Colors"),
                                {formCustom(std::make_shared<WallpaperRow>(env, host, tr)), palette,
+                                accentItems(env, host, tr),
                                 formSwitch("ev_shadow", tr("Transparency"), "appearance.transparency.enable")}));
     page.push_back(formSection(
         "screenshot_monitor", tr("Bar & screen"),
@@ -348,7 +350,8 @@ std::vector<FormItem> generalItems(const SettingsEnv& env, SettingsHost& host, c
     page.push_back(formSection(
         "language", tr("Language"),
         {formSubsection(tr("Interface Language"), {formComboBox("language", "language.ui", languages)},
-                        tr("Select the language for the user interface.\n\"Auto\" will use your system's locale."))}));
+                        tr("Select the language for the user interface.\n\"Auto\" will use your system's locale.")),
+         keyboardLayoutItems(env, tr)}));
 
     page.push_back(formSection(
         "rule", tr("Policies"),

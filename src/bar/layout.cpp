@@ -379,7 +379,14 @@ BarHit hitTestBar(const BarLayout& l, double x, double y) {
         return {BarRegion::LeftSide, -1};
     }
     if (l.rightSide.contains(x, y)) {
-        if (l.rightButton.contains(x, y)) return {BarRegion::RightSidebarButton, -1};
+        if (l.rightButton.contains(x, y)) {
+            for (const Indicator& indicator : l.indicators) {
+                if (indicator.kind == IndicatorKind::Keyboard && indicator.rect.contains(x, y)) {
+                    return {BarRegion::KeyboardLayout, -1};
+                }
+            }
+            return {BarRegion::RightSidebarButton, -1};
+        }
         if (l.trayVisible) {
             if (l.trayOverflowVisible && l.trayOverflowButton.contains(x, y)) return {BarRegion::TrayOverflow, -1};
             for (size_t i = 0; i < l.trayItems.size(); ++i) {

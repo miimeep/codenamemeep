@@ -161,6 +161,9 @@ public:
     bool textFocused() const override;
     bool animating() const override;
 
+    // Replaces the page's items (a page whose content arrives later).
+    void setItems(std::vector<FormItem> items);
+
     // For tests: the item under a point and the focused editor's text.
     const FormItem* itemAt(double x, double y) const;
     std::string editorText() const;
@@ -198,6 +201,9 @@ private:
     void syncEditors();
     void stepSpin(FormItem& item, int direction);
     void write(const std::string& key, const json& value);
+    // The item's value (`current`, else its key) and its write (`select`, else the key).
+    json value(const FormItem& item) const;
+    void store(const FormItem& item, const json& value);
     double spinValue(const FormItem& item) const;
     TextStyle labelStyle(const std::string& text) const;
     void drawIcon(cairo_t* cr, const std::string& name, double size, double fill, const Rect& box, const Color& color) const;

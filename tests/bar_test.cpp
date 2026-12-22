@@ -160,6 +160,10 @@ void testVariants(const fs::path& dir) {
     CHECK(l.indicators[3].text == "bluetooth_disabled");
     CHECK(near(l.rightButton.w, (19 + 15) + (15 + 15) + 19 + (15 + 19) + 20));
     CHECK(near(l.indicators[1].rect.x, l.rightButton.x + 10 + 34));
+    // The layout code opens the layout menu; the rest of the button is still the sidebar's.
+    const Rect kb = l.indicators[1].rect;
+    CHECK(hitTestBar(l, kb.cx(), kb.cy()).region == BarRegion::KeyboardLayout);
+    CHECK(hitTestBar(l, l.indicators[2].rect.cx(), l.indicators[2].rect.cy()).region == BarRegion::RightSidebarButton);
 
     // Battery takes 30 px at the right of the clock group.
     in = defaultInputs();
@@ -362,8 +366,12 @@ void testXkb() {
     XkbState xkb;
     CHECK(parseDevicesJson(R"json({"keyboards":[
         {"name":"a","layout":"de","active_keymap":"German","main":false},
-        {"name":"b","layout":"us,ru","active_keymap":"English (US)","main":true}]})json", xkb));
+        {"name":"b","layout":"us,ru","variant":",phonetic","options":"grp:win_space_toggle",
+         "active_layout_index":1,"active_keymap":"English (US)","main":true}]})json", xkb));
     CHECK(xkb.layoutCodes.size() == 2 && xkb.layoutCodes[1] == "ru");
+    // The main keyboard's lists, for the layout menu and Settings.
+    CHECK(xkb.layoutList == "us,ru" && xkb.variantList == ",phonetic" && xkb.optionList == "grp:win_space_toggle");
+    CHECK(xkb.activeIndex == 1 && xkb.mainKeyboard == "b");
     const std::string baseLst =
         "! model\n  pc104           Generic 104-key PC\n"
         "! layout\n  us              English (US)\n  ru              Russian\n"

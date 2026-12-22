@@ -46,7 +46,10 @@ public:
     // friendlyDeviceList: connected, then paired, then the rest, each by name.
     const std::vector<BluetoothDevice>& devices() const { return devices_; }
 
+    // Powers the adapter on or off (the shell's toggles); onSetEnabled hears it.
     void setEnabled(bool enabled);
+    std::function<void(bool)> onSetEnabled;
+    const std::string& adapter() const { return adapter_; }
     void setDiscovering(bool discovering);
     void connect(const std::string& path) { call(path, "org.bluez.Device1", "Connect"); }
     void disconnect(const std::string& path) { call(path, "org.bluez.Device1", "Disconnect"); }
@@ -76,6 +79,11 @@ private:
     bool discovering_ = false;
     std::vector<BluetoothDevice> devices_;
 };
+
+// What to set an adapter to when it first appears: the last state the user
+// chose in the shell (`saved`), off when they never chose; nullopt when it
+// already is.
+std::optional<bool> bluetoothRestore(std::optional<bool> saved, bool powered);
 
 // sortFunction and friendlyDeviceList.
 void sortBluetoothDevices(std::vector<BluetoothDevice>& devices);

@@ -59,6 +59,7 @@ foundation_sources = files(
   'src/foundation/i18n.cpp',
   'src/foundation/sysinfo.cpp',
   'src/foundation/watch.cpp',
+  'src/foundation/hyprsettings.cpp',
 )
 
 foundation = static_library('foundation',
@@ -212,8 +213,8 @@ notifications_dep = declare_dependency(
 
 settings_lib = static_library('settings',
   files('src/settings/settings.cpp', 'src/settings/about.cpp', 'src/settings/form.cpp',
-        'src/settings/interfacepage.cpp', 'src/settings/pages.cpp'),
-  dependencies: [ui_dep, overlay_dep, sidebar_dep, xkbcommon],
+        'src/settings/interfacepage.cpp', 'src/settings/pages.cpp', 'src/settings/hyprpages.cpp'),
+  dependencies: [ui_dep, overlay_dep, sidebar_dep, services_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
 
@@ -409,6 +410,12 @@ settings_test = executable('settings-test',
   cpp_args: foundation_args,
 )
 test('settings', settings_test)
+
+hyprsettings_test = executable('hyprsettings-test',
+  'tests/hyprsettings_test.cpp',
+  dependencies: [services_dep],
+)
+test('hyprsettings', hyprsettings_test)
 
 anim_test = executable('anim-test',
   'tests/anim_test.cpp',

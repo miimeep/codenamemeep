@@ -27,7 +27,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 mkdir -p "$PICTURES_DIR/Wallpapers"
 page=$((1 + RANDOM % 1000));
-illogicalImpulseConfigPath="$HOME/.config/illogical-impulse/config.json"
+illogicalImpulseConfigPath="${XDG_CONFIG_HOME:-$HOME/.config}/codenamemeep/config.json"
+[ -f "$illogicalImpulseConfigPath" ] || illogicalImpulseConfigPath="$HOME/.config/illogical-impulse/config.json"
 userAgent=$(jq -r '.networking.userAgent // empty' "$illogicalImpulseConfigPath" 2>/dev/null)
 response=$(curl -A "$userAgent" "https://konachan.net/post.json?tags=rating%3Asafe&limit=1&page=$page")
 link=$(echo "$response" | jq '.[0].file_url' -r);

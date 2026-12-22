@@ -1,5 +1,6 @@
 // XDG path helpers. Paths mirror modules/common/Directories.qml from the rice:
-// config  -> $XDG_CONFIG_HOME/illogical-impulse/config.json
+// config  -> $XDG_CONFIG_HOME/codenamemeep/config.json (copied once from the
+//            rice's illogical-impulse/config.json, which is left alone)
 // state   -> $XDG_STATE_HOME/user/states.json
 // colors  -> $XDG_STATE_HOME/user/generated/colors.json
 #pragma once
@@ -21,6 +22,9 @@ public:
     static Paths detect();
 
     std::filesystem::path configFile() const;
+    std::filesystem::path legacyConfigFile() const;
+    // Copies the rice's config.json to configFile() when only the old one exists.
+    bool migrateLegacyConfig() const;
     std::filesystem::path stateDir() const;  // Directories.state
     std::filesystem::path stateFile() const;
     std::filesystem::path generatedColorsFile() const;

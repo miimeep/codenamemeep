@@ -1,5 +1,5 @@
 // modules/settings/About.qml: two ContentSections ("Distro" from
-// SystemInfo, "Dotfiles" for illogical-impulse), each an 80 px logo beside a
+// SystemInfo, "Dotfiles" for miipium/codenamemeep), each an 80 px logo beside a
 // title and a link, over a Flow of RippleButtonWithIcon link buttons.
 #pragma once
 

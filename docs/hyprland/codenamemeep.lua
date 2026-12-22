@@ -179,3 +179,17 @@ hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, su
      settingsApp's own first choice still start `qs -p`; they only run if you
      press them (Super+I tries codenamemeep first).
 ]]
+
+-- What the Settings app sets (keyboard, cursor, displays, keybinds): the
+-- daemon writes ~/.config/hypr/codenamemeep/settings.lua; loaded here last.
+do
+    local f = io.open(os.getenv("HOME") .. "/.config/hypr/codenamemeep/settings.lua", "r")
+    if f then
+        f:close()
+        local ok, err = pcall(require, "codenamemeep.settings")
+        if not ok then print("codenamemeep/settings.lua: " .. tostring(err)) end
+    end
+end
+
+-- The Settings window floats, as the rice's own Settings app does.
+hl.window_rule({ match = { title = "^(codenamemeep Settings)$" }, float = true })

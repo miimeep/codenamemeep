@@ -19,6 +19,7 @@
 #include "settings/form.h"
 #include "settings/interfacepage.h"
 #include "settings/pages.h"
+#include "settings/hyprpages.h"
 #include "settings/settings.h"
 
 using namespace codenamemeep;
@@ -136,9 +137,10 @@ struct Env {
                                "SUPPORT_URL='https://www.gentoo.org/support/'\n"
                                "BUG_REPORT_URL='https://bugs.gentoo.org/'\n")),
           env{theme, measurer, config, nullptr, info, fs::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
-              "/home/u/.config/illogical-impulse/config.json", "/tmp/cnm-test-settings-icons", {}, {},
+              "/home/u/.config/codenamemeep/config.json", "/tmp/cnm-test-settings-icons", {}, {},
               "/home/u/.config/quickshell/ii", "/home/u/.config", {"en_US", "ja_JP", "zh_CN"},
-              fs::path(CODENAMEME_SOURCE_ROOT) / "data"} {
+              fs::path(CODENAMEME_SOURCE_ROOT) / "data", "us,ru", ",phonetic", "grp:win_space_toggle", {}, {},
+              "Bibata-Modern-Classic", 24} {
         config.root() = json::parse(R"({"windows": {"showTitlebar": true, "centerTitle": true}})");
         env.linkColor = {0.56, 0.79, 0.99, 1};
         host.close = [this] { ++closes; };
@@ -148,18 +150,19 @@ struct Env {
 };
 
 void testPages() {
-    CHECK(settingsPages().size() == 8);
+    CHECK(settingsPages().size() == 10);
     CHECK(std::string(settingsPages()[2].icon) == "toast" && settingsPages()[2].iconRotation == 180);
-    CHECK(settingsPageIndex("about") == 7);
+    CHECK(settingsPageIndex("about") == 9);
+    CHECK(settingsPageIndex("displays") == 7 && settingsPageIndex("Keybinds") == 8);
     CHECK(settingsPageIndex("Interface") == 4);
     CHECK(settingsPageIndex("3") == 3);
-    CHECK(!settingsPageIndex("8"));
+    CHECK(!settingsPageIndex("10"));
     CHECK(!settingsPageIndex("ai"));
 }
 
 void testExpandedLayout() {
     Env e;
-    SettingsWindow w(e.env, e.host, 7);
+    SettingsWindow w(e.env, e.host, 9);
     const Clock::time_point now = Clock::now();
     const SettingsLayout l = w.layout(now);
     CHECK(w.expanded());
@@ -174,14 +177,17 @@ void testExpandedLayout() {
     CHECK(near(l.fab.x, 13) && near(l.fab.y, 103) && near(l.fab.w, 133, 1) && l.fab.h == 56);
     CHECK(l.fabIcon.x == 28 && l.fabIcon.y == 115);
     CHECK(l.fabText.x == 59 && l.fabText.y == 122);
-    // Tabs from 194, 56 apart; the About highlight 13,586 115.58x56.
+    // Tabs from 194; ten of them close up to fit the 750 px window:
+    // (750 - 8 - 194) / 10 = 54.8 apart (56 in the rice, which had eight).
+    // The About highlight 13,687.2 115.6x54.8.
     CHECK(l.tabTop == 194);
-    CHECK_RECT(l.tabs[0].background, 13, 194, 114.70, 56);
-    CHECK(l.tabs[0].symbol.x == 29 && l.tabs[0].symbol.y == 207);
-    CHECK(l.tabs[0].text.x == 69 && l.tabs[0].text.y == 213);
-    CHECK(l.tabs[2].symbol.x == 29 && l.tabs[2].symbol.y == 319);
-    CHECK_RECT(l.tabs[3].background, 13, 362, 153.22, 56);
-    CHECK_RECT(l.highlight, 13, 586, 115.58, 56);
+    CHECK_RECT(l.tabs[0].background, 13, 194, 114.75, 54.8);
+    CHECK(l.tabs[0].symbol.x == 29 && near(l.tabs[0].symbol.y, 206.4, 0.5));
+    CHECK(l.tabs[0].text.x == 69 && near(l.tabs[0].text.y, 212.4, 0.5));
+    CHECK(l.tabs[2].symbol.x == 29 && near(l.tabs[2].symbol.y, 316, 0.5));
+    CHECK_RECT(l.tabs[3].background, 13, 358.4, 153.32, 54.8);
+    CHECK_RECT(l.highlight, 13, 687.2, 115.61, 54.8);
+    CHECK(l.tabs.back().hit.bottom() <= 750 - 8 + 0.01);  // the last one is inside the window
     CHECK(near(l.tabs[0].hit.w, 154));
     // Content 176,48 916x694.
     CHECK_RECT(l.content, 176, 48, 916, 694);
@@ -190,7 +196,7 @@ void testExpandedLayout() {
 
 void testAboutLayout() {
     Env e;
-    SettingsWindow w(e.env, e.host, 7);
+    SettingsWindow w(e.env, e.host, 9);
     const Clock::time_point now = Clock::now();
     AboutPage* about = dynamic_cast<AboutPage*>(w.page());
     CHECK(about != nullptr);
@@ -233,7 +239,8 @@ void testAboutLayout() {
           cairo_image_surface_get_height(pic) == 160);
     cairo_surface_destroy(pic);
     CHECK(s[1].buttons[1].rect.y == 401 && near(s[1].buttons[1].rect.x, 490, 1) && near(s[1].buttons[1].rect.w, 87, 1));
-    CHECK(near(s[1].buttons[3].rect.x, 712, 2) && near(s[1].buttons[3].rect.w, 95, 1));
+    // The links are the project's own: nothing points at the rice's wiki, issues or sponsors.
+    for (const AboutButton& b : s[1].buttons) CHECK(b.url.rfind("https://github.com/miimeep/codenamemeep", 0) == 0);
     // 368 + 100 < 694: nothing to scroll at 750 px.
     CHECK(about->maxContentY() == 0);
 }
@@ -252,14 +259,15 @@ void testCollapsed() {
     CHECK(!w.expanded());
     CHECK(!w.animating(now));
     const SettingsLayout l = w.layout(now);
-    // Dump (850 x 500, Bar): wrapper 56 wide, FAB 56x56, highlight 13,318 56x32.
+    // Dump (850 x 500, Bar): wrapper 56 wide, FAB 56x56. The buttons are 48
+    // apart here (the least they close up to): highlight 13,300.3 56x32.
     CHECK_RECT(l.railWrapper, 13, 53, 56, 434);
     CHECK_RECT(l.fab, 13, 103, 56, 56);
     CHECK(l.fabReveal.w == 0);
-    CHECK_RECT(l.highlight, 13, 318, 56, 32);
-    CHECK_RECT(l.tabs[0].background, 13, 206, 56, 32);
-    CHECK(l.tabs[0].text.x == 22 && l.tabs[0].text.y == 240);
-    CHECK(l.tabs[3].text.x == 2 && l.tabs[3].text.y == 408);  // "Background" overhangs
+    CHECK_RECT(l.highlight, 13, 300.29, 56, 32);
+    CHECK_RECT(l.tabs[0].background, 13, 202, 56, 32);
+    CHECK(l.tabs[0].text.x == 22 && l.tabs[0].text.y == 236);
+    CHECK(l.tabs[3].text.x == 2 && l.tabs[3].text.y == 380);  // "Background" overhangs
     CHECK(l.expandRotation == -180);
     CHECK_RECT(l.content, 82, 48, 760, 444);
 
@@ -274,12 +282,12 @@ void testCollapsed() {
 
 void testInput() {
     Env e;
-    SettingsWindow w(e.env, e.host, 7);
+    SettingsWindow w(e.env, e.host, 9);
     // Rail button press switches on press; the page swaps after the 100 ms fade out.
     w.press(40, 194 + 56 * 4 + 20, kSettingsLeftButton);
     w.release(40, 194 + 56 * 4 + 20, kSettingsLeftButton);
     CHECK(w.currentPage() == 4);
-    CHECK(w.shownPage() == 7);
+    CHECK(w.shownPage() == 9);
     CHECK(w.animating(Clock::now()));
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     w.tick(Clock::now());
@@ -296,8 +304,8 @@ void testInput() {
     ctrl.ctrl = true;
     CHECK(w.key(XKB_KEY_Page_Down, "", ctrl) && w.currentPage() == 5);
     CHECK(w.key(XKB_KEY_Page_Up, "", ctrl) && w.currentPage() == 4);
-    w.setCurrentPage(7);
-    CHECK(w.key(XKB_KEY_Page_Down, "", ctrl) && w.currentPage() == 7);  // clamped
+    w.setCurrentPage(9);
+    CHECK(w.key(XKB_KEY_Page_Down, "", ctrl) && w.currentPage() == 9);  // clamped
     CHECK(w.key(XKB_KEY_Tab, "", ctrl) && w.currentPage() == 0);        // wraps
     KeyModifiers ctrlShift = ctrl;
     ctrlShift.shift = true;
@@ -307,10 +315,10 @@ void testInput() {
     // FAB: left press opens config.json; right press copies it and shows "Path copied" for 1.5 s.
     w.press(30, 130, kSettingsLeftButton);
     w.release(30, 130, kSettingsLeftButton);
-    CHECK(e.opened.size() == 1 && e.opened.back() == "/home/u/.config/illogical-impulse/config.json");
+    CHECK(e.opened.size() == 1 && e.opened.back() == "/home/u/.config/codenamemeep/config.json");
     w.press(30, 130, kSettingsRightButton);
     w.release(30, 130, kSettingsRightButton);
-    CHECK(e.copied.size() == 1 && e.copied.back() == "/home/u/.config/illogical-impulse/config.json");
+    CHECK(e.copied.size() == 1 && e.copied.back() == "/home/u/.config/codenamemeep/config.json");
     const int wait = w.timeoutMs(Clock::now());
     CHECK(wait >= 0 && wait <= 1500);
 
@@ -327,7 +335,7 @@ void testInput() {
 
 void testAboutInput() {
     Env e;
-    SettingsWindow w(e.env, e.host, 7);
+    SettingsWindow w(e.env, e.host, 9);
     // "Report a Bug" (643,202 133x35), released elsewhere: RippleButton still clicks.
     w.pointerMotion(700, 220);
     w.press(700, 220, kSettingsLeftButton);
@@ -344,10 +352,14 @@ void testAboutInput() {
     w.press(620, 160, kSettingsLeftButton);
     w.release(620, 300, kSettingsLeftButton);
     CHECK(e.opened.size() == 2);
-    // Dotfiles "Donate".
-    w.press(740, 418, kSettingsLeftButton);
-    w.release(740, 418, kSettingsLeftButton);
-    CHECK(e.opened.back() == "https://github.com/sponsors/end-4");
+    // Dotfiles "Changes" (the last button).
+    {
+        auto* about = dynamic_cast<AboutPage*>(w.page());
+        const Rect b = about ? about->sections()[1].buttons[3].rect : Rect{};
+        w.press(b.cx(), b.cy(), kSettingsLeftButton);
+        w.release(b.cx(), b.cy(), kSettingsLeftButton);
+        CHECK(e.opened.back() == "https://github.com/miimeep/codenamemeep/commits/master");
+    }
 
     // At the minimum size the page scrolls: 368 + 100 over a 444 px pane.
     w.resize(kSettingsMinWidth, kSettingsMinHeight);
@@ -392,8 +404,8 @@ void testInterfacePage() {
         e.config.set(key, value);
         writes.push_back(key + "=" + value.dump());
     };
-    e.config.root() = json::parse(R"({"cheatsheet": {"fontSize": {"key": 12}}, "lock": {"blur": {"extraZoom": 1.1}},
-        "overview": {"orderRightLeft": false, "orderBottomUp": 1}, "crosshair": {"code": "0;P"},
+    e.config.root() = json::parse(R"({"cheatsheet": {"fontSize": {"key": 12}},
+        "overview": {"scale": 0.18, "orderRightLeft": false, "orderBottomUp": 1}, "crosshair": {"code": "0;P"},
         "sidebar": {"quickSliders": {"enable": false}, "cornerOpen": {"clickless": true}},
         "overlay": {"floatingImage": {"useLocalFile": false}}})");
     std::unique_ptr<SettingsPage> base = makeInterfacePage(e.env, e.host);
@@ -401,8 +413,9 @@ void testInterfacePage() {
     CHECK(page != nullptr);
     page->setViewport({100, 50, 900, 20000});  // everything on screen
     const std::vector<FormItem>& items = page->items();
-    CHECK(items.size() == 13);
-    CHECK(items[0].text == "Cheat sheet" && items.back().text == "Fonts");
+    // codenamemeep's Cursor section first, then the rice's sections.
+    CHECK(items.size() == 14);
+    CHECK(items[0].text == "Cursor" && items[1].text == "Cheat sheet" && items.back().text == "Fonts");
 
     // The Super key chips wrap onto a second line; each line's ends are rounded.
     const FormItem* superKey = findItem(items, "cheatsheet.superKey");
@@ -436,10 +449,15 @@ void testInterfacePage() {
     page->press(keySize->control.right() - 5, keySize->control.cy(), kSettingsLeftButton);
     page->release(keySize->control.right() - 5, keySize->control.cy(), kSettingsLeftButton);
     CHECK(e.config.getInt("cheatsheet.fontSize.key") == 13);
-    const FormItem* zoom = findItem(items, "lock.blur.extraZoom");
-    page->press(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
-    page->release(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
-    CHECK(near(e.config.getDouble("lock.blur.extraZoom"), 1.12));
+    const FormItem* zoom = findItem(items, "overview.scale");
+    CHECK(zoom != nullptr);
+    if (zoom) {
+        page->press(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
+        page->release(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
+        CHECK(near(e.config.getDouble("overview.scale"), 0.19));
+    }
+    // No option of the rice's Quickshell lock screen is left (codenamemeep locks with Hyprlock).
+    CHECK(!findItem(items, "lock.useHyprlock") && !findItem(items, "lock.blur.extraZoom"));
     const FormItem* osd = findItem(items, "osd.timeout");
     for (int i = 0; i < 3; ++i) {
         page->press(osd->control.x + 5, osd->control.cy(), kSettingsLeftButton);
@@ -708,7 +726,7 @@ void testQuickPage() {
     const FormItem* copy = findKind(items[2].children, FormItem::Kind::Button);
     CHECK(copy && copy->rect.right() <= items[2].rect.right() - 8 + 0.5);
     click(*form, copy->rect);
-    CHECK(e.copied.size() == 1 && e.copied[0] == "/home/u/.config/illogical-impulse/config.json");
+    CHECK(e.copied.size() == 1 && e.copied[0] == "/home/u/.config/codenamemeep/config.json");
     const int t = form->timeoutMs(Clock::now());
     CHECK(t > 1400 && t <= 1500);
     CHECK(!form->tick(Clock::now()));
@@ -780,6 +798,10 @@ void dumpItems(const std::vector<FormItem>& items, int depth) {
     }
 }
 
+const char* kTestBaseLst =
+    "! layout\n  us              English (US)\n  ru              Russian\n\n"
+    "! variant\n  phonetic        ru: Russian (phonetic)\n";
+
 void testRender() {
     if (const char* dump = std::getenv("FORM_DUMP")) {
         FormEnv e;
@@ -797,8 +819,26 @@ void testRender() {
         e.env.iconPath = [&icons](const std::string& name, int size) { return icons->iconPath(name, size); };
         e.env.linkColor = kdeLinkColor(fs::path(home) / ".config/kdeglobals");
     }
-    SettingsWindow w(e.env, e.host, 7);
-    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1100, 750);
+    // SETTINGS_TEST_PAGE / _HEIGHT: another page, taller, for looking at it
+    // (with made-up monitors and binds); the checks below are About's.
+    const int pageIndex = std::getenv("SETTINGS_TEST_PAGE") ? std::atoi(std::getenv("SETTINGS_TEST_PAGE")) : 9;
+    const int height = std::getenv("SETTINGS_TEST_HEIGHT") ? std::atoi(std::getenv("SETTINGS_TEST_HEIGHT")) : 750;
+    e.env.xkbBaseLst = kTestBaseLst;
+    e.env.cursorThemes = {"Adwaita", "Bibata-Modern-Classic"};
+    e.host.hyprRequest = [](const std::string& r) {
+        if (r == "j/binds") {
+            return std::string(R"J([{"modmask": 64, "key": "q", "description": "Window: Close"},
+                {"modmask": 65, "key": "e", "description": "Apps: File manager"},
+                {"modmask": 0, "key": "Print", "description": "Utilities: Screenshot >> clipboard"}])J");
+        }
+        return std::string(R"J([{"name": "DP-2", "description": "LG ULTRAGEAR", "width": 1920, "height": 1080,
+            "refreshRate": 143.98, "x": 0, "y": 0, "scale": 1, "focused": true, "availableModes": ["1920x1080@143.98Hz"]},
+            {"name": "HDMI-A-1", "description": "TV", "width": 1280, "height": 720, "refreshRate": 60, "x": 1920, "y": 0,
+            "scale": 1, "availableModes": ["1280x720@60.00Hz"]}])J");
+    };
+    SettingsWindow w(e.env, e.host, pageIndex);
+    w.resize(1100, height);
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1100, height);
     cairo_t* cr = cairo_create(surface);
     w.pointerMotion(30, 130);  // the FAB tooltip
     w.draw(cr, 1, Clock::now());
@@ -811,6 +851,11 @@ void testRender() {
         const unsigned char* p = data + y * stride + x * 4;
         return (p[2] << 16) | (p[1] << 8) | p[0];
     };
+    if (pageIndex != 9) {
+        if (const char* out = std::getenv("SETTINGS_TEST_PNG")) cairo_surface_write_to_png(surface, out);
+        cairo_surface_destroy(surface);
+        return;
+    }
     CHECK(pixel(600, 700) != pixel(5, 700));  // container vs window background
     bool logoDrawn = false;
     for (int y = 110; y < 186 && !logoDrawn; ++y) {
@@ -828,6 +873,224 @@ void testRender() {
 
 }  // namespace
 
+// ------------------------------------------------------------------ codenamemeep's own pages
+
+void collect(const std::vector<FormItem>& items, FormItem::Kind kind, std::vector<const FormItem*>& out) {
+    for (const FormItem& item : items) {
+        if (!item.shown) continue;
+        if (item.kind == kind) out.push_back(&item);
+        collect(item.children, kind, out);
+    }
+}
+
+const FormItem* findPlaceholder(const std::vector<FormItem>& items, const std::string& start) {
+    for (const FormItem& item : items) {
+        if (item.shown && item.placeholder.rfind(start, 0) == 0) return &item;
+        if (const FormItem* found = findPlaceholder(item.children, start)) return found;
+    }
+    return nullptr;
+}
+
+const FormItem* findButton(const std::vector<FormItem>& items, const std::string& text) {
+    std::vector<const FormItem*> buttons;
+    collect(items, FormItem::Kind::Button, buttons);
+    for (const FormItem* b : buttons) {
+        if (b->buttonText == text) return b;
+    }
+    return nullptr;
+}
+
+
+void testAccent() {
+    FormEnv e;
+    e.config.set("background.wallpaperPath", "/w/a.jpg");
+    std::vector<std::vector<std::string>> captured;
+    std::function<void(int, const std::string&)> pending;
+    e.host.capture = [&](const std::vector<std::string>& argv, std::function<void(int, const std::string&)> done) {
+        captured.push_back(argv);
+        pending = std::move(done);
+    };
+    std::unique_ptr<SettingsPage> page = makeFormPage(0, e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    const FormItem* mode = findItem(form->items(), "appearance.palette.customAccent");
+    CHECK(mode && mode->kind == FormItem::Kind::Selection && mode->cells.size() == 2);
+    CHECK(captured.empty());  // nothing runs until Custom is chosen
+    click(*form, mode->cells[1]);
+    form->items();  // laid out: the swatches ask matugen
+    CHECK(captured.size() == 1 && captured[0] == (std::vector<std::string>{"matugen", "image", "/w/a.jpg", "--show-source-colors"}));
+    pending(0, "#834F95\n#905685\nnoise\n#4a2e71\n");
+    std::vector<const FormItem*> customs;
+    collect(form->items(), FormItem::Kind::Custom, customs);
+    CHECK(customs.size() == 2);  // the wallpaper row and the swatches
+    const FormItem* swatches = customs.back();
+    // The third candidate: 40 px swatches 12 apart.
+    click(*form, swatches->rect.x + 2 * 52 + 20, swatches->rect.y + 24);
+    const json* accent = e.config.find("appearance.palette.customAccent");
+    CHECK(accent && accent->is_object() && (*accent)["index"] == 2 && (*accent)["color"] == "#4a2e71" &&
+          (*accent)["wallpaper"] == "/w/a.jpg");
+    CHECK(!e.runs.empty() && e.runs.back().back().find("switchwall.sh' --noswitch") != std::string::npos);
+    // Back to Auto: the choice goes and the colours are made again.
+    const size_t runs = e.runs.size();
+    mode = findItem(form->items(), "appearance.palette.customAccent");
+    click(*form, mode->cells[0]);
+    CHECK(e.config.find("appearance.palette.customAccent")->is_null() && e.runs.size() == runs + 1);
+
+    CHECK(parseSourceColors("#AABBCC\n#aabbcc\n#12345\n  #0a0b0c x\n") == (std::vector<std::string>{"#aabbcc", "#0a0b0c"}));
+    e.config.set("background.wallpaperPath", "/w/v.mp4");
+    e.config.set("background.thumbnailPath", "/t/v.jpg");
+    CHECK(accentSourceImage(e.config) == "/t/v.jpg");
+}
+
+void testKeyboardAndCursor() {
+    FormEnv e;
+    e.env.xkbBaseLst = kTestBaseLst;
+    std::unique_ptr<SettingsPage> page = makeFormPage(1, e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    const FormItem* layouts = findItem(form->items(), "hyprland.input.kbLayout");
+    CHECK(layouts && layouts->placeholder.find("now: us,ru") != std::string::npos);
+    // Typing a layout keeps Hyprland's variants with it.
+    click(*form, layouts->control);
+    CHECK(form->textFocused());
+    form->key(0, "d", KeyModifiers{});
+    form->key(0, "e", KeyModifiers{});
+    CHECK(e.config.getString("hyprland.input.kbLayout") == "de");
+    CHECK(e.config.getString("hyprland.input.kbVariant") == ",phonetic");
+    // "de" is not in this base.lst: the check under the fields says so.
+    std::vector<const FormItem*> customs;
+    collect(form->items(), FormItem::Kind::Custom, customs);
+    CHECK(customs.size() == 1 && customs[0]->rect.h > 0);
+    e.config.set("hyprland.input.kbLayout", "us,ru");
+    customs.clear();
+    collect(form->items(), FormItem::Kind::Custom, customs);
+    CHECK(customs.empty());  // valid now: the line is gone
+
+    e.env.cursorThemes = {"Adwaita", "Bibata-Modern-Ice"};
+    std::unique_ptr<SettingsPage> iface = makeInterfacePage(e.env, e.host);
+    auto* iform = dynamic_cast<FormPage*>(iface.get());
+    iform->setViewport({100, 50, 900, 20000});
+    const FormItem* theme = findItem(iform->items(), "hyprland.cursor.theme");
+    const FormItem* size = findItem(iform->items(), "hyprland.cursor.size");
+    CHECK(theme && size && theme->kind == FormItem::Kind::ComboBox);
+    // The live theme is listed (first) and shown while nothing is set.
+    CHECK(theme->options.size() == 3 && theme->options[0].value == "Bibata-Modern-Classic");
+    CHECK(theme->current(e.config) == "Bibata-Modern-Classic" && size->current(e.config) == 24);
+    theme->select("Adwaita", [&](const std::string& k, const json& v) { e.host.setValue(k, v); });
+    CHECK(e.config.getString("hyprland.cursor.theme") == "Adwaita" && e.config.getInt("hyprland.cursor.size") == 24);
+}
+
+void testDisplaysPage() {
+    FormEnv e;
+    std::vector<std::string> requests;
+    e.host.hyprRequest = [&](const std::string& r) {
+        requests.push_back(r);
+        return std::string(R"([
+            {"name": "DP-2", "description": "LG", "width": 1920, "height": 1080, "refreshRate": 143.98, "x": 0, "y": 0,
+             "scale": 1, "transform": 0, "focused": true, "disabled": false,
+             "availableModes": ["1920x1080@143.98Hz", "2560x1440@74.97Hz"]},
+            {"name": "HDMI-A-1", "description": "TV", "width": 1280, "height": 720, "refreshRate": 60, "x": 1920, "y": 0,
+             "scale": 1, "transform": 0, "focused": false, "disabled": false,
+             "availableModes": ["1280x720@60.00Hz"]}])");
+    };
+    std::unique_ptr<SettingsPage> page = makeDisplaysPage(e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    CHECK(requests == (std::vector<std::string>{"j/monitors all"}));
+    const std::vector<FormItem>& items = form->items();
+    CHECK(items.size() == 4 && items[0].text == "Arrangement" && items[1].text == "DP-2 \u00b7 LG");
+    // Nothing is written until Apply.
+    std::vector<const FormItem*> selections;
+    collect(items[2].children, FormItem::Kind::Selection, selections);
+    CHECK(selections.size() == 1 && selections[0]->current(e.config) == "right");  // HDMI-A-1 is right of DP-2
+    click(*form, selections[0]->cells[0]);  // left of DP-2
+    CHECK(e.writes.empty());
+    const FormItem* apply = findButton(form->items(), "Apply");
+    CHECK(apply != nullptr);
+    click(*form, apply->rect);
+    const json* rules = e.config.find("hyprland.monitors");
+    CHECK(rules && rules->is_array() && rules->size() == 2 && (*rules)[1]["position"] == "-1280x0" &&
+          (*rules)[0]["mode"] == "1920x1080@143.98");
+    // Not kept within 15 s: back to no rules at all.
+    const int t = form->timeoutMs(Clock::now());
+    CHECK(t > 0 && t <= 1001);
+    CHECK(form->tick(Clock::now() + std::chrono::seconds(16)));
+    CHECK(e.config.find("hyprland.monitors")->is_null());
+    // Kept: stays, also after the page goes.
+    form->setViewport({100, 50, 900, 20000});
+    click(*form, findButton(form->items(), "Apply")->rect);
+    const FormItem* keep = findButton(form->items(), "Keep");
+    CHECK(keep != nullptr && !findButton(form->items(), "Apply"));
+    click(*form, keep->rect);
+    page.reset();
+    CHECK(e.config.find("hyprland.monitors")->is_array());
+    // Applied but left unconfirmed when the page goes: reverted.
+    page = makeDisplaysPage(e.env, e.host);
+    form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    std::vector<const FormItem*> switches;
+    collect(form->items(), FormItem::Kind::Switch, switches);
+    CHECK(switches.size() == 2);
+    click(*form, switches[1]->control);  // HDMI-A-1 off
+    click(*form, findButton(form->items(), "Apply")->rect);
+    CHECK((*e.config.find("hyprland.monitors"))[1]["disabled"] == true);
+    page.reset();
+    CHECK(!e.config.find("hyprland.monitors")->at(1).contains("disabled"));
+    // Both off is refused.
+    page = makeDisplaysPage(e.env, e.host);
+    form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    switches.clear();
+    collect(form->items(), FormItem::Kind::Switch, switches);
+    click(*form, switches[0]->control);
+    click(*form, switches[1]->control);
+    const size_t writes = e.writes.size();
+    click(*form, findButton(form->items(), "Apply")->rect);
+    CHECK(e.writes.size() == writes);
+}
+
+void testKeybindsPage() {
+    FormEnv e;
+    e.host.hyprRequest = [](const std::string& r) {
+        if (r != "j/binds") return std::string();
+        return std::string(R"([{"modmask": 64, "key": "q", "description": "Window: Close", "dispatcher": "x", "arg": ""},
+                               {"modmask": 64, "key": "Return", "description": "", "dispatcher": "exec", "arg": "kitty"}])");
+    };
+    std::unique_ptr<SettingsPage> page = makeKeybindsPage(e.env, e.host);
+    auto* form = dynamic_cast<FormPage*>(page.get());
+    form->setViewport({100, 50, 900, 20000});
+    const std::vector<FormItem>* items = &form->items();
+    CHECK(items->size() == 4 && (*items)[3].text == "All keybinds (2)");
+
+    // The switch keys: Hyprland's now, and the other xkb options kept when changed.
+    const FormItem* sw = findItem(*items, "hyprland.input.layoutSwitch");
+    CHECK(sw && sw->current(e.config) == "grp:win_space_toggle");
+    sw->select("grp:alt_shift_toggle", [&](const std::string& k, const json& v) { e.host.setValue(k, v); });
+    CHECK(e.config.getString("hyprland.input.layoutSwitch") == "grp:alt_shift_toggle");
+    CHECK(e.config.find("hyprland.input.kbOptions") && e.config.getString("hyprland.input.kbOptions").empty());
+
+    // Adding: refused without keys, then added and listed with a Remove button.
+    const FormItem* add = findButton(*items, "Add keybind");
+    CHECK(add != nullptr);
+    click(*form, add->rect);
+    CHECK(!e.config.find("hyprland.binds") || e.config.find("hyprland.binds")->is_null());
+    const FormItem* keys = findPlaceholder(*items, "Keys");
+    const FormItem* command = findPlaceholder(*items, "Command to run");
+    CHECK(keys && command);
+    const auto none = [](const std::string&, const json&) {};
+    keys->select("super + k", none);
+    command->select("kitty -1 btop", none);
+    click(*form, findButton(form->items(), "Add keybind")->rect);
+    const json* binds = e.config.find("hyprland.binds");
+    CHECK(binds && binds->size() == 1 && (*binds)[0]["keys"] == "SUPER + K" && (*binds)[0]["arg"] == "kitty -1 btop");
+    items = &form->items();  // rebuilt
+    const FormItem* remove = findButton(*items, "Remove");
+    CHECK(remove != nullptr && findPlaceholder(*items, "Keys") != nullptr);
+    click(*form, remove->rect);
+    CHECK(e.config.find("hyprland.binds")->empty());
+    CHECK(!findButton(form->items(), "Remove"));
+}
+
 int main() {
     testOsRelease();
     testPages();
@@ -844,6 +1107,10 @@ int main() {
     testAboutInput();
     testInterfacePage();
     testRender();
+    testAccent();
+    testKeyboardAndCursor();
+    testDisplaysPage();
+    testKeybindsPage();
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

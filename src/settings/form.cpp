@@ -329,8 +329,13 @@ void FormPage::syncEditors() {
     for (size_t i = 0; i < editors_.size(); ++i) {
         if (static_cast<int>(i) == focused_) continue;
         Editor& e = *editors_[i];
-        const std::string text = e.item->kind == FormItem::Kind::Spin ? numberText(spinValue(*e.item))
-                                                                      : env_.config.getString(e.item->key);
+        std::string text;
+        if (e.item->kind == FormItem::Kind::Spin) {
+            text = numberText(spinValue(*e.item));
+        } else {
+            const json v = value(*e.item);
+            text = v.is_string() ? v.get<std::string>() : std::string();
+        }
         if (text != e.edit.text()) e.edit.setText(text);
     }
 }
@@ -348,12 +353,41 @@ TextStyle FormPage::labelStyle(const std::string& text) const {
 
 double FormPage::spinValue(const FormItem& item) const {
     // SpinBox.value is an int clamped to from..to.
-    const double v = std::round(env_.config.getDouble(item.key, item.from) * item.factor);
+    const json raw = value(item);
+    const double v = std::round((raw.is_number() ? raw.get<double>() : item.from) * item.factor);
     return std::clamp(v, item.from, item.to);
 }
 
 void FormPage::write(const std::string& key, const json& value) {
     if (host_.setValue) host_.setValue(key, value);
+}
+
+json FormPage::value(const FormItem& item) const {
+    if (item.current) return item.current(env_.config);
+    const json* v = env_.config.find(item.key);
+    return v ? *v : json();
+}
+
+void FormPage::store(const FormItem& item, const json& v) {
+    if (item.select) {
+        item.select(v, [this](const std::string& k, const json& x) { write(k, x); });
+    } else {
+        write(item.key, v);
+    }
+}
+
+void FormPage::setItems(std::vector<FormItem> items) {
+    combo_ = nullptr;
+    comboClosing_ = false;
+    hovered_ = {};
+    pressed_ = {};
+    focused_ = -1;
+    done_.clear();
+    repeatAt_.reset();
+    editors_.clear();
+    items_ = std::move(items);
+    collectEditors(items_);
+    syncEditors();
 }
 
 const std::vector<FormItem>& FormPage::items() {
@@ -830,7 +864,8 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
             }
             drawTextOnQtBaseline(cr, m, item.text, buttonTextStyle(theme, item.text), item.label,
                                  withAlpha(onSecondary, dim));
-            const bool checked = env_.config.getBool(item.key);
+            const json v = value(item);
+            const bool checked = v.is_boolean() ? v.get<bool>() : (v.is_number() && v.get<double>() != 0);
             cairo_push_group(cr);
             drawSettingsSwitch(cr, fx_, key + 1, item.control, checked, isPressed && pressed_.part == 0, theme);
             cairo_pop_group_to_source(cr);
@@ -884,8 +919,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
             break;
         }
         case FormItem::Kind::Selection: {
-            const json current = item.current ? item.current(env_.config)
-                                              : (env_.config.find(item.key) ? *env_.config.find(item.key) : json());
+            const json current = value(item);
             const TextStyle symbol = materialSymbol(theme, theme.pixelSize.larger, 0);
             for (size_t i = 0; i < item.options.size(); ++i) {
                 const FormOption& opt = item.options[i];
@@ -1039,10 +1073,10 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
                                                 : theme.color("colSecondaryContainer");
             fillRounded(cr, item.rect, item.rect.h / 2, fx_.color(key, bg, theme.animation.elementMoveFast));
             if (!item.buttonIcon.empty()) drawIcon(cr, item.buttonIcon, theme.pixelSize.larger, 0, item.icon1, onSecondary);
-            const json* value = env_.config.find(item.key);
+            const json current = value(item);
             std::string text = item.options.empty() ? std::string() : item.options[0].label;
             for (const FormOption& opt : item.options) {
-                if (value && *value == opt.value) text = opt.label;
+                if (current == opt.value) text = opt.label;
             }
             drawTextOnQtBaseline(cr, m, text, labelStyle(text), item.label, onSecondary);
             // The arrow turns while the popup is open (elementMoveFast).
@@ -1177,10 +1211,10 @@ void FormPage::drawCombo(cairo_t* cr) {
     cairo_save(cr);
     cairo_rectangle(cr, comboPopup_.x + 8, comboPopup_.y + 8, comboPopup_.w - 16, comboPopup_.h - 16);
     cairo_clip(cr);
-    const json* value = env_.config.find(combo_->key);
+    const json selected = value(*combo_);
     int current = 0;
     for (size_t i = 0; i < combo_->options.size(); ++i) {
-        if (value && *value == combo_->options[i].value) current = static_cast<int>(i);
+        if (selected == combo_->options[i].value) current = static_cast<int>(i);
     }
     for (size_t i = 0; i < combo_->options.size(); ++i) {
         const Rect row{comboPopup_.x + 8, comboPopup_.y + 8 + i * 42.0 - comboScroll_, comboPopup_.w - 16, 40};
@@ -1359,7 +1393,7 @@ void FormPage::focusEditor(int index, double x) {
 void FormPage::stepSpin(FormItem& item, int direction) {
     const double v = std::clamp(spinValue(item) + direction * item.step, item.from, item.to);
     if (v == spinValue(item)) return;
-    write(item.key, item.factor == 1 ? json(static_cast<long long>(v)) : json(v / item.factor));
+    store(item, item.factor == 1 ? json(static_cast<long long>(v)) : json(v / item.factor));
     if (focused_ == item.focusIndex) {
         Editor& e = *editors_[static_cast<size_t>(item.focusIndex)];
         e.edit.setText(numberText(v));
@@ -1406,7 +1440,7 @@ void FormPage::columnRelease(double x, double y, uint32_t button) {
         const int row = comboPressed_;
         columnHover(x, y);
         if (comboHovered_ == row) {
-            write(combo_->key, combo_->options[static_cast<size_t>(row)].value);
+            store(*combo_, combo_->options[static_cast<size_t>(row)].value);
             closeCombo();
         }
         comboPressed_ = -1;
@@ -1419,7 +1453,10 @@ void FormPage::columnRelease(double x, double y, uint32_t button) {
     FormItem& item = *was.item;
     switch (item.kind) {
         case FormItem::Kind::Switch:
-            write(item.key, !env_.config.getBool(item.key));  // onClicked: checked = !checked
+        {
+            const json v = value(item);
+            store(item, !(v.is_boolean() ? v.get<bool>() : (v.is_number() && v.get<double>() != 0)));  // onClicked: checked = !checked
+        }
             break;
         case FormItem::Kind::Selection: {
             const json& value = item.options[static_cast<size_t>(was.part)].value;
@@ -1441,9 +1478,9 @@ void FormPage::columnRelease(double x, double y, uint32_t button) {
             {
                 // The list opens with the current item just in view (ListView.currentIndex).
                 layoutCombo();
-                const json* value = env_.config.find(item.key);
+                const json selected = value(item);
                 for (size_t i = 0; i < item.options.size(); ++i) {
-                    if (value && *value == item.options[i].value) {
+                    if (selected == item.options[i].value) {
                         comboScroll_ = std::max(0.0, i * 42.0 + 40 - (comboPopup_.h - 16));
                     }
                 }
@@ -1497,10 +1534,10 @@ bool FormPage::key(uint32_t keysym, const std::string& utf8, KeyModifiers mods) 
             const double v = std::strtod(e.edit.text().c_str(), &end);
             if (end != e.edit.text().c_str()) {
                 const double c = std::clamp(std::round(v), item.from, item.to);
-                write(item.key, item.factor == 1 ? json(static_cast<long long>(c)) : json(c / item.factor));
+                store(item, item.factor == 1 ? json(static_cast<long long>(c)) : json(c / item.factor));
             }
         } else {
-            write(item.key, e.edit.text());  // onTextChanged
+            store(item, e.edit.text());  // onTextChanged
         }
     }
     return true;
@@ -1515,7 +1552,7 @@ void FormPage::paste(const std::string& text) {
                     clean.end());
     }
     e.edit.paste(clean);
-    if (e.item->kind == FormItem::Kind::TextArea) write(e.item->key, e.edit.text());
+    if (e.item->kind == FormItem::Kind::TextArea) store(*e.item, e.edit.text());
 }
 
 bool FormPage::animating() const {

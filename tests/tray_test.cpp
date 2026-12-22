@@ -321,6 +321,38 @@ void testMenu() {
     smaller.children.erase(smaller.children.begin() + 3);
     view.setMenu(&smaller);
     CHECK(view.depth() == 1);
+
+    // The shell's own menu (the bar's keyboard layouts): no Pin, no rule; a
+    // radio column for the layouts.
+    DbusMenuEntry layouts;
+    for (int i = 0; i < 2; ++i) {
+        DbusMenuEntry e;
+        e.id = 100 + i;
+        e.text = i ? "Russian (phonetic)" : "English (US)";
+        e.toggle = MenuToggle::RadioButton;
+        e.toggleState = i == 1 ? 1 : 0;
+        layouts.children.push_back(e);
+    }
+    DbusMenuEntry sep;
+    sep.id = 1;
+    sep.separator = true;
+    layouts.children.push_back(sep);
+    DbusMenuEntry more;
+    more.id = 2;
+    more.text = "Layouts and variants\u2026";
+    layouts.children.push_back(more);
+    std::vector<std::string> own;
+    TrayMenuView::Host ownHost;
+    ownHost.triggered = [&](int32_t id) { own.push_back("clicked " + std::to_string(id)); };
+    ownHost.close = [&] { own.push_back("close"); };
+    TrayMenuView local({theme, measurer, [](const char* t) { return std::string(t); }, {}}, ownHost, "", false);
+    local.setShowRule(false);
+    local.setMenu(&layouts);
+    CHECK(local.current().rows.size() == 4 && local.current().rows[0].kind == TrayMenuRow::Kind::Entry);
+    CHECK(local.current().checkColumn && near(local.current().rows[0].rect.y, 0));
+    local.press(local.pageX() + 50, local.pageY() + 18, 0x110);
+    local.release(local.pageX() + 50, local.pageY() + 18, 0x110);
+    CHECK(own.size() == 2 && own[0] == "clicked 100" && own[1] == "close");
 }
 
 }  // namespace

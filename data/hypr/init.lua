@@ -68,3 +68,9 @@ if exists(here .. "user.lua") then require("codenamemeep.user") end
 -- nwg-displays writes these next to hyprland.lua
 if exists(hyprDir .. "monitors.lua") then require("monitors") end
 if exists(hyprDir .. "workspaces.lua") then require("workspaces") end
+-- What the Settings app sets (keyboard, cursor, displays, keybinds), written
+-- by the daemon: last, so it wins for what it sets.
+if exists(here .. "settings.lua") then
+    local ok, err = pcall(require, "codenamemeep.settings")
+    if not ok then print("codenamemeep/settings.lua: " .. tostring(err)) end
+end

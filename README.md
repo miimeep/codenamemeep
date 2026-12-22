@@ -25,7 +25,8 @@ Gemini and Translator parts of the rice are left out on purpose, and a test
 | Search launcher (apps, math, commands, web, clipboard, emoji) and workspace overview | done |
 | Super key: tap opens the overview on release; Super+key never does | done (Hyprland config) |
 | Region selector (screenshot, OCR, Lens, record) | done |
-| Settings app: all eight pages | done |
+| Settings app: the rice's eight pages, plus Displays and Keybinds, keyboard layouts, cursor and a custom accent colour | done |
+| Bar: click the keyboard layout to switch layouts | done |
 | Bar hover popups (battery, resources, clock) | done |
 | Cheatsheet (keybinds), on-screen keyboard, session screen | done (Super+/, Super+K, Ctrl+Alt+Del) |
 | Lock screen, dock, wallpaper selector | not ported (hyprlock and switchwall.sh still work) |
@@ -139,11 +140,18 @@ Nothing from the ii rice is needed at run time:
   own changes go in `~/.config/hypr/codenamemeep/user.lua`, which is loaded
   last and never overwritten.
 - `data/config.default.json`, `data/states.default.json`: the defaults used
-  when `~/.config/illogical-impulse/config.json` does not exist yet.
+  when `~/.config/codenamemeep/config.json` does not exist yet.
 
-The daemon uses the same config, state and colour files as the rice
-(`~/.config/illogical-impulse/config.json`, `~/.local/state/quickshell/...`),
-so switching between the two keeps your settings.
+The shell's settings live in `~/.config/codenamemeep/config.json`. On first
+start the daemon copies the rice's `~/.config/illogical-impulse/config.json`
+there if it exists (the original is left alone), so you keep your settings.
+State and colour files are still shared with the rice
+(`~/.local/state/quickshell/...`).
+
+The Settings app's keyboard, cursor, display and keybind options are written
+to `~/.config/hypr/codenamemeep/settings.lua`, which `init.lua` loads after
+everything else (`user.lua` included), and Hyprland reloads when they
+change.
 
 ## Switching over from the ii rice
 

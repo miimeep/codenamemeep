@@ -10,7 +10,8 @@
 
 namespace codenamemeep {
 
-std::vector<FormItem> interfaceItems(const std::function<std::string(const char*)>& tr);
+// `env`: adds codenamemeep's cursor section at the top.
+std::vector<FormItem> interfaceItems(const std::function<std::string(const char*)>& tr, const SettingsEnv* env = nullptr);
 std::unique_ptr<SettingsPage> makeInterfacePage(const SettingsEnv& env, SettingsHost& host);
 
 }  // namespace codenamemeep

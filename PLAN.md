@@ -2602,6 +2602,59 @@ Audit findings that several modules rely on:
       choice all apply; custom execs run; qs doesn't start; Super+Esc is
       bound once.
 
+34. **Polish and feature pass.** Done.
+    - Bluetooth: the shell's toggles save `bluetooth.enabled` in states.json;
+      when an adapter first shows up, the daemon sets it to that (off when
+      nothing is saved), once per adapter and run. `bluetoothRestore()` is the
+      rule. `CODENAMEMEEP_BLUETOOTH_RESTORE=0` turns this off, for test rigs
+      on the real system bus. Toggles made outside the shell (bluetoothctl,
+      blueman) are not saved.
+    - De-branding: the config is `~/.config/codenamemeep/config.json`, copied
+      once from the rice's `illogical-impulse/config.json`, which stays as it
+      was. The bundled scripts read the new file and fall back to the old.
+      The window title is "codenamemeep Settings" (float rule updated, also in
+      the overlay snippet). About links to the project (docs, issues, source,
+      changes). Interface's Lock screen section configured ii's Quickshell
+      lock screen, which codenamemeep doesn't have, so it is replaced by a
+      note about Hyprlock.
+    - Hyprland settings (`foundation/hyprsettings`): the config's "hyprland"
+      key (input.kbLayout/kbVariant/kbOptions/layoutSwitch, cursor.theme/size,
+      monitors[], binds[]) is rendered into
+      `~/.config/hypr/codenamemeep/settings.lua`, which init.lua loads last,
+      in pcall. Each value is checked first (names, modes, positions, keys,
+      actions; strings quoted for Lua), so nothing typed can break the file
+      or run code. Layouts xkb doesn't know (base.lst) are left out. The
+      daemon writes the file 800 ms after the last change, atomically and
+      only if the content differs, then reloads Hyprland: `reload
+      config-only` unless a monitor line changed. The cursor is applied at
+      once (`setcursor`, GTK's gsettings). Checked with `Hyprland
+      --verify-config`, which catches unknown fields and dispatchers.
+    - Settings: Displays (page 7) edits a draft of mode, scale, rotation,
+      position (next to another display, or X/Y) and on/off per monitor,
+      with a preview. Apply writes it; unless Keep is pressed within 15 s,
+      or if the page goes first, the previous rules come back. "Use
+      Hyprland's own" drops codenamemeep's rules. Keybinds (page 8) has the
+      layout-switch keys (other xkb options kept), adding (keys, action:
+      command, shell shortcut or window action, description) and removing
+      your own binds, and a searchable list of every bind Hyprland has.
+      General gets keyboard layouts and variants, checked against base.lst;
+      editing one seeds the other from Hyprland's current lists. Interface
+      gets cursor theme and size. Quick gets Accent colour: Custom lists
+      matugen's candidates for the wallpaper (`--show-source-colors`, run in
+      the background); the pick is saved with its wallpaper, and
+      switchwall.sh passes its index to matugen and its colour to the
+      terminal colours while that wallpaper stays. The rail closes up (down
+      to 48 px a button) to fit ten pages.
+    - Bar: a left click on the layout code opens a menu with the layouts
+      (radio, from base.lst names; `switchxkblayout all N`, else the main
+      keyboard by name) and links to the two Settings pages. It is a local
+      menu in the tray menu's popup, so nothing new stays allocated while
+      it's closed. A right click still opens the sidebar.
+    - Tests: hyprsettings (rendering, hostile input through `luac -p`,
+      readers, xkb names, the Bluetooth rule); settings (accent, keyboard,
+      cursor, Displays apply/revert/keep, Keybinds add/remove, page order
+      and rail); bar/tray (the layout hit and the local menu).
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,
 the cheatsheet's periodic table. Each can become a module on request.

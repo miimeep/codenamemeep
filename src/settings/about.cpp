@@ -65,14 +65,13 @@ AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(
     AboutSection dotfiles;
     dotfiles.symbol = "folder_managed";
     dotfiles.title = tr("Dotfiles");
-    dotfiles.nameText = "miipium";  // the rice's display name here (was "illogical-impulse")
+    dotfiles.nameText = "miipium";  // the rice's display name
     dotfiles.linkText = "https://github.com/miimeep/codenamemeep";
     dotfiles.buttons = {
-        {{}, {}, {}, "auto_stories", tr("Documentation"), true,
-         "https://end-4.github.io/dots-hyprland-wiki/en/ii-qs/02usage/"},
-        {{}, {}, {}, "adjust", tr("Issues"), false, "https://github.com/end-4/dots-hyprland/issues"},
-        {{}, {}, {}, "forum", tr("Discussions"), true, "https://github.com/end-4/dots-hyprland/discussions"},
-        {{}, {}, {}, "favorite", tr("Donate"), true, "https://github.com/sponsors/end-4"},
+        {{}, {}, {}, "auto_stories", tr("Documentation"), true, "https://github.com/miimeep/codenamemeep#readme"},
+        {{}, {}, {}, "adjust", tr("Issues"), false, "https://github.com/miimeep/codenamemeep/issues"},
+        {{}, {}, {}, "code", tr("Source code"), true, "https://github.com/miimeep/codenamemeep"},
+        {{}, {}, {}, "history", tr("Changes"), true, "https://github.com/miimeep/codenamemeep/commits/master"},
     };
     relative_ = {distro, dotfiles};
 

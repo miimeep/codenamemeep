@@ -208,6 +208,13 @@ bool parseDevicesJson(const std::string& text, XkbState& xkb) {
     for (const auto& keyboard : value["keyboards"]) {
         if (!keyboard.is_object() || !keyboard.value("main", false)) continue;
         xkb.layoutCodes.clear();
+        xkb.layoutList = stringOr(keyboard, "layout");
+        xkb.mainKeyboard = stringOr(keyboard, "name");
+        xkb.variantList = stringOr(keyboard, "variant");
+        xkb.optionList = stringOr(keyboard, "options");
+        xkb.activeIndex = keyboard.contains("active_layout_index") && keyboard["active_layout_index"].is_number_integer()
+                              ? keyboard["active_layout_index"].get<int>()
+                              : 0;
         std::stringstream layouts(stringOr(keyboard, "layout"));
         std::string code;
         while (std::getline(layouts, code, ',')) xkb.layoutCodes.push_back(code);

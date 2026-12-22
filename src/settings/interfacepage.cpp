@@ -3,6 +3,7 @@
 #include "settings/interfacepage.h"
 
 #include "foundation/i18n.h"
+#include "settings/hyprpages.h"
 
 namespace codenamemeep {
 
@@ -18,8 +19,9 @@ FormPredicate isFalse(std::string key) {
 
 }  // namespace
 
-std::vector<FormItem> interfaceItems(const std::function<std::string(const char*)>& tr) {
+std::vector<FormItem> interfaceItems(const std::function<std::string(const char*)>& tr, const SettingsEnv* env) {
     std::vector<FormItem> page;
+    if (env) page.push_back(cursorItems(*env, tr));
 
     // Cheat sheet. The Super key options are nerd font glyphs shown as text.
     std::vector<FormOption> superKeys;
@@ -53,27 +55,13 @@ std::vector<FormItem> interfaceItems(const std::function<std::string(const char*
                         formSwitch("keep", tr("Pinned on startup"), "dock.pinnedOnStartup")}),
          formSwitch("colors", tr("Tint app icons"), "dock.monochromeIcons")}));
 
+    // codenamemeep has no lock screen of its own: Super + L runs
+    // `loginctl lock-session`, which hypridle answers with Hyprlock. (The rice's
+    // section set up its Quickshell lock screen, so none of its options applied.)
     page.push_back(formSection(
         "lock", tr("Lock screen"),
-        {formSwitch("water_drop", tr("Use Hyprlock (instead of Quickshell)"), "lock.useHyprlock",
-                    tr("If you want to somehow use fingerprint unlock...")),
-         formSwitch("account_circle", tr("Launch on startup"), "lock.launchOnStartup"),
-         formSubsection(tr("Security"),
-                        {formSwitch("settings_power", tr("Require password to power off/restart"),
-                                    "lock.security.requirePasswordToPower",
-                                    tr("Remember that on most devices one can always hold the power button to force "
-                                       "shutdown\nThis only makes it a tiny bit harder for accidents to happen")),
-                         formSwitch("key_vertical", tr("Also unlock keyring"), "lock.security.unlockKeyring",
-                                    tr("This is usually safe and needed for your browser and AI sidebar anyway\nMostly "
-                                       "useful for those who use lock on startup instead of a display manager that does "
-                                       "it (GDM, SDDM, etc.)"))}),
-         formSubsection(tr("Style: general"),
-                        {formSwitch("center_focus_weak", tr("Center clock"), "lock.centerClock"),
-                         formSwitch("info", tr("Show \"Locked\" text"), "lock.showLockedText"),
-                         formSwitch("shapes", tr("Use varying shapes for password characters"), "lock.materialShapeChars")}),
-         formSubsection(tr("Style: Blurred"),
-                        {formSwitch("blur_on", tr("Enable blur"), "lock.blur.enable"),
-                         formSpin("loupe", tr("Extra wallpaper zoom (%)"), "lock.blur.extraZoom", 1, 150, 2, 100)})}));
+        {formNotice("info", tr("The screen is locked with Hyprlock (Super + L, or after the idle timeout). Its look "
+                               "is set in ~/.config/hypr/hyprlock.conf; the clock format follows General \u2192 Time."))}));
 
     page.push_back(formSection(
         "notifications", tr("Notifications"),
@@ -228,7 +216,7 @@ std::unique_ptr<SettingsPage> makeInterfacePage(const SettingsEnv& env, Settings
     const auto tr = [&env](const char* text) {
         return env.translation ? env.translation->tr(text) : std::string(text);
     };
-    return std::make_unique<FormPage>(env, host, interfaceItems(tr));
+    return std::make_unique<FormPage>(env, host, interfaceItems(tr, &env));
 }
 
 }  // namespace codenamemeep

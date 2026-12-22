@@ -226,8 +226,15 @@ void Bluez::call(const std::string& path, const char* interface, const char* mem
     sd_bus_call_method_async(bus_.get(), nullptr, kService, path.c_str(), interface, member, onReply, this, "");
 }
 
+std::optional<bool> bluetoothRestore(std::optional<bool> saved, bool powered) {
+    const bool want = saved.value_or(false);
+    if (want == powered) return std::nullopt;
+    return want;
+}
+
 void Bluez::setEnabled(bool enabled) {
     if (!bus_.get() || adapter_.empty()) return;
+    if (onSetEnabled) onSetEnabled(enabled);
     ++calls_;
     sd_bus_call_method_async(bus_.get(), nullptr, kService, adapter_.c_str(), kProperties, "Set", onReply, this, "ssv",
                              "org.bluez.Adapter1", "Powered", "b", static_cast<int>(enabled));

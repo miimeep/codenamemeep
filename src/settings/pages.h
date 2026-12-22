@@ -1,6 +1,6 @@
 // The form-built Settings pages: Quick (0), General (1), Bar (2),
 // Background (3), Services (5) and Advanced (6). Interface (4) has its own
-// file; About (7) is not a form.
+// file, Displays (7) and Keybinds (8) are in hyprpages; About (9) is not a form.
 #pragma once
 
 #include <memory>

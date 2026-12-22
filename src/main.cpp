@@ -20,6 +20,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -43,6 +44,7 @@
 #include "bar/render.h"
 #include "bar/system.h"
 #include "foundation/config.h"
+#include "foundation/hyprsettings.h"
 #include "foundation/i18n.h"
 #include "foundation/paths.h"
 #include "foundation/persistent.h"
@@ -345,6 +347,9 @@ struct TrayMenuWindow : Surface {
     Rect anchor;  // the item, in the parent's coordinates
     int32_t scale = 1;
     std::unique_ptr<DbusMenu> menu;
+    // A menu of the shell's own (the keyboard layouts) instead of a tray item's.
+    std::unique_ptr<DbusMenuEntry> localMenu;
+    std::function<void(int32_t)> localTriggered;
     std::unique_ptr<TrayMenuView> view;
     std::vector<std::pair<int32_t, cairo_surface_t*>> icons;  // per entry id; nullptr: none
     Effects fx;
@@ -532,6 +537,7 @@ struct SettingsSurface : Surface {
     bool keyboardFocus = false;
     bool closeRequested = false;  // root.close() / xdg_toplevel.close, handled by the loop
     std::unique_ptr<AppIconResolver> icons;  // Quickshell.iconPath for the About page
+    JobList jobs;  // the pages' background commands (matugen); they end with the window
     std::unique_ptr<SettingsEnv> env;
     std::unique_ptr<SettingsWindow> window;
 };
@@ -871,6 +877,13 @@ struct App {
     std::unique_ptr<SongRec> songRec;  // with its first toggle
     std::unique_ptr<Wifi> wifi;
     std::unique_ptr<Bluez> bluez;
+    std::string bluetoothRestoredAdapter;  // the adapter the saved Powered state went to
+    // ~/.config/hypr/codenamemeep/settings.lua: what it holds, and when the
+    // next render is due (config "hyprland" changes, debounced).
+    std::string hyprSettingsText;
+    json hyprSettingsSeen;  // the config's "hyprland" object the file was last checked against
+    std::optional<Clock::time_point> hyprSettingsDue;
+    std::string cursorApplied;  // "theme size" last applied live
     std::unique_ptr<ToggleService> toggles;
     std::vector<std::string> delayedCommand;  // delayedActionTimer
     Clock::time_point delayedDue{};
@@ -3397,6 +3410,115 @@ void toggleTrayMenu(App& app, Surface& parent, const Rect& anchor, const TrayIte
     app.trayMenu->menu->open();
 }
 
+// The bar's keyboard layout indicator, clicked: the layouts (the current one
+// checked) to switch with the mouse, and the Settings pages for the layouts
+// and the switch keys. A menu of the tray menu's kind, built here.
+constexpr const char* kLayoutMenuKey = "codenamemeep:keyboard-layouts";
+constexpr int32_t kLayoutMenuLayouts = 100;
+constexpr int32_t kLayoutMenuOptions = 2;
+constexpr int32_t kLayoutMenuKeys = 3;
+
+void refreshXkbDevices(App& app);
+void createSettingsWindow(App& app, int page);
+
+void openSettingsAt(App& app, int page) {
+    if (app.settings && app.settings->window) {
+        app.settings->window->setCurrentPage(page);
+        app.settings->needsDraw = true;
+        return;
+    }
+    createSettingsWindow(app, page);
+}
+
+void switchKeyboardLayout(App& app, int index) {
+    const std::string n = std::to_string(index);
+    const std::string reply = hyprlandRequest(app.paths.runtimeDir, "switchxkblayout all " + n);
+    if (reply.rfind("ok", 0) != 0 && !app.xkb.mainKeyboard.empty()) {
+        hyprlandRequest(app.paths.runtimeDir, "switchxkblayout " + app.xkb.mainKeyboard + " " + n);
+    }
+}
+
+void toggleLayoutMenu(App& app, Surface& parent, const Rect& anchor) {
+    if (app.trayMenu && app.trayMenu->itemKey == kLayoutMenuKey) {
+        destroyTrayMenu(app);
+        return;
+    }
+    destroyTrayMenu(app);
+    zwlr_layer_surface_v1* layer = layerOf(app, &parent);
+    if (!app.wmBase || !layer) return;
+    refreshXkbDevices(app);  // the lists as Hyprland has them now
+    auto root = std::make_unique<DbusMenuEntry>();
+    {
+        // base.lst names, for the labels only: not kept.
+        const XkbNames names = parseXkbNames(app.xkbBaseLst);
+        const std::vector<std::string> layouts = splitList(app.xkb.layoutList);
+        int active = app.xkb.activeIndex;
+        for (size_t i = 0; i < layouts.size() && i < 32; ++i) {
+            if (layoutLabel(names, app.xkb.layoutList, app.xkb.variantList, i) == app.xkb.currentLayoutName) {
+                active = static_cast<int>(i);
+            }
+        }
+        for (size_t i = 0; i < layouts.size() && i < 32; ++i) {
+            DbusMenuEntry e;
+            e.id = kLayoutMenuLayouts + static_cast<int32_t>(i);
+            e.text = layoutLabel(names, app.xkb.layoutList, app.xkb.variantList, i);
+            e.toggle = MenuToggle::RadioButton;
+            e.toggleState = static_cast<int>(i) == active ? 1 : 0;
+            root->children.push_back(std::move(e));
+        }
+    }
+    DbusMenuEntry separator;
+    separator.id = 1;
+    separator.separator = true;
+    root->children.push_back(separator);
+    DbusMenuEntry options;
+    options.id = kLayoutMenuOptions;
+    options.text = app.translation.tr("Layouts and variants\u2026");
+    root->children.push_back(options);
+    DbusMenuEntry keys;
+    keys.id = kLayoutMenuKeys;
+    keys.text = app.translation.tr("Switch keys\u2026");
+    root->children.push_back(keys);
+
+    auto win = std::make_unique<TrayMenuWindow>();
+    TrayMenuWindow* w = win.get();
+    win->app = &app;
+    win->parent = &parent;
+    win->itemKey = kLayoutMenuKey;
+    win->anchor = anchor;
+    win->scale = scaleOf(app, &parent);
+    win->localMenu = std::move(root);
+    win->localTriggered = [&app](int32_t id) {
+        if (id >= kLayoutMenuLayouts) switchKeyboardLayout(app, id - kLayoutMenuLayouts);
+        else if (id == kLayoutMenuOptions) openSettingsAt(app, 1);  // General: Language
+        else if (id == kLayoutMenuKeys) openSettingsAt(app, 8);     // Keybinds
+    };
+    TrayMenuView::Env env{app.theme, app.renderer->textMeasurer(),
+                          [&app](const char* text) { return app.translation.tr(text); },
+                          [](const DbusMenuEntry&, int) -> cairo_surface_t* { return nullptr; }};
+    TrayMenuView::Host host;
+    host.triggered = [w](int32_t id) {
+        if (w->localTriggered) w->localTriggered(id);
+    };
+    host.close = [w] { w->closeRequested = true; };
+    win->view = std::make_unique<TrayMenuView>(std::move(env), std::move(host), std::string(), false);
+    win->view->setShowRule(false);
+    win->view->setMenu(win->localMenu.get());
+    win->width = static_cast<uint32_t>(win->view->windowWidth());
+    win->height = static_cast<uint32_t>(win->view->windowHeight());
+    xdg_positioner* positioner = trayMenuPositioner(app, *win);
+    win->surface = wl_compositor_create_surface(app.compositor);
+    win->xdgSurface = xdg_wm_base_get_xdg_surface(app.wmBase, win->surface);
+    xdg_surface_add_listener(win->xdgSurface, &kTrayMenuSurfaceListener, win.get());
+    win->popup = xdg_surface_get_popup(win->xdgSurface, nullptr, positioner);
+    xdg_popup_add_listener(win->popup, &kTrayMenuPopupListener, win.get());
+    zwlr_layer_surface_v1_get_popup(layer, win->popup);
+    xdg_positioner_destroy(positioner);
+    wl_surface_commit(win->surface);
+    app.trayMenu = std::move(win);
+    app.trayGrabReleased = false;
+}
+
 void drawTrayMenu(App& app) {
     if (!app.trayMenu) return;
     TrayMenuWindow& win = *app.trayMenu;
@@ -3407,7 +3529,7 @@ void drawTrayMenu(App& app) {
         trayTogglePin(app, id);
         return;
     }
-    if (win.closeRequested || win.done || !app.tray || !app.tray->find(win.itemKey)) {
+    if (win.closeRequested || win.done || (!win.localMenu && (!app.tray || !app.tray->find(win.itemKey)))) {
         destroyTrayMenu(app);
         return;
     }
@@ -3844,6 +3966,16 @@ void handlePress(App& app, BarWindow& bar, uint32_t button) {
                 app.sidebarRightOpen = !app.sidebarRightOpen;
             }
             break;
+        case BarRegion::KeyboardLayout:
+            // The layout menu; right click still opens the sidebar.
+            if (button == BTN_LEFT) {
+                for (const Indicator& indicator : layout.indicators) {
+                    if (indicator.kind == IndicatorKind::Keyboard) toggleLayoutMenu(app, bar, indicator.rect);
+                }
+            } else if (button == BTN_RIGHT) {
+                app.sidebarRightOpen = !app.sidebarRightOpen;
+            }
+            break;
         case BarRegion::Workspaces:
             if (button == BTN_LEFT) {
                 const size_t index = static_cast<size_t>(hit.index);
@@ -3925,6 +4057,7 @@ void handleScroll(App& app, BarWindow& bar, double delta) {
             break;
         case BarRegion::RightSide:
         case BarRegion::RightSidebarButton:
+        case BarRegion::KeyboardLayout:
         case BarRegion::TrayOverflow:  // the tray takes no wheel: barRightSideMouseArea's
         case BarRegion::TrayItem:
             changeVolume(app, delta < 0);
@@ -3951,7 +4084,8 @@ void trackBarScroll(App& app, BarWindow& bar) {
     if (bar.pointerInside && std::hypot(bar.pointerX - bar.scrollX, bar.pointerY - bar.scrollY) <= 20) {
         const BarHit hit = hitTestBar(layoutFor(app, bar, inputsFor(app, bar)), bar.pointerX, bar.pointerY);
         if (hit.region == BarRegion::RightSide || hit.region == BarRegion::RightSidebarButton
-            || hit.region == BarRegion::TrayOverflow || hit.region == BarRegion::TrayItem) {
+            || hit.region == BarRegion::KeyboardLayout || hit.region == BarRegion::TrayOverflow
+            || hit.region == BarRegion::TrayItem) {
             return;
         }
     }
@@ -4201,11 +4335,19 @@ void configChanged(App& app);
 
 std::filesystem::path riceShellDir(const App& app);
 
+// ~/.config/codenamemeep/<name> when it exists, else the rice's
+// ~/.config/illogical-impulse/<name> (user translations, launcher actions).
+std::filesystem::path userConfigDir(const App& app, const char* name) {
+    std::error_code ec;
+    const std::filesystem::path own = app.paths.configHome / "codenamemeep" / name;
+    return std::filesystem::is_directory(own, ec) ? own : app.paths.configHome / "illogical-impulse" / name;
+}
+
 // Translation.allAvailableLanguages: the *.json names in the translations
 // and generated dirs, sorted and unique. Scanned each time the window opens.
 std::vector<std::string> availableLanguages(const App& app) {
     std::vector<std::string> out;
-    for (const auto& dir : {app.paths.translationsDir(), app.paths.configHome / "illogical-impulse" / "translations"}) {
+    for (const auto& dir : {app.paths.translationsDir(), userConfigDir(app, "translations")}) {
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
             if (entry.path().extension() == ".json") out.push_back(entry.path().stem().string());
@@ -4227,7 +4369,19 @@ void createSettingsWindow(App& app, int page) {
         app.paths.configFile(), std::filesystem::temp_directory_path() / "codenamemeep-icons",
         [icons](const std::string& name, int size) { return icons->iconPath(name, size); },
         kdeLinkColor(app.paths.configHome / "kdeglobals"), riceShellDir(app), app.paths.configHome,
-        availableLanguages(app), app.paths.dataDir()});
+        availableLanguages(app), app.paths.dataDir(), app.xkb.layoutList, app.xkb.variantList, app.xkb.optionList,
+        app.xkbBaseLst, cursorThemes(defaultIconDirs(app.paths.home, app.paths.dataHome)),
+        std::getenv("XCURSOR_THEME") ? std::getenv("XCURSOR_THEME") : "",
+        std::clamp(std::getenv("XCURSOR_SIZE") ? std::atoi(std::getenv("XCURSOR_SIZE")) : 24, 8, 256)});
+    {
+        // init.lua (standalone) or the overlay snippet (ii's config) loads settings.lua.
+        const std::filesystem::path hypr = app.paths.configHome / "hypr";
+        bool wired = false;
+        for (const auto& file : {hypr / "codenamemeep" / "init.lua", hypr / "custom" / "codenamemeep.lua"}) {
+            wired = wired || readTextFile(file).find("codenamemeep.settings") != std::string::npos;
+        }
+        win->env->hyprSettingsWired = wired;
+    }
     SettingsHost host;
     App* appPtr = &app;
     host.close = [appPtr] {
@@ -4249,6 +4403,14 @@ void createSettingsWindow(App& app, int page) {
         requestPaste(*appPtr);
     };
     host.run = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
+    host.hyprRequest = [appPtr](const std::string& request) { return hyprlandRequest(appPtr->paths.runtimeDir, request); };
+    SettingsSurface* winPtr = win.get();
+    host.capture = [winPtr](const std::vector<std::string>& argv, std::function<void(int, const std::string&)> done) {
+        winPtr->jobs.run(argv, [winPtr, done = std::move(done)](int code, const std::string& out) {
+            done(code, out);
+            winPtr->needsDraw = true;
+        });
+    };
     win->window = std::make_unique<SettingsWindow>(*win->env, std::move(host), page);
 
     win->surface = wl_compositor_create_surface(app.compositor);
@@ -4721,6 +4883,21 @@ void applyBluezState(App& app) {
     bool connected = false;
     for (const BluetoothDevice& device : app.bluez->devices()) connected = connected || device.connected;
     info.connected = info.enabled && connected;
+    // Once per adapter (and daemon run): the state last chosen in the shell,
+    // off if never. CODENAMEMEEP_BLUETOOTH_RESTORE=0 turns this off (test rigs
+    // share the real system bus).
+    const std::string& adapter = app.bluez->adapter();
+    if (!adapter.empty() && adapter != app.bluetoothRestoredAdapter) {
+        app.bluetoothRestoredAdapter = adapter;
+        const char* restore = std::getenv("CODENAMEMEEP_BLUETOOTH_RESTORE");
+        if (!(restore && std::string(restore) == "0")) {
+            const json* saved = std::as_const(app.persistent).find("bluetooth.enabled");
+            const std::optional<bool> want = bluetoothRestore(
+                saved && saved->is_boolean() ? std::optional<bool>(saved->get<bool>()) : std::nullopt,
+                app.bluez->enabled());
+            if (want) app.bluez->setEnabled(*want);
+        }
+    }
 }
 
 void ensureBluez(App& app) {
@@ -4730,6 +4907,8 @@ void ensureBluez(App& app) {
             redrawSidebarRight(app);
             markRedraw(app);
         });
+        // The shell's toggles: remembered for the next start.
+        app.bluez->onSetEnabled = [&app](bool enabled) { app.persistent.set("bluetooth.enabled", enabled); };
     }
     app.bluez->open();
 }
@@ -5178,7 +5357,7 @@ LauncherEnv launcherEnv(App& app) {
     env.dispatch = [&app](const std::string& lua) { hyprlandDispatch(app.paths.runtimeDir, lua); };
     env.networkName = [] { return std::string(); };  // Network.networkName is not tracked
     env.shellDir = riceShellDir(app);
-    env.userActions = app.paths.configHome / "illogical-impulse" / "actions";
+    env.userActions = userConfigDir(app, "actions");
     // The ii rice's copy (it may be edited), else the bundled one from
     // dots-hyprland: without either the emoji search had nothing to search.
     env.emojiScript = app.paths.configHome / "hypr" / "hyprland" / "scripts" / "fuzzel-emoji.sh";
@@ -6954,8 +7133,69 @@ std::string sidebarLeftSummary(const App& app) {
     return out;
 }
 
+std::filesystem::path hyprSettingsFile(const App& app) {
+    return app.paths.configHome / "hypr" / "codenamemeep" / "settings.lua";
+}
+
+std::string cursorSetting(const SettingsStore& config) {
+    const std::string theme = config.getString("hyprland.cursor.theme");
+    if (!validCursorTheme(theme)) return {};
+    return theme + " " + std::to_string(std::clamp(config.getInt("hyprland.cursor.size", 24), 8, 256));
+}
+
+// Writes settings.lua when what the config asks for differs from the file,
+// then has Hyprland reload. A file that does not exist is only made once
+// there is something in it.
+void writeHyprSettings(App& app) {
+    app.hyprSettingsDue.reset();
+    // base.lst is read for the check only (it is ~1000 names): not kept.
+    const XkbNames names = parseXkbNames(app.xkbBaseLst.empty() ? readTextFile(kXkbBaseLst) : app.xkbBaseLst);
+    const std::string text = renderHyprSettings(app.config, names.empty() ? nullptr : &names);
+    if (text == app.hyprSettingsText) return;
+    const std::filesystem::path file = hyprSettingsFile(app);
+    std::error_code ec;
+    if (app.hyprSettingsText.empty() && !std::filesystem::exists(file, ec) && text == renderHyprSettings(SettingsStore{})) {
+        return;
+    }
+    std::filesystem::create_directories(file.parent_path(), ec);
+    const std::filesystem::path tmp = file.string() + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        out << text;
+        if (!out) return;
+    }
+    std::filesystem::rename(tmp, file, ec);
+    if (ec) return;
+    // Outputs are only touched when a monitor line changed.
+    const bool monitors = monitorLines(text) != monitorLines(app.hyprSettingsText);
+    app.hyprSettingsText = text;
+    hyprlandRequest(app.paths.runtimeDir, monitors ? "reload" : "reload config-only");
+}
+
+void hyprSettingsChanged(App& app) {
+    const json* now = std::as_const(app.config).find("hyprland");
+    const json current = now ? *now : json();
+    if (current != app.hyprSettingsSeen) {
+        app.hyprSettingsSeen = current;
+        app.hyprSettingsDue = Clock::now() + std::chrono::milliseconds(800);
+    }
+    // The cursor changes at once: Hyprland's own, and GTK's for apps that read it.
+    const std::string cursor = cursorSetting(app.config);
+    if (cursor != app.cursorApplied) {
+        app.cursorApplied = cursor;
+        if (!cursor.empty()) {
+            const std::string theme = app.config.getString("hyprland.cursor.theme");
+            const std::string size = cursor.substr(cursor.rfind(' ') + 1);
+            hyprlandRequest(app.paths.runtimeDir, "setcursor " + cursor);
+            spawnDetached({"gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", theme});
+            spawnDetached({"gsettings", "set", "org.gnome.desktop.interface", "cursor-size", size});
+        }
+    }
+}
+
 void configChanged(App& app) {
     app.theme.applyConfig(app.config);
+    hyprSettingsChanged(app);
     if (app.nightLight) app.nightLight->setSchedule(nightLightSchedule(app.config));
     if (app.brightness) {
         app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
@@ -6963,7 +7203,7 @@ void configChanged(App& app) {
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
     syncBars(app);
     if (app.overlay) app.overlay->configChanged();
-    if (app.settings) {
+    if (app.settings && app.settings->window) {  // (not while the window is being destroyed)
         app.settings->window->configChanged();
         app.settings->needsDraw = true;
     }
@@ -7795,8 +8035,17 @@ bool loadFoundation(App& app, const char* who) {
         return false;
     }
     app.theme.applyConfig(app.config);
+    {
+        // settings.lua as Hyprland loaded it; rewritten in the loop if the config moved on.
+        std::ifstream in(hyprSettingsFile(app));
+        app.hyprSettingsText.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        app.cursorApplied = cursorSetting(app.config);
+        const json* seen = std::as_const(app.config).find("hyprland");
+        app.hyprSettingsSeen = seen ? *seen : json();
+        if (renderHyprSettings(app.config) != app.hyprSettingsText) app.hyprSettingsDue = Clock::now();
+    }
     loadThemeColors(app);
-    app.translation.load(app.paths.translationsDir(), app.paths.configHome / "illogical-impulse" / "translations",
+    app.translation.load(app.paths.translationsDir(), userConfigDir(app, "translations"),
                          languageFromConfig(app.config));
     return true;
 }
@@ -7951,6 +8200,7 @@ int main(int argc, char** argv) {
         app.files.tick(now);
         app.config.flushDue(now);  // Config.qml readWriteDelay
         app.persistent.flushDue(now);
+        if (app.hyprSettingsDue && now >= *app.hyprSettingsDue) writeHyprSettings(app);
 
         // DateTime.qml clock: minute precision unless time.secondPrecision.
         const auto systemNow = std::chrono::system_clock::now();
@@ -8106,6 +8356,10 @@ int main(int argc, char** argv) {
         consider(app.bus.timeoutMs(now));
         if (app.mpris) consider(app.mpris->timeoutMs(now));
         consider(app.persistent.waitMs(now));
+        if (app.hyprSettingsDue) {
+            consider(static_cast<int>(std::max<long long>(
+                0, std::chrono::duration_cast<std::chrono::milliseconds>(*app.hyprSettingsDue - now).count() + 1)));
+        }
         {
             const long long msIntoTick = std::chrono::duration_cast<std::chrono::milliseconds>(
                 systemNow.time_since_epoch()).count() % (secondPrecision ? 1000 : 60000);
@@ -8246,6 +8500,9 @@ int main(int argc, char** argv) {
         const size_t songRecFds = fds.size();
         const SongRec* polledSongRec = app.songRec.get();
         if (app.songRec) app.songRec->appendPollFds(fds);
+        const size_t settingsFds = fds.size();
+        JobList* polledSettingsJobs = app.settings && !app.settings->jobs.empty() ? &app.settings->jobs : nullptr;
+        if (polledSettingsJobs) polledSettingsJobs->appendPollFds(fds);
         const size_t brightnessFds = fds.size();
         app.brightness->appendPollFds(fds);  // last: its slot count can change during dispatch
         if (poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout) < 0 && errno != EINTR) {
@@ -8296,6 +8553,9 @@ int main(int argc, char** argv) {
             for (ChildProcess* process : regionProcs) {
                 if (process->dispatch(fds, index)) regionProcessExited(app, process);
             }
+        }
+        if (polledSettingsJobs && app.settings && &app.settings->jobs == polledSettingsJobs) {
+            polledSettingsJobs->dispatch(fds, settingsFds);
         }
         if (polledSongRec && app.songRec.get() == polledSongRec) {
             size_t index = songRecFds;

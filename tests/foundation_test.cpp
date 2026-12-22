@@ -39,7 +39,7 @@ void writeJson(const fs::path& path, const std::string& text) {
 }
 
 void testPaths(const Paths& paths) {
-    CHECK(endsWith(paths.configFile().string(), "illogical-impulse/config.json"));
+    CHECK(endsWith(paths.configFile().string(), "codenamemeep/config.json"));
     CHECK(endsWith(paths.stateFile().string(), "quickshell/states.json"));  // Persistent.qml: Directories.state
     CHECK(endsWith(paths.generatedColorsFile().string(), "quickshell/user/generated/colors.json"));
     CHECK(fs::exists(paths.iconsDir() / "gentoo-symbolic.svg"));

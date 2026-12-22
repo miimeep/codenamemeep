@@ -14,7 +14,8 @@ XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 CACHE_DIR="$XDG_CACHE_HOME/quickshell"
 STATE_DIR="$XDG_STATE_HOME/quickshell"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SHELL_CONFIG_FILE="$XDG_CONFIG_HOME/illogical-impulse/config.json"
+SHELL_CONFIG_FILE="$XDG_CONFIG_HOME/codenamemeep/config.json"
+[ -f "$SHELL_CONFIG_FILE" ] || SHELL_CONFIG_FILE="$XDG_CONFIG_HOME/illogical-impulse/config.json"
 MATUGEN_DIR="$XDG_CONFIG_HOME/matugen"
 DATA_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 if [ -f "$MATUGEN_DIR/config.toml" ]; then
@@ -269,6 +270,20 @@ switch() {
             # Update wallpaper path in config
             set_wallpaper_path "$imgpath"
             remove_restore
+        fi
+    fi
+
+    # codenamemeep Settings' custom accent: one of matugen's candidate colours
+    # for this very wallpaper (appearance.palette.customAccent). A new
+    # wallpaper goes back to matugen's own pick (index 0).
+    if [[ "$color_flag" != "1" && -n "$imgpath" && -f "$SHELL_CONFIG_FILE" ]]; then
+        custom_accent=$(jq -r --arg img "$imgpath" \
+            '.appearance.palette.customAccent | select(type == "object" and .wallpaper == $img) | "\(.index) \(.color)"' \
+            "$SHELL_CONFIG_FILE" 2>/dev/null)
+        read -r custom_index custom_color <<< "$custom_accent"
+        if [[ "$custom_index" =~ ^[0-4]$ && "$custom_color" =~ ^#[A-Fa-f0-9]{6}$ ]]; then
+            matugen_args[1]="$custom_index"
+            generate_colors_material_args=(--color "$custom_color")
         fi
     fi
 

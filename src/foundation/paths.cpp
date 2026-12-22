@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <system_error>
 #include <string>
 
 namespace codenamemeep {
@@ -35,7 +36,19 @@ Paths Paths::detect() {
 }
 
 fs::path Paths::configFile() const {
+    return configHome / "codenamemeep" / "config.json";
+}
+
+fs::path Paths::legacyConfigFile() const {
     return configHome / "illogical-impulse" / "config.json";
+}
+
+bool Paths::migrateLegacyConfig() const {
+    std::error_code ec;
+    const fs::path target = configFile();
+    if (fs::exists(target, ec) || !fs::is_regular_file(legacyConfigFile(), ec)) return false;
+    fs::create_directories(target.parent_path(), ec);
+    return fs::copy_file(legacyConfigFile(), target, ec) && !ec;
 }
 
 // Directories.state: Qt StandardPaths.StateLocation for the "quickshell"

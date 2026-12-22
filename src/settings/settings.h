@@ -41,7 +41,7 @@ inline constexpr int kSettingsWidth = 1100;  // ApplicationWindow width/height
 inline constexpr int kSettingsHeight = 750;
 inline constexpr int kSettingsMinWidth = 750;  // minimumWidth/minimumHeight
 inline constexpr int kSettingsMinHeight = 500;
-inline constexpr const char* kSettingsTitle = "illogical-impulse Settings";  // the Hyprland float rule's title
+inline constexpr const char* kSettingsTitle = "codenamemeep Settings";  // the Hyprland float rule's title
 
 // Pointer buttons (linux/input-event-codes.h values).
 inline constexpr uint32_t kSettingsLeftButton = 0x110;
@@ -65,7 +65,7 @@ struct SettingsEnv {
     const Translation* translation = nullptr;
     const SystemInfo& systemInfo;
     std::filesystem::path iconsDir;    // Quickshell.shellPath("assets/icons")
-    std::filesystem::path configFile;  // Directories.config/illogical-impulse/config.json
+    std::filesystem::path configFile;  // ~/.config/codenamemeep/config.json
     std::filesystem::path iconCacheDir;  // rasterized SVG logos
     // Quickshell.iconPath(name): the icon theme lookup.
     std::function<std::optional<std::filesystem::path>(const std::string&, int)> iconPath;
@@ -74,6 +74,17 @@ struct SettingsEnv {
     std::filesystem::path configHome;     // Directories.config (hypr/hyprlock.conf)
     std::vector<std::string> languages;   // Translation.allAvailableLanguages, sorted
     std::filesystem::path dataDir;        // bundled data (About's miipium.png)
+    // The Hyprland side (General's keyboard, Interface's cursor, Displays, Keybinds).
+    std::string kbLayouts;   // the main keyboard now: "us,ru"
+    std::string kbVariants;  // ",phonetic"
+    std::string kbOptions;   // "grp:win_space_toggle"
+    std::string xkbBaseLst;  // rules/base.lst, for the layout names
+    std::vector<std::string> cursorThemes;
+    std::string cursorTheme;  // XCURSOR_THEME now
+    int cursorSize = 24;      // XCURSOR_SIZE now
+    // The installed Hyprland config loads settings.lua (else install.sh has
+    // to run again for these pages to take effect).
+    bool hyprSettingsWired = true;
 };
 
 struct SettingsHost {
@@ -84,6 +95,11 @@ struct SettingsHost {
     std::function<void(const std::string&, const json&)> setValue;  // the same, any value
     std::function<void()> requestPaste;  // read the clipboard, then SettingsWindow::paste()
     std::function<void(const std::vector<std::string>&)> run;  // Quickshell.execDetached
+    // A Hyprland socket request ("j/monitors all") and its reply.
+    std::function<std::string(const std::string&)> hyprRequest;
+    // Runs argv in the background; `done` gets the exit code and stdout. The
+    // job ends with the window.
+    std::function<void(const std::vector<std::string>&, std::function<void(int, const std::string&)>)> capture;
 };
 
 // A ContentPage (StyledFlickable around a centred ColumnLayout, 20 px top
