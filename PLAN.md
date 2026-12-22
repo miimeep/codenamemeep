@@ -2048,6 +2048,30 @@ Audit findings that several modules rely on:
     - 21b. Workspace overview: the workspace grid with window previews
       (hyprland-toplevel-export, frames captured on open and freed on close), drag
       to move windows, click to focus, `overviewWorkspacesToggle` (Super+Tab).
+      - Done (`src/overview/workspaces.{h,cpp}`, previews in main.cpp). The grid
+        (2 x 5, scale 0.18, 345.6 x 187.2 workspaces on 1920 x 1080 with the
+        40 px bar) sits under the search bar; it is hidden while text is typed
+        and the surface is resized to the column (set_size, drawing waits for the
+        configure). Window rects, corner radii, z order, the 0.4 opacity of other
+        monitors' windows, the icon size, the hover/press overlays, the tooltip,
+        the focus indicator and its Behaviors follow OverviewWidget.qml.
+        Click focuses and closes, middle-click closes the window, a drag of 10 px
+        moves it to another workspace (`follow = false`) or, if floating, within
+        its own. Rig check against qs with three test windows (`rg*` shots):
+        geometry matches; drag and middle-click give the same clients as qs.
+      - Difference: the QML's ScreencopyView is live; here each window is
+        captured once (one capture in flight, shm, scaled at once to the drawn
+        size, the full frame freed) and again only when Hyprland reports it
+        moved, resized or changed workspace. Captures start/stop `screencast`
+        events, which are now ignored for the refresh (without that the overview
+        re-captured in a loop: 58 CPU ticks per 3 s, now 10 with the cursor).
+      - hyprland-toplevel-export-v1 names the wlr foreign-toplevel handle only for
+        its version 2 request, which is never sent; main.cpp defines a name-only
+        `zwlr_foreign_toplevel_handle_v1_interface` instead of another protocol.
+      - Memory (kB RSS / anon, three windows): before 43,328 / 7,292; open with
+        previews 48,216 / 7,380; searching 47,952 / 8,324; closed 46,968 / 8,776;
+        after 20 open/hover/close cycles 47,148 / 8,896, after 40 (with typing)
+        47,268 / 9,016. fds 14, 2 threads. CPU closed: 1 tick per 4 s.
     - 21c. Super key: tap opens the overview on release, Super+key runs only the
       keybind. `searchToggleRelease` toggles the ported overview instead of
       spawning `$CODENAMEMEEP_LAUNCHER`; check the interrupt hook in

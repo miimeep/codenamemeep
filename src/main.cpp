@@ -60,6 +60,7 @@
 #include "media/mediacontrols.h"
 #include "notifications/popup.h"
 #include "rightbar/right.h"
+#include <sys/mman.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "overview/overview.h"
@@ -97,10 +98,20 @@ using namespace codenamemeep;
 #undef namespace
 #include "xdg-shell-client-protocol.h"
 #include "hyprland-focus-grab-v1-client-protocol.h"
+#include "hyprland-toplevel-export-v1-client-protocol.h"
 #include "hyprland-global-shortcuts-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "alpha-modifier-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
+
+// hyprland-toplevel-export-v1 names zwlr_foreign_toplevel_handle_v1 as the
+// argument type of capture_toplevel_with_wlr_toplevel_handle (version 2),
+// which is never sent: only the type's name is needed to link.
+extern "C" {
+extern const wl_interface zwlr_foreign_toplevel_handle_v1_interface;
+const wl_interface zwlr_foreign_toplevel_handle_v1_interface = {"zwlr_foreign_toplevel_handle_v1", 3, 0, nullptr, 0,
+                                                                nullptr};
+}
 
 namespace {
 
@@ -342,7 +353,27 @@ struct OverviewWindow : Surface {
     bool keyboardFocus = false;
     std::unique_ptr<OverviewView> view;
     Rect region;  // the input region last set
+    // The size asked for with set_size; drawing waits for its configure.
+    uint32_t requestedWidth = 0;
+    uint32_t requestedHeight = 0;
+    bool awaitingConfigure = false;
+    struct Preview {
+        cairo_surface_t* surface = nullptr;  // at the size drawn, device pixels
+        int width = 0;
+        int height = 0;
+        bool stale = false;   // Hyprland changed something since it was taken
+        bool failed = false;
+    };
+    std::map<std::string, Preview> previews;  // by address; freed with the window
+    bool previewsChanged = false;
+    ~OverviewWindow() override {
+        for (auto& [address, p] : previews) {
+            if (p.surface) cairo_surface_destroy(p.surface);
+        }
+    }
 };
+struct PreviewCapture;
+void destroyPreviewCapture(App& app);
 
 // SidebarRight.qml's PanelWindow: exists only while sidebarRightOpen
 // (keepRightSidebarLoaded, which would keep it in memory, is ignored).
@@ -534,6 +565,11 @@ struct App {
     zwlr_layer_shell_v1* layerShell = nullptr;
     xdg_wm_base* wmBase = nullptr;
     hyprland_focus_grab_manager_v1* focusGrabManager = nullptr;
+    hyprland_toplevel_export_manager_v1* toplevelExport = nullptr;
+    std::unique_ptr<PreviewCapture> previewCapture;  // the overview's one capture in flight
+    unsigned previewCaptures = 0;   // started, for `search state`
+    unsigned overviewRefreshes = 0;
+    unsigned overviewFrames = 0;
     wl_data_device_manager* dataDeviceManager = nullptr;
     wl_subcompositor* subcompositor = nullptr;
     wp_viewporter* viewporter = nullptr;
@@ -4076,6 +4112,7 @@ void overviewLayerConfigure(void* data, zwlr_layer_surface_v1* layer, uint32_t s
     win.width = width;
     win.height = height;
     win.configured = true;
+    win.awaitingConfigure = false;
     win.needsDraw = true;
 }
 void overviewLayerClosed(void* data, zwlr_layer_surface_v1*) {
@@ -4107,6 +4144,7 @@ void destroyOverview(App& app) {
     }
     if (app.pasteTarget == PasteTarget::Overview) app.pasteTarget = PasteTarget::Anime;
     app.overviewText = win.view->search().fieldText();
+    destroyPreviewCapture(app);
     destroyFocusGrab(app);
     if (win.frame) wl_callback_destroy(win.frame);
     if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
@@ -4118,6 +4156,211 @@ void destroyOverview(App& app) {
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
+}
+
+// ---------------------------------------------------------------- window previews
+
+// ScreencopyView for the overview's windows: hyprland_toplevel_export_v1, one
+// frame at a time into a temporary shm buffer, scaled down at once to the size
+// it is drawn at; the buffer goes with the frame.
+struct PreviewCapture {
+    App* app = nullptr;
+    hyprland_toplevel_export_frame_v1* frame = nullptr;
+    std::string address;
+    int targetW = 1;
+    int targetH = 1;
+    uint32_t format = 0;
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+    bool haveShm = false;
+    bool yInvert = false;
+    wl_buffer* buffer = nullptr;
+    void* memory = nullptr;
+    size_t size = 0;
+};
+
+void finishPreview(App& app, cairo_surface_t* result);
+
+void previewBuffer(void* data, hyprland_toplevel_export_frame_v1*, uint32_t format, uint32_t width, uint32_t height,
+                   uint32_t stride) {
+    auto& c = *static_cast<PreviewCapture*>(data);
+    // The first 32-bit shm format we can read.
+    if (c.haveShm || (format != WL_SHM_FORMAT_ARGB8888 && format != WL_SHM_FORMAT_XRGB8888)) return;
+    c.haveShm = true;
+    c.format = format;
+    c.width = static_cast<int>(width);
+    c.height = static_cast<int>(height);
+    c.stride = static_cast<int>(stride);
+}
+void previewDamage(void*, hyprland_toplevel_export_frame_v1*, uint32_t, uint32_t, uint32_t, uint32_t) {}
+void previewFlags(void* data, hyprland_toplevel_export_frame_v1*, uint32_t flags) {
+    static_cast<PreviewCapture*>(data)->yInvert = (flags & HYPRLAND_TOPLEVEL_EXPORT_FRAME_V1_FLAGS_Y_INVERT) != 0;
+}
+void previewLinuxDmabuf(void*, hyprland_toplevel_export_frame_v1*, uint32_t, uint32_t, uint32_t) {}
+void previewBufferDone(void* data, hyprland_toplevel_export_frame_v1* frame) {
+    auto& c = *static_cast<PreviewCapture*>(data);
+    App& app = *c.app;
+    const size_t size = static_cast<size_t>(c.stride) * static_cast<size_t>(c.height);
+    // At most 64 MiB (an 8K window); anything else gives up on this one.
+    if (!c.haveShm || c.width <= 0 || c.height <= 0 || c.stride < c.width * 4 || size > (64u << 20)) {
+        finishPreview(app, nullptr);
+        return;
+    }
+    const int fd = memfd_create("codenamemeep-preview", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, static_cast<off_t>(size)) != 0) {
+        if (fd >= 0) close(fd);
+        finishPreview(app, nullptr);
+        return;
+    }
+    void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (memory == MAP_FAILED) {
+        close(fd);
+        finishPreview(app, nullptr);
+        return;
+    }
+    wl_shm_pool* pool = wl_shm_create_pool(app.shm, fd, static_cast<int32_t>(size));
+    c.buffer = wl_shm_pool_create_buffer(pool, 0, c.width, c.height, c.stride, c.format);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    c.memory = memory;
+    c.size = size;
+    hyprland_toplevel_export_frame_v1_copy(frame, c.buffer, 1);
+}
+void previewReady(void* data, hyprland_toplevel_export_frame_v1*, uint32_t, uint32_t, uint32_t) {
+    auto& c = *static_cast<PreviewCapture*>(data);
+    const cairo_format_t format = c.format == WL_SHM_FORMAT_ARGB8888 ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24;
+    cairo_surface_t* full =
+        cairo_image_surface_create_for_data(static_cast<unsigned char*>(c.memory), format, c.width, c.height, c.stride);
+    cairo_surface_t* small = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, c.targetW, c.targetH);
+    cairo_t* cr = cairo_create(small);
+    if (c.yInvert) {
+        cairo_translate(cr, 0, c.targetH);
+        cairo_scale(cr, 1, -1);
+    }
+    cairo_scale(cr, static_cast<double>(c.targetW) / c.width, static_cast<double>(c.targetH) / c.height);
+    cairo_set_source_surface(cr, full, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_destroy(full);
+    finishPreview(*c.app, small);
+}
+void previewFailed(void* data, hyprland_toplevel_export_frame_v1*) {
+    finishPreview(*static_cast<PreviewCapture*>(data)->app, nullptr);
+}
+const hyprland_toplevel_export_frame_v1_listener kPreviewListener = {
+    previewBuffer, previewDamage, previewFlags, previewReady, previewFailed, previewLinuxDmabuf, previewBufferDone};
+
+void destroyPreviewCapture(App& app) {
+    if (!app.previewCapture) return;
+    PreviewCapture& c = *app.previewCapture;
+    if (c.frame) hyprland_toplevel_export_frame_v1_destroy(c.frame);
+    if (c.buffer) wl_buffer_destroy(c.buffer);
+    if (c.memory) munmap(c.memory, c.size);
+    app.previewCapture.reset();
+}
+
+// The next window whose preview is missing or of another size.
+void startNextPreview(App& app) {
+    if (app.previewCapture || !app.overview || !app.toplevelExport) return;
+    OverviewWindow& win = *app.overview;
+    WorkspaceGrid* grid = win.view->grid();
+    if (!grid || !win.view->gridShown()) return;
+    const double scale = std::max(1, win.output->scale);
+    for (const WorkspaceGrid::Placed& p : grid->placed()) {
+        const int w = std::max(1, static_cast<int>(std::ceil(p.rect.w * scale)));
+        const int h = std::max(1, static_cast<int>(std::ceil(p.rect.h * scale)));
+        const std::string& address = p.client->address;
+        const auto it = win.previews.find(address);
+        if (it != win.previews.end() && it->second.width == w && it->second.height == h && !it->second.stale) continue;
+        if (it != win.previews.end() && it->second.failed && it->second.width == w && it->second.height == h) continue;
+        const unsigned long handle = std::strtoul(address.c_str(), nullptr, 16);
+        if (handle == 0) continue;
+        auto capture = std::make_unique<PreviewCapture>();
+        capture->app = &app;
+        capture->address = address;
+        capture->targetW = w;
+        capture->targetH = h;
+        capture->frame = hyprland_toplevel_export_manager_v1_capture_toplevel(app.toplevelExport, 0,
+                                                                             static_cast<uint32_t>(handle));
+        hyprland_toplevel_export_frame_v1_add_listener(capture->frame, &kPreviewListener, capture.get());
+        app.previewCapture = std::move(capture);
+        ++app.previewCaptures;
+        return;
+    }
+}
+
+void finishPreview(App& app, cairo_surface_t* result) {
+    if (!app.previewCapture) {
+        if (result) cairo_surface_destroy(result);
+        return;
+    }
+    const std::string address = app.previewCapture->address;
+    const int w = app.previewCapture->targetW;
+    const int h = app.previewCapture->targetH;
+    destroyPreviewCapture(app);
+    if (app.overview) {
+        OverviewWindow::Preview& p = app.overview->previews[address];
+        if (p.surface) cairo_surface_destroy(p.surface);
+        p.surface = result;
+        p.width = w;
+        p.height = h;
+        p.stale = false;
+        p.failed = result == nullptr;
+        app.overview->needsDraw = true;
+        app.overview->previewsChanged = true;
+    } else if (result) {
+        cairo_surface_destroy(result);
+    }
+}
+
+// HyprlandData for the open overview: monitors and clients, then the
+// previews of new or resized windows (and of all of them again, as a live
+// view would show them, since something changed).
+void refreshOverviewData(App& app, const std::string& monitors, const std::string& clients) {
+    if (!app.overview) return;
+    OverviewData data;
+    if (!parseOverviewMonitors(monitors, data) || !parseOverviewClients(clients, data)) return;
+    OverviewWindow& win = *app.overview;
+    const OverviewData* before = win.view->grid() ? &win.view->grid()->data() : nullptr;
+    // Previews of windows that are gone are freed; one whose window moved,
+    // resized or changed workspace is taken again.
+    for (auto it = win.previews.begin(); it != win.previews.end();) {
+        const auto now = std::find_if(data.clients.begin(), data.clients.end(),
+                                      [&](const OverviewClient& c) { return c.address == it->first; });
+        if (now != data.clients.end()) {
+            const OverviewClient* old = nullptr;
+            if (before) {
+                for (const OverviewClient& c : before->clients) {
+                    if (c.address == it->first) old = &c;
+                }
+            }
+            if (!old || old->workspace != now->workspace || old->width != now->width || old->height != now->height ||
+                old->atX != now->atX || old->atY != now->atY || old->fullscreen != now->fullscreen) {
+                it->second.stale = true;
+            }
+            ++it;
+        } else {
+            if (it->second.surface) cairo_surface_destroy(it->second.surface);
+            it = win.previews.erase(it);
+        }
+    }
+    ++app.overviewRefreshes;
+    win.view->setWorkspaces(std::move(data), win.output->name);
+    win.needsDraw = true;
+    startNextPreview(app);
+}
+
+// Centred by the compositor: the same parity as the output's width keeps
+// the Column on the pixel the full-screen QML window puts it.
+std::pair<uint32_t, uint32_t> overviewSurfaceSize(const OverviewWindow& win) {
+    int w = static_cast<int>(win.view->surfaceWidth());
+    const Output& output = *win.output;
+    const bool rotated = (output.transform & 1) != 0;
+    const int logicalWidth = (rotated ? output.modeHeight : output.modeWidth) / std::max(1, output.scale);
+    if (logicalWidth > 0 && (logicalWidth - w) % 2 != 0) ++w;
+    return {static_cast<uint32_t>(w), static_cast<uint32_t>(win.view->surfaceHeight())};
 }
 
 LauncherEnv launcherEnv(App& app) {
@@ -4179,6 +4422,14 @@ void createOverview(App& app) {
                                app.workspaceResolver ? app.workspaceResolver->svgStyle() : std::string());
     };
     env.faviconDir = app.paths.cacheHome / "quickshell" / "media" / "favicons";
+    env.grid = OverviewConfig::read(app.config);
+    env.dispatch = [&app](const std::string& lua) { hyprlandDispatch(app.paths.runtimeDir, lua); };
+    env.guessIcon = [&app](const std::string& windowClass) { return iconResolver(app).guessIcon(windowClass); };
+    env.preview = [&app](const std::string& address) -> cairo_surface_t* {
+        if (!app.overview) return nullptr;
+        const auto it = app.overview->previews.find(address);
+        return it == app.overview->previews.end() ? nullptr : it->second.surface;
+    };
     env.userAgent = app.config.getString("networking.userAgent",
                                          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
                                          "Gecko) Chrome/123.0.0.0 Safari/537.36");
@@ -4198,17 +4449,15 @@ void createOverview(App& app) {
     zwlr_layer_surface_v1_add_listener(win->layer, &kOverviewLayerListener, win.get());
     zwlr_layer_surface_v1_set_anchor(win->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
     zwlr_layer_surface_v1_set_keyboard_interactivity(win->layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
-    // Centred by the compositor: the same parity as the output's width keeps
-    // the Column on the pixel the full-screen QML window puts it.
-    int w = static_cast<int>(win->view->surfaceWidth());
-    const bool rotated = (output->transform & 1) != 0;
-    const int logicalWidth = (rotated ? output->modeHeight : output->modeWidth) / std::max(1, output->scale);
-    if (logicalWidth > 0 && (logicalWidth - w) % 2 != 0) ++w;
-    zwlr_layer_surface_v1_set_size(win->layer, static_cast<uint32_t>(w),
-                                   static_cast<uint32_t>(win->view->surfaceHeight()));
+    const auto [w, h] = overviewSurfaceSize(*win);
+    zwlr_layer_surface_v1_set_size(win->layer, w, h);
+    win->requestedWidth = w;
+    win->requestedHeight = h;
     zwlr_layer_surface_v1_set_exclusive_zone(win->layer, 0);
     wl_surface_commit(win->surface);
     app.overview = std::move(win);
+    const auto& dir = app.paths.runtimeDir;
+    refreshOverviewData(app, hyprlandRequest(dir, "j/monitors"), hyprlandRequest(dir, "j/clients"));
 }
 
 // overviewScope.toggleClipboard / toggleEmojis
@@ -4246,15 +4495,29 @@ void syncOverview(App& app, Clock::time_point now) {
         redrawOverview(app);
     }
     if (app.overview) {
-        app.overview->view->tick(now);
-        if (app.overview->view->needsDraw(now)) app.overview->needsDraw = true;
+        OverviewWindow& win = *app.overview;
+        win.view->tick(now);
+        if (win.view->needsDraw(now)) win.needsDraw = true;
+        // The grid came or went: the surface takes the column's new size.
+        const auto [w, h] = overviewSurfaceSize(win);
+        if ((w != win.requestedWidth || h != win.requestedHeight) && !win.awaitingConfigure) {
+            zwlr_layer_surface_v1_set_size(win.layer, w, h);
+            win.requestedWidth = w;
+            win.requestedHeight = h;
+            win.awaitingConfigure = true;
+            wl_surface_commit(win.surface);
+        }
+        startNextPreview(app);
+#ifdef __GLIBC__
+        if (std::exchange(win.previewsChanged, false)) malloc_trim(0);  // the capture's buffer
+#endif
     }
 }
 
 void drawOverview(App& app) {
     if (!app.overview) return;
     OverviewWindow& win = *app.overview;
-    if (!win.needsDraw || !win.configured || win.frame) return;
+    if (!win.needsDraw || !win.configured || win.frame || win.awaitingConfigure) return;
     const int32_t scale = std::max(1, win.output->scale);
     const int width = static_cast<int>(win.width) * scale;
     const int height = static_cast<int>(win.height) * scale;
@@ -4293,6 +4556,7 @@ void drawOverview(App& app) {
     buffer->busy = true;
     win.mapped = true;
     win.needsDraw = false;
+    ++app.overviewFrames;
 }
 
 // ---------------------------------------------------------------- screen corners
@@ -5129,6 +5393,9 @@ void registryGlobal(void* data, wl_registry* registry, uint32_t name, const char
     } else if (std::strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name) == 0) {
         app.shortcutManager = static_cast<hyprland_global_shortcuts_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_global_shortcuts_manager_v1_interface, 1));
+    } else if (std::strcmp(iface, hyprland_toplevel_export_manager_v1_interface.name) == 0) {
+        app.toplevelExport = static_cast<hyprland_toplevel_export_manager_v1*>(
+            wl_registry_bind(registry, name, &hyprland_toplevel_export_manager_v1_interface, 1));
     } else if (std::strcmp(iface, hyprland_focus_grab_manager_v1_interface.name) == 0) {
         app.focusGrabManager = static_cast<hyprland_focus_grab_manager_v1*>(
             wl_registry_bind(registry, name, &hyprland_focus_grab_manager_v1_interface, 1));
@@ -5179,11 +5446,16 @@ const wl_registry_listener kRegistryListener = {registryGlobal, registryRemove};
 
 // ---------------------------------------------------------------- services
 
+void refreshOverviewData(App& app, const std::string& monitors, const std::string& clients);
+
 void refreshHyprland(App& app) {
     const auto& dir = app.paths.runtimeDir;
-    parseMonitorsJson(hyprlandRequest(dir, "j/monitors"), app.hypr);
+    const std::string monitors = hyprlandRequest(dir, "j/monitors");
+    const std::string clients = hyprlandRequest(dir, "j/clients");
+    parseMonitorsJson(monitors, app.hypr);
     parseWorkspacesJson(hyprlandRequest(dir, "j/workspaces"), app.hypr);
-    parseClientsJson(hyprlandRequest(dir, "j/clients"), app.hypr);
+    parseClientsJson(clients, app.hypr);
+    if (app.overview) refreshOverviewData(app, monitors, clients);
     parseActiveWindowJson(hyprlandRequest(dir, "j/activewindow"), app.hypr);
     // Icons take colours from kdeglobals, which the theme scripts rewrite.
     std::error_code ec;
@@ -5222,6 +5494,9 @@ void handleHyprlandEvent(App& app, const std::string& line) {
         app.xkb.needsLayoutRefresh = true;
         if (app.sidebarRight) app.toggles->hyprlandReloaded();
     }
+    // A capture starting or stopping (the overview's own previews) changes
+    // nothing anything here shows: re-reading for it would start them again.
+    if (name == "screencast" || name == "screencastv2") return;
     // HyprlandData/WorkspaceModel re-read on every raw event.
     app.hyprDirty = true;
 }
@@ -5959,6 +6234,8 @@ std::string handleCommand(App& app, const std::string& command) {
                 out += "result=" + r.type + "\t" + r.name + "\n";
             }
         }
+        out += "captures=" + std::to_string(app.previewCaptures) + "\nrefreshes=" + std::to_string(app.overviewRefreshes) +
+               "\nframes=" + std::to_string(app.overviewFrames) + "\n";
         return out + "songrec=" + boolText(app.songRec && app.songRec->running()) + "\n";
     }
     if (command == "search toggle" || command == "search workspacesToggle") {
@@ -6828,6 +7105,7 @@ int main(int argc, char** argv) {
     app.outputs.clear();
     if (app.hyprEventsFd >= 0) close(app.hyprEventsFd);
     if (app.focusGrabManager) hyprland_focus_grab_manager_v1_destroy(app.focusGrabManager);
+    if (app.toplevelExport) hyprland_toplevel_export_manager_v1_destroy(app.toplevelExport);
     if (app.dataDeviceManager) wl_data_device_manager_destroy(app.dataDeviceManager);
     if (app.viewporter) wp_viewporter_destroy(app.viewporter);
     if (app.alphaModifier) wp_alpha_modifier_v1_destroy(app.alphaModifier);

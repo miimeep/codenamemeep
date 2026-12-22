@@ -19,6 +19,7 @@
 
 #include "bar/process.h"
 #include "overview/searchview.h"
+#include "overview/workspaces.h"
 #include "rightbar/panelui.h"
 
 namespace codenamemeep {
@@ -41,6 +42,11 @@ public:
         std::function<cairo_surface_t*(const std::filesystem::path& file, int px)> loadIcon;
         std::filesystem::path faviconDir;  // Directories.favicons
         std::string userAgent;             // networking.userAgent
+        // The workspace grid (nothing when overview.enable is off).
+        OverviewConfig grid;
+        std::function<void(const std::string&)> dispatch;            // Hyprland.dispatch
+        std::function<std::string(const std::string&)> guessIcon;    // AppSearch.guessIcon
+        std::function<cairo_surface_t*(const std::string&)> preview;  // a window's captured frame
     };
 
     OverviewView(const Theme& theme, const Translation& translation, Env env, std::unique_ptr<LauncherSearch> search);
@@ -53,19 +59,23 @@ public:
     void setSearchingText(const std::string& text, Clock::time_point now);
     SearchView& search() { return *search_; }
 
-    // The layer surface's size: big enough for the column at its largest, so
-    // nothing resizes while the bar and list animate.
+    // The layer surface's size: big enough for the column at its largest in
+    // the current mode (the grid, or the search results), so nothing resizes
+    // while the bar and list animate; it changes when the grid comes or goes.
     double surfaceWidth() const;
     double surfaceHeight() const;
+    bool gridShown() const { return grid_ && search_->searchingText().empty(); }
+    WorkspaceGrid* grid() { return grid_.get(); }
+    void setWorkspaces(OverviewData data, const std::string& monitorName);
     // The Column (the window's mask) at `now`, in surface coordinates.
     Rect column(double surfaceWidth, Clock::time_point now) const;
 
     void draw(cairo_t* cr, double width, double height, Clock::time_point now);
     bool needsDraw(Clock::time_point now) const;
-    void motion(double x, double y) { ui_.motion(x, y); }
-    void leave() { ui_.leave(); }
-    void press(double x, double y, uint32_t button) { ui_.press(x, y, button); }
-    void release(double x, double y, uint32_t button) { ui_.release(x, y, button); }
+    void motion(double x, double y);
+    void leave();
+    void press(double x, double y, uint32_t button);
+    void release(double x, double y, uint32_t button);
     void wheel(double steps, bool detents) { ui_.wheel(steps, detents); }
     // false for what the overview's own Keys handler does (Escape: close).
     bool key(uint32_t keysym, const std::string& text, KeyModifiers mods, Clock::time_point now);
@@ -87,6 +97,8 @@ private:
     PanelUi ui_;
     Env env_;
     std::unique_ptr<SearchView> search_;
+    std::unique_ptr<WorkspaceGrid> grid_;
+    bool gridPressed_ = false;
     int scale_ = 1;
     bool focused_ = true;
     std::map<std::string, cairo_surface_t*> icons_;  // name@px; nullptr: none

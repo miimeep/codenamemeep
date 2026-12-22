@@ -20,12 +20,13 @@ xdg_xml = wayland_protocols_dir / 'stable/xdg-shell/xdg-shell.xml'
 layer_xml = meson.project_source_root() / 'protocols/wlr-layer-shell-unstable-v1.xml'
 focus_grab_xml = hyprland_protocols_dir / 'protocols/hyprland-focus-grab-v1.xml'
 global_shortcuts_xml = hyprland_protocols_dir / 'protocols/hyprland-global-shortcuts-v1.xml'
+toplevel_export_xml = hyprland_protocols_dir / 'protocols/hyprland-toplevel-export-v1.xml'
 
 generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
 alpha_modifier_xml = wayland_protocols_dir / 'staging/alpha-modifier/alpha-modifier-v1.xml'
 idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
-foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
+foreach xml : [xdg_xml, layer_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -229,7 +230,7 @@ rightbar_dep = declare_dependency(
 )
 
 overview_lib = static_library('overview',
-  files('src/overview/apps.cpp', 'src/overview/launcher.cpp', 'src/overview/searchview.cpp', 'src/overview/overview.cpp'),
+  files('src/overview/apps.cpp', 'src/overview/launcher.cpp', 'src/overview/searchview.cpp', 'src/overview/overview.cpp', 'src/overview/workspaces.cpp'),
   dependencies: [ui_dep, services_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )

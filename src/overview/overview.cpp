@@ -22,6 +22,55 @@ OverviewView::OverviewView(const Theme& theme, const Translation& translation, E
     s.icon = [this](const std::string& name, int px, bool fallback) { return icon(name, px, fallback); };
     s.favicon = [this](const std::string& domain, int px) { return favicon(domain, px); };
     search_ = std::make_unique<SearchView>(ui_, std::move(s), std::move(search));
+    if (env_.grid.enable) {
+        WorkspaceGrid::Env g;
+        g.close = env_.close;
+        g.dispatch = env_.dispatch;
+        g.preview = env_.preview;
+        g.icon = [this](const std::string& windowClass, int px) {
+            const std::string name = env_.guessIcon ? env_.guessIcon(windowClass) : windowClass;
+            return icon(name, px, true);
+        };
+        grid_ = std::make_unique<WorkspaceGrid>(ui_, env_.grid, std::move(g));
+    }
+}
+
+void OverviewView::setWorkspaces(OverviewData data, const std::string& monitorName) {
+    if (grid_) grid_->setData(std::move(data), monitorName);
+}
+
+// The Column: SearchWidget, then (spacing -8) the OverviewWidget while
+// nothing is searched; both centred on the widest.
+namespace {
+constexpr double kColumnSpacing = -8;
+}
+
+void OverviewView::motion(double x, double y) {
+    if (grid_ && gridShown()) grid_->motion(x, y);
+    ui_.motion(x, y);
+}
+
+void OverviewView::leave() {
+    if (grid_) grid_->leave();
+    ui_.leave();
+}
+
+void OverviewView::press(double x, double y, uint32_t button) {
+    if (grid_ && gridShown() && grid_->press(x, y, button)) {
+        gridPressed_ = true;
+        return;
+    }
+    ui_.press(x, y, button);
+}
+
+void OverviewView::release(double x, double y, uint32_t button) {
+    if (gridPressed_) {
+        gridPressed_ = false;
+        if (grid_) grid_->release(x, y, button);
+        ui_.dirty = true;
+        return;
+    }
+    ui_.release(x, y, button);
 }
 
 OverviewView::~OverviewView() {
@@ -51,6 +100,7 @@ void OverviewView::setSearchingText(const std::string& text, Clock::time_point n
 }
 
 double OverviewView::surfaceWidth() const {
+    if (gridShown()) return std::ceil(grid_->width());
     // The search bar at its widest.
     const Theme& t = ui_.theme;
     return std::ceil(10 + 39 + 6 + t.sizes.searchWidth + 6 + 40 + 6 + 40 + 4 + 4 + 2 * t.sizes.elevationMargin);
@@ -58,13 +108,18 @@ double OverviewView::surfaceWidth() const {
 
 double OverviewView::surfaceHeight() const {
     const Theme& t = ui_.theme;
+    if (gridShown()) return std::ceil(search_->targetHeight() + kColumnSpacing + grid_->height());
     return std::ceil(SearchView::kBarHeight + 4 * SearchView::kVerticalPadding + 1 + SearchView::kListMax +
                      2 * t.sizes.elevationMargin);
 }
 
 Rect OverviewView::column(double surfaceWidth, Clock::time_point now) const {
-    const double w = search_->width(now);
-    const double h = search_->height(now);
+    double w = search_->width(now);
+    double h = search_->height(now);
+    if (gridShown()) {
+        w = std::max(w, grid_->width());
+        h += kColumnSpacing + grid_->height();
+    }
     return {static_cast<double>(qtCenterOffset(surfaceWidth, w)), 0, w, h};
 }
 
@@ -75,12 +130,18 @@ void OverviewView::draw(cairo_t* cr, double width, double height, Clock::time_po
     cairo_paint(cr);
     cairo_restore(cr);
     const Rect col = column(width, now);
-    search_->draw(col.x, col.y, now);
+    const double searchW = search_->width(now);
+    search_->draw(col.x + qtCenterOffset(col.w, searchW), col.y, now);
+    // The Column's later child is on top (their margins overlap by 8 px).
+    if (gridShown()) {
+        grid_->draw(col.x + qtCenterOffset(col.w, grid_->width()), col.y + search_->height(now) + kColumnSpacing, now);
+    }
     ui_.end();
 }
 
 bool OverviewView::needsDraw(Clock::time_point now) const {
-    return ui_.dirty || ui_.animating() || search_->animating(now) || search_->cursorChanged(now);
+    return ui_.dirty || ui_.animating() || search_->animating(now) || search_->cursorChanged(now) ||
+           (grid_ && grid_->animating());
 }
 
 bool OverviewView::key(uint32_t keysym, const std::string& text, KeyModifiers mods, Clock::time_point now) {

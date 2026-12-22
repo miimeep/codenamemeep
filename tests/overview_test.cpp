@@ -15,6 +15,9 @@
 #include "overview/apps.h"
 #include "overview/launcher.h"
 #include "overview/searchview.h"
+#include "overview/workspaces.h"
+#include "foundation/theme.h"
+#include "foundation/i18n.h"
 #include "services/songrec.h"
 #include "ui/shapes.h"
 
@@ -160,6 +163,44 @@ void testLooks() {
     CHECK(morph.asCubics(1.2).size() == morph.asCubics(0.5).size());  // the overshoot
 }
 
+void testGrid() {
+    OverviewData data;
+    CHECK(parseOverviewMonitors(R"([{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0,
+        "transform":0,"reserved":[0,40,0,0],"activeWorkspace":{"id":7,"name":"7"}}])", data));
+    CHECK(parseOverviewClients(R"([
+        {"address":"0x1","mapped":true,"class":"kitty","title":"K","workspace":{"id":1},"monitor":0,
+         "at":[966,61],"size":[933,998],"floating":false,"fullscreen":0,"xwayland":false},
+        {"address":"0x2","mapped":true,"class":"fl","title":"F","workspace":{"id":2},"monitor":0,
+         "at":[100,140],"size":[400,300],"floating":true,"fullscreen":0,"xwayland":true},
+        {"address":"0x3","mapped":false,"class":"x","workspace":{"id":1},"monitor":0,"at":[0,0],"size":[1,1]},
+        {"address":"0x4","mapped":true,"class":"far","workspace":{"id":11},"monitor":0,"at":[0,40],"size":[10,10]}
+    ])", data));
+    CHECK(data.clients.size() == 3);  // the unmapped one is left out
+    CHECK(!parseOverviewClients("oops", data));
+
+    Theme theme;
+    Translation translation;
+    PanelUi ui(theme, translation);
+    WorkspaceGrid grid(ui, OverviewConfig{}, {});
+    grid.setData(data, "DP-1");
+    CHECK(std::abs(grid.workspaceWidth() - 345.6) < 1e-9);
+    CHECK(std::abs(grid.workspaceHeight() - 187.2) < 1e-9);
+    CHECK(std::abs(grid.width() - 1788) < 1e-6);  // 5 x 345.6 + 4 x 5 + 20 + 20
+    CHECK(grid.activeWorkspace() == 7 && grid.group() == 0);
+    CHECK(grid.workspaceAt(1, 2) == 8);
+    const auto placed = grid.placed();
+    CHECK(placed.size() == 2);  // workspace 11 is in the next group
+    if (placed.size() == 2) {
+        CHECK(placed[0].client->address == "0x1");  // tiled first (lower z)
+        CHECK(std::abs(placed[0].rect.x - 966 * 0.18) < 1e-9);
+        CHECK(std::abs(placed[0].rect.y - 21 * 0.18) < 1e-9);
+        CHECK(std::abs(placed[0].rect.w - 933 * 0.18) < 1e-9);
+        CHECK(placed[0].radii.topLeft == 12 && placed[0].radii.bottomRight == 12);  // the minimum
+        CHECK(placed[1].z == 2);  // floating
+        CHECK(std::abs(placed[1].rect.x - (345.6 + 5 + 100 * 0.18)) < 1e-9);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -169,6 +210,7 @@ int main() {
     testFuzzy();
     testSearch(root);
     testLooks();
+    testGrid();
     fs::remove_all(root);
     if (failures) {
         std::cerr << failures << " failure(s)\n";
