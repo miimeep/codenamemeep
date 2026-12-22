@@ -6,7 +6,10 @@
 #include <cstdint>
 #include <string>
 
-#include <sd-bus.h>
+// <systemd/sd-bus.h>, not <sd-bus.h>: libsystemd's headers sit only under
+// /usr/include/systemd/ (its pkg-config adds no -I), while elogind ships both
+// layouts, so this path works with either.
+#include <systemd/sd-bus.h>
 
 namespace codenamemeep {
 

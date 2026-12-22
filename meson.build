@@ -99,7 +99,8 @@ ui_dep = declare_dependency(
 )
 
 glib = dependency('glib-2.0')
-# sd-bus: elogind or systemd, whichever the system runs.
+# sd-bus: elogind or systemd, whichever the system runs. Include it as
+# <systemd/sd-bus.h>: that path exists with both (see services/dbus.h).
 sdbus = dependency('libelogind', 'libsystemd')
 
 services_lib = static_library('services',
