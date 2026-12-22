@@ -112,7 +112,7 @@ void RightSidebar::wheel(double steps, bool detents) {
 }
 
 void RightSidebar::readUptime(Clock::time_point now) {
-    std::ifstream in("/proc/uptime");
+    std::ifstream in(env_.uptimeFile);
     double seconds = 0;
     in >> seconds;
     uptime_ = uptimeText(seconds);

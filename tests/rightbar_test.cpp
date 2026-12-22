@@ -1,5 +1,6 @@
 // The right sidebar (Module 19): toggle rows, the group layout, the toggle
 // models and their actions, edit mode, the services' parsers and the zones.
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -253,6 +254,96 @@ void pump(Service& service, Done done) {
 constexpr double kDialogX = 58;
 constexpr double kDialogY = 240;
 
+// The connect command, run for real against a fake nmcli that records its
+// arguments: SSID and password arrive as single, literal arguments; the first
+// try without a password only opens the field; nmcli's error is kept.
+void testWifiConnect() {
+    const auto c = wifiConnectCommand("a", "");
+    assert(c.argv.size() == 3 && c.argv[2].find("password") == std::string::npos);
+    assert(std::find(c.env.begin(), c.env.end(), "SSID=a") != c.env.end());
+    const auto p = wifiConnectCommand("a", "pw");
+    assert(std::find(p.env.begin(), p.env.end(), "PASSWORD=pw") != p.env.end());
+    assert(p.argv[2].find("pw") == std::string::npos);  // not on bash's command line
+
+    assert(wifiConnectError("Error: Connection activation failed: (7) Secrets were required, but not provided.\n", 4) ==
+           "Connection activation failed: (7) Secrets were required, but not provided.");
+    assert(wifiConnectError("warning: x\nError: No network with SSID 'X' found.\n\n", 10) == "No network with SSID 'X' found.");
+    assert(wifiConnectError("  something odd  \n", 1) == "something odd");
+    assert(wifiConnectError("", 127) == "nmcli is not installed (NetworkManager)");
+    assert(wifiConnectError("", 8) == "nmcli exited with code 8");
+
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("cnm-wifi-test-" + std::to_string(getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream fake(dir / "nmcli");
+        // Wifi::refresh() (run after every connect) calls nmcli too: those
+        // calls answer with the list and record nothing.
+        fake << "#!/bin/sh\n"
+                "case \"$1 $2 $3\" in\n"
+                "  '-t -f NAME') echo Home; exit 0;;\n"
+                "  'radio wifi ') echo enabled; exit 0;;\n"
+                "  '-g ACTIVE,SIGNAL,FREQ,SSID,BSSID,SECURITY d') cat '" << (dir / "list").string() << "'; exit 0;;\n"
+                "  'dev wifi connect') ;;\n"
+                "  *) exit 0;;\n"
+                "esac\n"
+                "printf '%s\\n' \"$@\" > \"" << (dir / "args").string() << "\"\n"
+                "case \"$(cat '" << (dir / "mode").string() << "')\" in\n"
+                "  secrets) echo 'Error: Connection activation failed: (7) Secrets were required, but not provided.' >&2; exit 4;;\n"
+                "  wrong) echo 'Error: Connection activation failed: (7) Secrets were required, but not provided.' >&2; exit 4;;\n"
+                "  *) echo \"Device 'wlan0' successfully activated.\"; exit 0;;\n"
+                "esac\n";
+    }
+    std::filesystem::permissions(dir / "nmcli", std::filesystem::perms::owner_all);
+    const std::string oldPath = std::getenv("PATH") ? std::getenv("PATH") : "";
+    // The fake first: the real nmcli is never reached.
+    setenv("PATH", (dir.string() + ":/bin:/usr/bin").c_str(), 1);
+    const auto mode = [&](const char* m) { std::ofstream(dir / "mode") << m; };
+    const auto args = [&] {
+        std::ifstream in(dir / "args");
+        std::vector<std::string> out;
+        for (std::string line; std::getline(in, line);) out.push_back(line);
+        return out;
+    };
+    const std::string ssid = "My \"Cafe\" $HOME; `x`";
+    const std::string password = "p@ss w\"rd'$(id) \\;";
+    std::string list = "yes:70:2412 MHz:Home:CC\\:DD:WPA2\nno:60:2412 MHz:";
+    for (char ch : ssid) list += ch == ':' || ch == '\\' ? std::string("\\") + ch : std::string(1, ch);
+    list += ":AA\\:BB:WPA2\n";
+    std::ofstream(dir / "list") << list;
+    Wifi wifi([] {});
+    wifi.parse("Home\n\x1e" "enabled\n\x1e" + list);
+    assert(wifi.networks().size() == 2 && wifi.networks()[1].ssid == ssid);
+
+    mode("secrets");
+    wifi.connect(ssid);
+    pump(wifi, [&] { return wifi.connectTarget().empty(); });
+    assert((args() == std::vector<std::string>{"dev", "wifi", "connect", ssid}));
+    assert(wifi.networks()[1].askingPassword && wifi.connectError().empty());  // just asks
+
+    mode("wrong");
+    wifi.connectWithPassword(ssid, password);
+    assert(wifi.networks()[1].askingPassword && wifi.connectTarget() == ssid);
+    pump(wifi, [&] { return wifi.connectTarget().empty(); });
+    assert((args() == std::vector<std::string>{"dev", "wifi", "connect", ssid, "password", password}));
+    assert(wifi.networks()[1].askingPassword && wifi.connectErrorSsid() == ssid);
+    assert(wifi.connectError() == "Connection activation failed: (7) Secrets were required, but not provided.");
+
+    mode("ok");
+    wifi.connectWithPassword(ssid, password);
+    assert(wifi.connectError().empty());  // cleared when retrying
+    pump(wifi, [&] { return wifi.connectTarget().empty(); });
+    assert(!wifi.networks()[1].askingPassword && wifi.connectError().empty());
+
+    wifi.connectWithPassword(ssid, "");
+    assert(wifi.connectError() == "Enter the password" && wifi.connectTarget().empty());
+    wifi.cancelPassword(ssid);
+    assert(wifi.connectError().empty());
+
+    setenv("PATH", oldPath.c_str(), 1);
+    std::filesystem::remove_all(dir);
+}
+
 void testWifiDialog() {
     RightFixture f;
     RightSidebar view(f.env());
@@ -282,7 +373,12 @@ void testWifiDialog() {
     view.paste("s1\n");
     f.settle(view);
     view.key(XKB_KEY_Return, "\r", {});
-    assert(!f.wifi.networks()[1].askingPassword && f.wifi.connectTarget() == "Other");
+    // The field stays (with its text) while connecting and after a failure.
+    assert(f.wifi.networks()[1].askingPassword && f.wifi.connectTarget() == "Other");
+    pump(f.wifi, [&] { return f.wifi.connectTarget().empty(); });
+    assert(f.wifi.networks()[1].askingPassword);
+    assert(f.wifi.connectErrorSsid() == "Other" && !f.wifi.connectError().empty());  // no nmcli here: shown, not swallowed
+    f.settle(view);
     // Outside of it: the dialog goes, the sidebar stays.
     f.settle(view);
     f.click(view, kDialogX - 30, kDialogY);
@@ -643,6 +739,7 @@ int main() {
     testToggleService();
     testEscape();
     testJobs();
+    testWifiConnect();
     testWifiDialog();
     testNightDialog();
     testVolumeDialog();

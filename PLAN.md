@@ -2541,6 +2541,24 @@ Audit findings that several modules rely on:
       installed (`~/.local/state/codenamemeep/dots-installed`) reruns leave
       them alone.
 
+30. **Wi-Fi password connect.** Done. The QML's way, `nmcli connection
+    modify SSID wifi-sec.psk PW` and then `nmcli dev wifi connect SSID`,
+    needs a saved profile. On a new network the modify failed, its exit code
+    was ignored, and the retry without a password failed with "Secrets were
+    required". The field had already been cleared and simply reopened.
+    - Now one `nmcli dev wifi connect SSID password PW`. NetworkManager saves
+      the password in the profile it makes or updates. SSID and password go
+      through the environment as single literal arguments.
+    - nmcli's stderr is captured. Its last "Error: ..." line shows under the
+      password field, wrapped to at most three lines. The first try without
+      a password only opens the field.
+    - The field keeps its text, and shows "Connecting..." while nmcli runs.
+    - Test: a fake nmcli records its arguments. Odd SSIDs and passwords
+      arrive intact, and the error is shown.
+    - The rightbar tests now use a fixed uptime file. The real one timed a
+      redraw to the next real minute, which made testTimerTab fail now and
+      then.
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,
 the cheatsheet's periodic table. Each can become a module on request.

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <pango/pangocairo.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "overlay/util.h"
@@ -125,11 +126,10 @@ void RightDialogs::setMixer(MixerData data) {
     ui_.dirty = true;
 }
 
+// The field keeps its text until the connect succeeds (the row then stops
+// asking and the draw clears it), so a typo can be fixed after the error.
 void RightDialogs::connectWithPassword() {
-    const std::string password = password_.text();
-    password_.clear();
-    password_.focus(false);
-    env_.wifi.changePassword(passwordSsid_, password);
+    env_.wifi.connectWithPassword(passwordSsid_, password_.text());
 }
 
 bool RightDialogs::key(uint32_t keysym, const std::string& text, KeyModifiers mods) {
@@ -310,9 +310,18 @@ void RightDialogs::drawWifi(const Frame& f) {
     const Color color = theme.color("colOnSurfaceVariant");
     const FxKey area = fxKey(kRightWifi, 1);
 
+    const std::string& connectError = env_.wifi.connectError();
+    const auto errorShown = [&](const WifiNetwork& n) {
+        return !connectError.empty() && env_.wifi.connectErrorSsid() == n.ssid;
+    };
+    const TextStyle errorStyle = styledText(theme, connectError, small);
+    // Wrapped, at most three lines.
+    const double errorHeight = connectError.empty() ? 0
+        : std::min(3 * textH, std::ceil(ui_.measurer.measureWrapped(connectError, errorStyle, f.w).height));
     const auto rowHeight = [&](const WifiNetwork& n) {
         double h = kRowPadding * 2 + kRowHeight;
         if (n.askingPassword) h += 8 + kFieldInset + kFieldHeight + 5 + kButtonHeight;
+        if (errorShown(n)) h += 4 + errorHeight;
         if (n.active && !n.isSecure()) h += 8 + kButtonHeight;
         return h;
     };
@@ -364,7 +373,26 @@ void RightDialogs::drawWifi(const Frame& f) {
                              });
             ui_.dialogButton(fxKey(kRightWifi, 4, hash), {f.x + f.w - connectW, at, connectW, kButtonHeight}, connect,
                              [this] { connectWithPassword(); });
+            if (target) {
+                const std::string busy = ui_.tr("Connecting...");
+                ui_.text(busy, small, {f.x, at + std::floor((kButtonHeight - textH) / 2), f.w - connectW - cancelW - 15, textH},
+                         color);
+            }
             at += kButtonHeight + 8;
+        }
+        if (errorShown(n)) {
+            // nmcli's own message, e.g. "Connection activation failed: (7) Secrets were required, but not provided."
+            const Color error = theme.color("colError");
+            PangoLayout* layout = makeWrappedLayout(cr, connectError, errorStyle, f.w);
+            pango_layout_set_height(layout, -3);
+            pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+            cairo_save(cr);
+            cairo_set_source_rgba(cr, error.r, error.g, error.b, error.a);
+            cairo_move_to(cr, f.x, at);
+            pango_cairo_show_layout(cr, layout);
+            cairo_restore(cr);
+            g_object_unref(layout);
+            at += 4 + errorHeight;
         }
         if (n.active && !n.isSecure()) {
             const ButtonLook look{theme.color("colLayer4"), theme.color("colLayer4Hover"), theme.color("colLayer4Active")};

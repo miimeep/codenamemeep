@@ -79,6 +79,9 @@ struct RightEnv {
     std::filesystem::path home;
     std::filesystem::path todoFile;  // Directories.todoPath
     TimerService* timer = nullptr;
+    // DateTime.uptime's source; tests give a fixed one, since the redraw is
+    // timed to the next minute of the real uptime.
+    std::filesystem::path uptimeFile = "/proc/uptime";
 };
 
 }  // namespace codenamemeep

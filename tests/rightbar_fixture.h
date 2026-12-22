@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -93,6 +94,11 @@ struct RightFixture {
                    notifications, wifi, bluez, toggles, "DP-1", std::filesystem::path(CODENAMEME_SOURCE_ROOT) / "assets/icons",
                    "gentoo-symbolic", "/nonexistent/ii", {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, dir,
                    dir / "todo.json", &*timer};
+        // 30 s into a minute: the uptime redraw is due 30 s of fake time later,
+        // whatever the real uptime (near a minute boundary it broke the
+        // "nothing to draw" checks now and then).
+        std::ofstream(dir / "uptime") << "12030.00 1.00\n";
+        e.uptimeFile = dir / "uptime";
         e.close = [this] { ++closed; };
         e.openSettings = [this] { ++settings; };
         e.openSession = [] {};
