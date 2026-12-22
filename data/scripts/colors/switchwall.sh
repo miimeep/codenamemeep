@@ -6,7 +6,8 @@
 # ~/.local/state/codenamemeep/venv; without it terminal colours and "auto"
 # scheme detection are skipped); matugen uses ~/.config/matugen/config.toml
 # when there is one, else the config bundled with codenamemeep; no Gemini
-# wallpaper categorisation; zenity when kdialog is missing.
+# wallpaper categorisation; zenity when kdialog is missing; the KDE wrapper is
+# the bundled copy when the user has none.
 XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -49,13 +50,13 @@ handle_kde_material_you_colors() {
             kde_scheme_variant="scheme-tonal-spot" # default
             ;;
     esac
+    # The rice's wrapper: the user's copy (ii's matugen config), else the
+    # identical one bundled in matugen/templates/kde/. It activates
+    # $ILLOGICAL_IMPULSE_VIRTUAL_ENV, so that names the venv found above.
     local wrapper="$XDG_CONFIG_HOME/matugen/templates/kde/kde-material-you-colors-wrapper.sh"
-    if [ -x "$wrapper" ] && have_venv && [ -x "$VENV/bin/kde-material-you-colors" ]; then
-        "$wrapper" --scheme-variant "$kde_scheme_variant"
-    else
-        # codenamemeep's matugen templates: kdeglobals and qt5ct/qt6ct, no Python.
-        "$SCRIPT_DIR/apply-kde-colors.sh"
-    fi
+    [ -x "$wrapper" ] || wrapper="$DATA_DIR/matugen/templates/kde/kde-material-you-colors-wrapper.sh"
+    [ -x "$VENV/bin/kde-material-you-colors" ] || return 0
+    ILLOGICAL_IMPULSE_VIRTUAL_ENV="$VENV" "$wrapper" --scheme-variant "$kde_scheme_variant"
 }
 
 pre_process() {
@@ -81,8 +82,6 @@ post_process() {
 
     handle_kde_material_you_colors &
     "$SCRIPT_DIR/code/material-code-set-color.sh" &
-    # matugen wrote kitty-theme.conf; applycolor.sh (venv) reloads kitty itself.
-    have_venv || pkill -USR1 -u "$(id -u)" -x kitty || true
 }
 
 check_and_prompt_upscale() {

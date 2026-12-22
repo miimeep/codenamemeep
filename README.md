@@ -69,9 +69,11 @@ What it does, each step asked first:
    Symbols Rounded, Readex Pro, Space Grotesk (and JetBrains Mono NF if still
    missing). They are downloaded from their upstream repos into
    `~/.local/share/fonts/codenamemeep`.
-3. **Python venv** (optional): `~/.local/state/codenamemeep/venv`, with
-   pillow, materialyoucolor, numpy and opencv. It gives terminal colours,
-   "auto" scheme detection and the region selector's window detection.
+3. **Python venv**: `~/.local/state/codenamemeep/venv`, made as the ii rice
+   makes it (`uv venv -p 3.12`, its pinned requirements without the AI-only
+   google-auth). It gives kitty colours (applycolor.sh), Qt/KDE colours
+   (kde-material-you-colors), "auto" scheme detection and the region
+   selector's window detection.
 4. **Real-ESRGAN** (optional): copied from the ii rice if that exists, else
    downloaded (the ncnn build with all three models), into
    `~/.local/share/codenamemeep/realesrgan`. A packaged
@@ -83,10 +85,12 @@ What it does, each step asked first:
    codenamemeep starts.
 7. **Colours**: matugen colours from the bundled wallpaper, so the first
    login is already themed.
-8. **App theming**: kitty (an `include` line in kitty.conf), Qt/KDE apps
-   (kdeglobals colour groups and the qt5ct/qt6ct palette; other settings are
-   kept) and adw-gtk3, all in the wallpaper colours. switchwall.sh keeps
-   them in sync.
+8. **ii app configs**: the rice's exact kitty, kdeglobals, dolphinrc,
+   darklyrc, Kvantum, kde-material-you-colors and portal configs
+   (`data/dots/`, verbatim from dots-hyprland). Each differing file is
+   backed up as `.bak-<date>` first. Then it sets dark mode, adw-gtk3-dark
+   and the GTK font as the rice does, and makes the first kitty and Qt/KDE
+   colours. switchwall.sh keeps them in sync on every wallpaper change.
 9. **Hyprland**: copies the standalone config to
    `~/.config/hypr/codenamemeep/`. Then, depending on what is already there:
    - no `~/.config/hypr/hyprland.lua`: writes one that only does
@@ -155,6 +159,14 @@ bind and its status.
 
 Control the running daemon from a shell or a bind with `codenamemeep help`
 (for example `codenamemeep settings open bar` or `codenamemeep region screenshot`).
+
+## Licence
+
+`data/dots/`, `data/scripts/`, the GTK and KDE matugen templates and parts
+of `data/hypr/` are copied or adapted from end-4's
+[dots-hyprland](https://github.com/end-4/dots-hyprland), licensed under
+GPL-3.0. They keep that licence; see `data/dots/LICENSE` and
+`data/dots/README.md`. The rest of the repository has no licence file yet.
 
 ## Memory
 

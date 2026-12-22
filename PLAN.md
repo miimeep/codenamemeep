@@ -2453,6 +2453,58 @@ Audit findings that several modules rely on:
       binds, rules and env. `QT_QPA_PLATFORMTHEME` reaches apps only after
       logging in again.
 
+28. **The ii rice's exact app configs.** Done. This replaces Module 27 item 5's
+    approximation: the hand-written kitty/kde/qtct matugen templates and
+    apply-kde-colors.sh are removed.
+    - `data/dots/config/`: kitty (kitty.conf, search.py, scroll_mark.py),
+      kdeglobals, dolphinrc, darklyrc, Kvantum (MaterialAdw, Colloid),
+      kde-material-you-colors/config.conf and
+      xdg-desktop-portal/hyprland-portals.conf. Also
+      `matugen/templates/kde/kde-material-you-colors-wrapper.sh` and the
+      gtk-3.0/gtk-4.0 templates. All are byte-identical to dots-hyprland
+      `bebf66da89cd`; test `dots` checks `SHA256SUMS`.
+    - `data/dots/requirements.txt`: the rice's uv pins minus google-auth,
+      cryptography, pyasn1 and pyasn1-modules. Verified: `uv venv -p 3.12`
+      and `uv pip install -r` install everything, including the source
+      builds of dbus-python and pygobject.
+    - The flow is now the rice's:
+      - matugen writes colors.json, color.txt and the GTK css.
+      - generate_colors_material.py and applycolor.sh write kitty-theme.conf
+        (kitty.conf includes it) and send kitty SIGUSR1.
+      - The wrapper runs kde-material-you-colors. It writes
+        MaterialYouDark/Light schemes, applies them with
+        plasma-apply-colorscheme (kdeglobals) and sets breeze-plus icons.
+      - switchwall.sh uses the user's wrapper, else the bundled one, with
+        `ILLOGICAL_IMPULSE_VIRTUAL_ENV` set to the venv.
+      - Verified in a scratch HOME on a private bus: kdeglobals changed to
+        MaterialYouDark with breeze-plus-dark.
+    - env.lua as the rice's: `QT_QPA_PLATFORMTHEME=kde`,
+      `XDG_MENU_PREFIX=plasma-` (without it Dolphin's "Open with" lists are
+      empty), and `ILLOGICAL_IMPULSE_VIRTUAL_ENV`.
+    - Dark mode: the wrapper picks light unless `color-scheme` is
+      `prefer-dark`, and a fresh system reports `default`. install.sh sets
+      prefer-dark unless the user chose light, as the rice's 2.setups.sh
+      does, plus adw-gtk3-dark and the GTK font. With
+      hyprland-portals.conf (`default = hyprland;gtk`), apps that follow the
+      system read color-scheme through xdg-desktop-portal-gtk. No
+      `GTK_THEME` is set anywhere, so nothing forces light.
+    - install.sh "ii app configs" step:
+      - Copies the files that differ, after a `.bak-<date>` backup. Extra
+        user files stay, unlike the rice's `rsync --delete`.
+      - kitty.conf counts as matching despite the eza step's symbol_map
+        block.
+      - Reruns change nothing.
+      - Makes the first colours when the venv has kde-material-you-colors.
+    - New packages (the rice's illogical-impulse-{fonts-themes,kde,portal}):
+      kitty, fish, uv, plasma-integration, darkly(-bin), breeze,
+      breeze-plus, adw-gtk-theme, dolphin, systemsettings/kde-cli-tools,
+      plasma-workspace (plasma-apply-colorscheme), plasma-nm, bluedevil,
+      xdg-desktop-portal-{gtk,kde,hyprland}. plasma-nm and bluedevil also make
+      the sidebar's Details buttons open the real KCMs.
+    - Licence: GPL-3.0 text in `data/dots/LICENSE`, attribution in
+      `data/dots/README.md`. The repo had no licence file, though
+      data/scripts and data/hypr were already GPL-3.0 rice material.
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,
 the cheatsheet's periodic table. Each can become a module on request.

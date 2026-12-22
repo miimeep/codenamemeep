@@ -133,10 +133,26 @@ DEPS=(
     "python3|cmd:python3|dev-lang/python|python"
     "xdg-user-dirs|cmd:xdg-user-dir|x11-misc/xdg-user-dirs|xdg-user-dirs"
     "file picker (zenity or kdialog)|cmd:zenity/kdialog|gnome-extra/zenity|zenity"
-    # Qt/KDE and GTK apps in the wallpaper colours (scripts/colors/apply-kde-colors.sh)
+    # The ii rice's app setup (dots-hyprland's illogical-impulse-{fonts-themes,kde,portal}
+    # packages): kitty with fish, Qt/KDE apps through the KDE platform theme
+    # with Darkly and Breeze icons, Dolphin, the KCMs the sidebar's Details
+    # buttons open, and the portals hyprland-portals.conf names.
+    "kitty|cmd:kitty|x11-terms/kitty|kitty"
+    "fish (kitty.conf's shell)|cmd:fish|app-shells/fish|fish"
+    "uv (the Python venv, as ii makes it)|cmd:uv|dev-python/uv|uv"
     "KDE platform theme for Qt apps|file:/usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so /usr/lib64/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so|kde-plasma/plasma-integration|plasma-integration"
-    "Breeze Qt style|file:/usr/lib/qt6/plugins/styles/breeze6.so /usr/lib64/qt6/plugins/styles/breeze6.so|kde-plasma/breeze|breeze"
+    "Darkly Qt style|file:/usr/lib/qt6/plugins/styles/darkly6.so /usr/lib64/qt6/plugins/styles/darkly6.so|x11-themes/darkly|darkly-bin"
+    "Breeze|file:/usr/lib/qt6/plugins/styles/breeze6.so /usr/lib64/qt6/plugins/styles/breeze6.so|kde-plasma/breeze|breeze"
+    "Breeze Plus icons|file:/usr/share/icons/breeze-plus-dark $HOME/.local/share/icons/breeze-plus-dark|kde-plasma/breeze-plus|breeze-plus"
     "adw-gtk3 GTK theme|file:/usr/share/themes/adw-gtk3-dark $HOME/.local/share/themes/adw-gtk3-dark|x11-themes/adw-gtk3|adw-gtk-theme"
+    "plasma-apply-colorscheme (kde-material-you-colors applies with it)|cmd:plasma-apply-colorscheme|kde-plasma/plasma-workspace|plasma-workspace"
+    "Dolphin|cmd:dolphin|kde-apps/dolphin|dolphin"
+    "System Settings and kcmshell6|cmd:kcmshell6|kde-plasma/kde-cli-tools|systemsettings kde-cli-tools"
+    "network KCM (plasma-nm)|file:/usr/lib/qt6/plugins/plasma/kcms/systemsettings_qwidgets/kcm_networkmanagement.so /usr/lib64/qt6/plugins/plasma/kcms/systemsettings_qwidgets/kcm_networkmanagement.so /usr/lib/qt6/plugins/plasma/kcms/systemsettings/kcm_networkmanagement.so /usr/lib64/qt6/plugins/plasma/kcms/systemsettings/kcm_networkmanagement.so|kde-plasma/plasma-nm|plasma-nm"
+    "Bluetooth KCM (bluedevil)|file:/usr/lib/qt6/plugins/plasma/kcms/systemsettings/kcm_bluetooth.so /usr/lib64/qt6/plugins/plasma/kcms/systemsettings/kcm_bluetooth.so|kde-plasma/bluedevil|bluedevil"
+    "xdg-desktop-portal-gtk (dark mode for apps that follow the system)|file:/usr/lib/xdg-desktop-portal-gtk /usr/libexec/xdg-desktop-portal-gtk|sys-apps/xdg-desktop-portal-gtk|xdg-desktop-portal-gtk"
+    "xdg-desktop-portal-kde (file chooser)|file:/usr/lib/xdg-desktop-portal-kde /usr/libexec/xdg-desktop-portal-kde|kde-plasma/xdg-desktop-portal-kde|xdg-desktop-portal-kde"
+    "xdg-desktop-portal-hyprland|file:/usr/lib/xdg-desktop-portal-hyprland /usr/libexec/xdg-desktop-portal-hyprland|gui-libs/xdg-desktop-portal-hyprland|xdg-desktop-portal-hyprland"
     "freedesktop sounds|file:/usr/share/sounds/freedesktop/stereo/complete.oga|x11-themes/sound-theme-freedesktop|sound-theme-freedesktop"
     "JetBrains Mono NF|font:JetBrains Mono NF|media-fonts/nerdfonts|ttf-jetbrains-mono-nerd"
     # runtime tools
@@ -314,19 +330,39 @@ else
 fi
 
 # ------------------------------------------------------------ Python venv
-# Optional: terminal colours and "auto" scheme detection in switchwall.sh,
-# and the region selector's window detection. Everything else works without.
+# The ii rice's venv, made the way its installer makes it: `uv venv -p 3.12`
+# and its pinned requirements (data/dots/requirements.txt, without the AI-only
+# google-auth). It gives terminal colours (applycolor.sh), Qt/KDE colours
+# (kde-material-you-colors), "auto" scheme detection and the region
+# selector's window detection. Without uv: python3 -m venv and pip.
 VENV="$STATE_HOME/codenamemeep/venv"
-bold "Python venv (optional)"
+REQS="$SRC/data/dots/requirements.txt"
+venv_install() {
+    if have uv; then
+        run env UV_NO_MODIFY_PATH=1 VIRTUAL_ENV="$VENV" uv pip install --python "$VENV/bin/python" -r "$REQS"
+    else
+        run "$VENV/bin/pip" install --quiet -r "$REQS"
+    fi
+}
+bold "Python venv (terminal and Qt/KDE colours)"
 if skipped venv; then
     info "skipped (--skip=venv)"
-elif [ -x "$VENV/bin/python" ]; then
+elif [ -x "$VENV/bin/kde-material-you-colors" ]; then
     info "ok       $VENV"
-elif have python3 && ask_net "Create $VENV with pillow, materialyoucolor, numpy and opencv (pip downloads ~80 MB)?"; then
-    run python3 -m venv "$VENV"
-    run "$VENV/bin/pip" install --quiet pillow materialyoucolor numpy opencv-python-headless || warn "pip did not finish"
+elif [ -x "$VENV/bin/python" ]; then
+    if ask_net "$VENV lacks kde-material-you-colors: install the ii rice's packages into it?"; then
+        venv_install || warn "the packages did not install (see above); Qt/KDE colours stay off"
+    fi
+elif { have uv || have python3; } && ask_net "Create $VENV with the ii rice's Python packages (downloads ~150 MB)?"; then
+    if have uv; then
+        # ii pins Python 3.12 (https://github.com/python-pillow/Pillow/issues/8089); uv fetches it if needed.
+        run env UV_NO_MODIFY_PATH=1 uv venv --prompt .venv "$VENV" -p 3.12
+    else
+        run python3 -m venv "$VENV"
+    fi
+    venv_install || warn "the packages did not install (see above); terminal and Qt/KDE colours stay off"
 else
-    info "skipped: terminal colours and window detection stay off"
+    info "skipped: terminal colours, Qt/KDE colours and window detection stay off"
 fi
 
 # ------------------------------------------------------------ Real-ESRGAN
@@ -450,60 +486,97 @@ else
     info "$SHARE is not installed yet (build step); the bundled colours are used"
 fi
 
-# ------------------------------------------------------------ app theming
-# kitty, Qt/KDE (kdeglobals, qt5ct/qt6ct) and GTK in the wallpaper colours.
-# switchwall.sh redoes the colours on every wallpaper change; this makes the
-# first set (also for an install whose colors.json is kept from before).
-bold "App theming (kitty, Qt/KDE, GTK)"
+# ------------------------------------------------------------ ii app configs
+# The rice's own kitty, KDE/Qt/Dolphin, Kvantum, kde-material-you-colors and
+# portal configs, verbatim from dots-hyprland (GPL-3.0; data/dots/README.md).
+# Its installer overwrites them; here every file that differs is backed up as
+# FILE.bak-<date> first, and files the rice doesn't ship are left alone.
+bold "ii app configs (kitty, KDE/Qt/Dolphin, Kvantum, portals)"
+DOTS="$SHARE/dots/config"
+[ -d "$DOTS" ] || DOTS="$SRC/data/dots/config"  # before the build step has installed it
 GEN="$STATE_HOME/quickshell/user/generated"
 if skipped theming; then
     info "skipped (--skip=theming)"
 else
-    if [ -x "$MATUGEN" ] && [ -d "$SHARE/matugen" ] &&
-       { [ ! -f "$GEN/terminal/kitty-theme.conf" ] || [ ! -f "$DATA_HOME/color-schemes/Codenamemeep.colors" ]; } &&
-       ask "Make the kitty and Qt/KDE colour files from the current wallpaper?"; then
-        wall=$(cat "$GEN/wallpaper/path.txt" 2>/dev/null || true)
-        [ -f "$wall" ] || wall="$SHARE/wallpapers/default.jpg"
+    # The eza step below appends a symbol_map block to kitty.conf; that alone
+    # doesn't make it differ.
+    without_eza() { awk '/^# codenamemeep install.sh: Nerd Font glyphs/ { skip = 2 } skip > 0 { skip--; next } { print }' "$1" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'; }
+    changed=()
+    while IFS= read -r -d '' file; do
+        rel=${file#"$DOTS"/}
+        if [ "$rel" = kitty/kitty.conf ] && [ -f "$CONFIG_HOME/$rel" ]; then
+            cmp -s <(without_eza "$file") <(without_eza "$CONFIG_HOME/$rel") || changed+=("$rel")
+        else
+            cmp -s "$file" "$CONFIG_HOME/$rel" || changed+=("$rel")
+        fi
+    done < <(find "$DOTS" -type f -print0 | sort -z)
+    if [ ${#changed[@]} -eq 0 ]; then
+        info "ok       all match dots-hyprland"
+    else
+        for rel in "${changed[@]}"; do
+            if [ -e "$CONFIG_HOME/$rel" ]; then info "differs  ~/.config/$rel"; else info "missing  ~/.config/$rel"; fi
+        done
+        if ask "Install these files from the ii rice (differing ones are backed up as .bak-$STAMP)?"; then
+            for rel in "${changed[@]}"; do
+                backup "$CONFIG_HOME/$rel"
+                run install -Dm644 "$DOTS/$rel" "$CONFIG_HOME/$rel"
+            done
+        fi
+    fi
+    # matugen writes the rice's GTK colours here on every wallpaper change.
+    for css in "$CONFIG_HOME/gtk-3.0/gtk.css" "$CONFIG_HOME/gtk-4.0/gtk.css"; do
+        if [ -f "$css" ] && ! grep -q "generated with Matugen" "$css" && [ ! -e "$css.bak-$STAMP" ]; then
+            info "$css is not matugen's: backed up, switchwall.sh will replace it"
+            backup "$css"
+        fi
+    done
+    # The rice's 2.setups.sh: dark by default (the KDE wrapper, the GTK theme
+    # and apps that follow the system through the gtk portal all read
+    # color-scheme, and a fresh system's 'default' counts as light), its GTK
+    # font, Darkly. A colour scheme the user already chose is kept.
+    if have gsettings; then
+        scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null || true)
+        if [ "$scheme" = "'prefer-light'" ]; then
+            info "ok       color-scheme prefer-light (kept)"
+        elif [ "$scheme" != "'prefer-dark'" ] && ask "Set the system colour scheme to dark as the rice does (now: ${scheme:-unset})?"; then
+            run gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+            scheme="'prefer-dark'"
+        fi
+        if [ "$scheme" = "'prefer-dark'" ] && compgen -G "/usr/share/themes/adw-gtk3*" >/dev/null &&
+           [ "$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null)" != "'adw-gtk3-dark'" ] &&
+           ask "Use adw-gtk3-dark for GTK apps (as switchwall.sh does in dark mode)?"; then
+            run gsettings set org.gnome.desktop.interface gtk-theme adw-gtk3-dark
+        fi
+        if [ "$(gsettings get org.gnome.desktop.interface font-name 2>/dev/null)" != "'Google Sans Flex Medium 11 @opsz=11,wght=500'" ] &&
+           ask "Use the rice's GTK font (Google Sans Flex Medium 11)?"; then
+            run gsettings set org.gnome.desktop.interface font-name 'Google Sans Flex Medium 11 @opsz=11,wght=500'
+        fi
+    fi
+    # First colours for kitty and Qt/KDE, the way switchwall.sh makes them:
+    # matugen, the venv's terminal palette + applycolor.sh, kde-material-you-colors.
+    wall=$(cat "$GEN/wallpaper/path.txt" 2>/dev/null || true)
+    [ -f "$wall" ] || wall="$SHARE/wallpapers/default.jpg"
+    if [ -x "$VENV/bin/kde-material-you-colors" ] && [ -x "$MATUGEN" ] && [ -d "$SHARE/scripts/colors" ] && [ -f "$wall" ] &&
+       { [ ! -f "$GEN/terminal/kitty-theme.conf" ] || ! grep -q '^ColorScheme=MaterialYou' "$CONFIG_HOME/kdeglobals" 2>/dev/null; } &&
+       ask "Colour kitty and Qt/KDE apps from the current wallpaper now?"; then
         mode=dark
         [ "$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null)" = "'prefer-light'" ] && mode=light
         run mkdir -p "$GEN"
-        if [ "$DRY" = 0 ] && [ ! -f "$CONFIG_HOME/matugen/config.toml" ]; then
-            sed "s|@DATADIR@|$SHARE|g" "$SHARE/matugen/config.toml.in" >"$GEN/matugen.toml"
+        if [ "$DRY" = 0 ]; then
+            if [ ! -f "$CONFIG_HOME/matugen/config.toml" ]; then
+                sed "s|@DATADIR@|$SHARE|g" "$SHARE/matugen/config.toml.in" >"$GEN/matugen.toml"
+                "$MATUGEN" -c "$GEN/matugen.toml" image "$wall" --mode "$mode" --type scheme-tonal-spot \
+                    --source-color-index 0 >/dev/null || warn "matugen failed"
+            fi
+            "$VENV/bin/python" "$SHARE/scripts/colors/generate_colors_material.py" --path "$wall" --mode dark \
+                --scheme scheme-tonal-spot --termscheme "$SHARE/scripts/colors/terminal/scheme-base.json" \
+                --blend_bg_fg --cache "$GEN/color.txt" >"$GEN/material_colors.scss" &&
+                "$SHARE/scripts/colors/applycolor.sh" || warn "terminal colours failed"
+            ILLOGICAL_IMPULSE_VIRTUAL_ENV="$VENV" "$SHARE/matugen/templates/kde/kde-material-you-colors-wrapper.sh" \
+                --scheme-variant scheme-tonal-spot || warn "kde-material-you-colors failed"
         fi
-        if [ -f "$CONFIG_HOME/matugen/config.toml" ]; then
-            info "~/.config/matugen/config.toml is yours: add codenamemeep's kitty/kde/qtct templates there (see $SHARE/matugen/config.toml.in)"
-        else
-            run "$MATUGEN" -c "$GEN/matugen.toml" image "$wall" --mode "$mode" --type scheme-tonal-spot \
-                --source-color-index 0 >/dev/null || warn "matugen failed"
-        fi
-    fi
-    # kitty reads the generated theme only when its config includes it.
-    KITTY_CONF="$CONFIG_HOME/kitty/kitty.conf"
-    KITTY_LINE="include $GEN/terminal/kitty-theme.conf"
-    if have kitty || [ -d "$CONFIG_HOME/kitty" ]; then
-        if grep -qs "kitty-theme.conf" "$KITTY_CONF"; then
-            info "ok       $KITTY_CONF includes the wallpaper theme"
-        elif ask "Add the wallpaper colour theme to $KITTY_CONF (one include line)?"; then
-            [ -f "$KITTY_CONF" ] && backup "$KITTY_CONF"
-            run mkdir -p "$CONFIG_HOME/kitty"
-            [ "$DRY" = 1 ] || printf '\n# Wallpaper colours (codenamemeep: scripts/colors/switchwall.sh)\n%s\n' "$KITTY_LINE" >>"$KITTY_CONF"
-            have pkill && run pkill -USR1 -u "$(id -u)" -x kitty || true
-        fi
-    fi
-    # kdeglobals and qt5ct/qt6ct; Qt apps read them with QT_QPA_PLATFORMTHEME
-    # (kde or qt6ct), which the bundled env.lua sets.
-    if [ -f "$DATA_HOME/color-schemes/Codenamemeep.colors" ] &&
-       ask "Apply the colours to Qt/KDE apps (kdeglobals colour groups, qt5ct/qt6ct palette; other settings kept)?"; then
-        [ -f "$CONFIG_HOME/kdeglobals" ] && backup "$CONFIG_HOME/kdeglobals"
-        run "$SHARE/scripts/colors/apply-kde-colors.sh" || warn "apply-kde-colors.sh failed"
-    fi
-    # GTK: adw-gtk3 in the colour scheme's variant (switchwall.sh does the same).
-    if have gsettings && compgen -G "/usr/share/themes/adw-gtk3*" >/dev/null &&
-       [ "$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null)" != "'adw-gtk3-dark'" ] &&
-       [ "$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null)" != "'adw-gtk3'" ] &&
-       ask "Use the adw-gtk3 GTK theme (dark)?"; then
-        run gsettings set org.gnome.desktop.interface gtk-theme adw-gtk3-dark
-        run gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+    elif [ ! -x "$VENV/bin/kde-material-you-colors" ]; then
+        info "kitty and Qt/KDE colours need the Python venv (step above); until then they use the rice's static kdeglobals"
     fi
 fi
 

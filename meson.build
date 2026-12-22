@@ -342,7 +342,7 @@ install_data('data/osk/layouts.json',
 install_data('data/colors.default.json',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
 )
-foreach dir : ['scripts', 'matugen', 'wallpapers', 'hypr']
+foreach dir : ['scripts', 'matugen', 'wallpapers', 'hypr', 'dots']
   install_subdir('data/' + dir,
     install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
   )
@@ -471,7 +471,7 @@ shell_test = executable('shell-test',
   cpp_args: foundation_args,
 )
 test('shell', shell_test)
-test('kde-colors', find_program('bash'), args: [files('tests/kde_colors_test.sh'), meson.project_source_root()])
+test('dots', find_program('bash'), args: [files('tests/dots_test.sh'), meson.project_source_root()])
 
 region_test = executable('region-test',
   'tests/region_test.cpp',

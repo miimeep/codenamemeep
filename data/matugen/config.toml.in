@@ -1,8 +1,9 @@
 # codenamemeep's matugen config (used by scripts/colors/switchwall.sh when
 # ~/.config/matugen/config.toml does not exist). Same outputs the shell needs
-# from the ii rice's config, plus kitty, KDE (kdeglobals) and qt5ct/qt6ct colours
-# (scripts/colors/apply-kde-colors.sh applies the last two). GTK apps follow
-# adw-gtk3's dark/light variant; fuzzel and hyprlock are not themed.
+# from the ii rice's config, plus its GTK templates (copied verbatim from
+# dots-hyprland, GPL-3.0; see data/dots/README.md). KDE/Qt colours come from
+# kde-material-you-colors (switchwall.sh), kitty's from applycolor.sh, both in
+# the Python venv, as in the rice. fuzzel and hyprlock are not themed.
 [config]
 version_check = false
 
@@ -22,14 +23,10 @@ output_path = '~/.local/state/quickshell/user/generated/color.txt'
 input_path = '@DATADIR@/matugen/templates/wallpaper.txt'
 output_path = '~/.local/state/quickshell/user/generated/wallpaper/path.txt'
 
-[templates.kitty]
-input_path = '@DATADIR@/matugen/templates/kitty-theme.conf'
-output_path = '~/.local/state/quickshell/user/generated/terminal/kitty-theme.conf'
+[templates.gtk3]
+input_path = '@DATADIR@/matugen/templates/gtk-3.0/gtk.css'
+output_path = '~/.config/gtk-3.0/gtk.css'
 
-[templates.kde]
-input_path = '@DATADIR@/matugen/templates/kde.colors'
-output_path = '~/.local/share/color-schemes/Codenamemeep.colors'
-
-[templates.qtct]
-input_path = '@DATADIR@/matugen/templates/qtct-colors.conf'
-output_path = '~/.local/state/quickshell/user/generated/qtct-colors.conf'
+[templates.gtk4]
+input_path = '@DATADIR@/matugen/templates/gtk-4.0/gtk.css'
+output_path = '~/.config/gtk-4.0/gtk.css'
