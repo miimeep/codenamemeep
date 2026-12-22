@@ -2582,6 +2582,26 @@ Audit findings that several modules rely on:
       in Twemoji and Google Sans Flex / JetBrains Mono NF text is
       unchanged. It is skipped (77) without both fonts.
 
+33. **Switching an ii machine to the standalone config.** Done. Before, on ii's
+    hyprland.lua install.sh only offered the overlay. It now asks first
+    whether to switch to the standalone config. hyprland.lua is backed up;
+    ii's hyprland/ and custom/ stay; qs no longer starts, since ii's
+    execs.lua isn't loaded.
+    - The user's own side of the ii config carries over:
+      - user.lua loads custom/{env,execs,general,rules,keybinds}.lua and
+        hyprland-gui.lua in ii's order, each in pcall.
+      - custom/variables.lua (app choices) goes in a new apps.lua, which
+        init.lua loads before the keybinds. The keybinds keep any app
+        already set (`browser = browser or ...`).
+    - init.lua skips a bind that repeats the same keys and the same
+      quickshell: global. Otherwise a carried-over Super+Esc settingsToggle
+      would fire twice and cancel itself out. Other binds on the same keys
+      stay (Super+click: drag and the search interrupt).
+    - Checked on a copy of a real ii config in a nested Hyprland: no config
+      errors. Layout us,ru, no_hardware_cursors, rounding and the browser
+      choice all apply; custom execs run; qs doesn't start; Super+Esc is
+      bound once.
+
 Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), dock, polkit agent, waffle family,
 the cheatsheet's periodic table. Each can become a module on request.

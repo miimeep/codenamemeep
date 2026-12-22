@@ -10,14 +10,15 @@ local function workspace_in_group(i)
 end
 
 local launch = CNM_SCRIPTS .. "/hyprland/launch_first_available.sh"
-terminal = launch .. " 'foot' 'kitty -1' 'alacritty' 'wezterm' 'konsole' 'kgx' 'uxterm' 'xterm'"
-fileManager = launch .. " 'dolphin' 'nautilus' 'nemo' 'thunar' 'kitty -1 fish -c yazi'"
-browser = launch .. " 'google-chrome-stable' 'zen-browser' 'firefox' 'brave' 'chromium' 'microsoft-edge-stable' 'opera' 'librewolf'"
-codeEditor = launch .. " 'code' 'codium' 'cursor' 'zed' 'zeditor' 'kate' 'gnome-text-editor' 'emacs' 'command -v nvim && kitty -1 nvim'"
-officeSoftware = launch .. " 'wps' 'onlyoffice-desktopeditors' 'libreoffice'"
-textEditor = launch .. " 'kate' 'gnome-text-editor' 'emacs'"
-volumeMixer = launch .. " 'pavucontrol-qt' 'pavucontrol'"
-taskManager = launch .. " 'gnome-system-monitor' 'plasma-systemmonitor --page-name Processes' 'command -v btop && kitty -1 btop'"
+-- Apps: apps.lua (loaded first, if there) may set any of these.
+terminal = terminal or launch .. " 'foot' 'kitty -1' 'alacritty' 'wezterm' 'konsole' 'kgx' 'uxterm' 'xterm'"
+fileManager = fileManager or launch .. " 'dolphin' 'nautilus' 'nemo' 'thunar' 'kitty -1 fish -c yazi'"
+browser = browser or launch .. " 'google-chrome-stable' 'zen-browser' 'firefox' 'brave' 'chromium' 'microsoft-edge-stable' 'opera' 'librewolf'"
+codeEditor = codeEditor or launch .. " 'code' 'codium' 'cursor' 'zed' 'zeditor' 'kate' 'gnome-text-editor' 'emacs' 'command -v nvim && kitty -1 nvim'"
+officeSoftware = officeSoftware or launch .. " 'wps' 'onlyoffice-desktopeditors' 'libreoffice'"
+textEditor = textEditor or launch .. " 'kate' 'gnome-text-editor' 'emacs'"
+volumeMixer = volumeMixer or launch .. " 'pavucontrol-qt' 'pavucontrol'"
+taskManager = taskManager or launch .. " 'gnome-system-monitor' 'plasma-systemmonitor --page-name Processes' 'command -v btop && kitty -1 btop'"
 
 local function shell(name) return hl.dsp.global("quickshell:" .. name) end
 

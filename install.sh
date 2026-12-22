@@ -750,6 +750,42 @@ elif grep -q '^require("codenamemeep")' "$MAIN"; then
     if ask "Update $OWN/ from this version (changed files are backed up; user.lua and colors.lua are kept)?"; then
         install_own_config
     fi
+elif grep -q 'require("hyprland.lib")' "$MAIN" &&
+    ask "The ii rice's Hyprland config is in use. Switch to codenamemeep's standalone config, as on a fresh install (hyprland.lua is kept as hyprland.lua.bak-$STAMP; ii's hyprland/ and custom/ folders stay, unused)?"; then
+    install_own_config
+    backup "$MAIN"
+    if [ "$DRY" = 0 ]; then
+        printf -- '-- Hyprland config written by codenamemeep'"'"'s install.sh; the ii rice'"'"'s one is
+-- hyprland.lua.bak-%s. Your changes go in ~/.config/hypr/codenamemeep/user.lua.
+require("codenamemeep")
+' "$STAMP" >"$MAIN"
+    fi
+    info "wrote $MAIN (qs no longer starts: ii's execs.lua isn't loaded)"
+    # What the rice loads from the user's side: custom/*.lua (keyboard layout,
+    # autostart, own binds; plain hl.* calls) and hyprland-gui.lua (settings
+    # saved by its GUI). user.lua loads them in the rice's order, each guarded
+    # so one error can't break the config; custom/variables.lua (app choices)
+    # goes to apps.lua, which init.lua loads before the keybinds use them.
+    guarded() { printf 'do local ok, err = pcall(require, "%s"); if not ok then print("%s.lua: " .. tostring(err)) end end\n' "$1" "$1"; }
+    has_code() { [ -f "$1" ] && grep -v '^[[:space:]]*--' "$1" | grep -q '[^[:space:]]'; }
+    carry=()
+    for name in env execs general rules keybinds; do has_code "$HYPR/custom/$name.lua" && carry+=("custom.$name"); done
+    has_code "$HYPR/hyprland-gui.lua" && carry+=("hyprland-gui")
+    if [ ${#carry[@]} -gt 0 ] && ! grep -q 'codenamemeep install.sh: carried over from the ii rice' "$OWN/user.lua" 2>/dev/null &&
+       ask "Load your own settings from the ii config (${carry[*]}) in $OWN/user.lua?"; then
+        backup "$OWN/user.lua"
+        if [ "$DRY" = 0 ]; then
+            { printf '\n-- codenamemeep install.sh: carried over from the ii rice\n'; for m in "${carry[@]}"; do guarded "$m"; done; } >>"$OWN/user.lua"
+        fi
+        info "user.lua loads ${carry[*]}"
+    fi
+    if has_code "$HYPR/custom/variables.lua" && [ ! -e "$OWN/apps.lua" ] &&
+       ask "Use your app choices from custom/variables.lua (loaded by $OWN/apps.lua)?"; then
+        if [ "$DRY" = 0 ]; then
+            { printf -- '-- Your app choices (terminal, browser, ...): set before the keybinds use them.\n-- codenamemeep install.sh: carried over from the ii rice\n'; guarded custom.variables; } >"$OWN/apps.lua"
+        fi
+        info "wrote $OWN/apps.lua"
+    fi
 elif grep -q 'require("hyprland.lib")' "$MAIN"; then
     info "the ii rice's Hyprland config is in use: codenamemeep takes over from qs inside it"
     SNIP="$HYPR/custom/codenamemeep.lua"
