@@ -16,10 +16,11 @@ constexpr double kHeaderSpacing = 6;  // ContentSection's ColumnLayout and heade
 constexpr double kSwitchWidth = 39;   // StyledSwitch: 52 x 32 at 0.75
 constexpr double kSwitchHeight = 24;
 
-// The RippleButton's own font: no variable axes, which shows as medium weight.
+// The RippleButton's own font has no variable axes, so Qt applies optical
+// sizing (opsz = the pixel size): wider and heavier than StyledText.
 TextStyle rowTextStyle(const Theme& theme, const std::string& text) {
     TextStyle style = styledText(theme, text, theme.pixelSize.small);
-    style.variations = "wght=470";
+    style.variations = "opsz=" + std::to_string(static_cast<int>(style.pixelSize));
     return style;
 }
 

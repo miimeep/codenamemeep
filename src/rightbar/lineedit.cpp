@@ -10,6 +10,11 @@ void LineEdit::clear() {
     edit_.clear();
 }
 
+void LineEdit::setText(const std::string& text) {
+    edit_.setText(text.substr(0, kMaxBytes));
+    edit_.setCursor(edit_.text().size());
+}
+
 void LineEdit::focus(bool on) {
     focused_ = on;
     blink_ = Clock::now();

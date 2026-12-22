@@ -2148,6 +2148,46 @@ Audit findings that several modules rely on:
     Module 12). `InterfaceConfig.qml` toggles as the Interface page body in the
     Module 11 window, `en_US.json` strings, eza/Kitty fix docs. The keybind work
     moved to Module 12.
+    - Done. `src/settings/form.{h,cpp}`: the shared widgets as a tree of FormItems
+      bound to option keys (ContentSection, ContentSubsection with its info
+      tooltip, ConfigSwitch, ConfigSpinBox with typing and 300/100 ms auto-repeat,
+      ConfigSelectionArray as a wrapping Flow with per-line rounded ends,
+      MaterialTextArea with the floating placeholder, ConfigRow uniform or not,
+      plain Row, the hint line with its RippleButtonWithIcon, NoticeBox), written
+      back through `SettingsHost::setValue` as each on...Changed does.
+      `src/settings/interfacepage.cpp` is InterfaceConfig.qml section by section
+      (identical in dot-changes arch/gentoo and the live ii/). `en_US.json` was
+      already bundled byte-identical (Module 1); the eza/Kitty fix is
+      `docs/desktop/eza-kitty-font-fix.md` (user config, offered by install.sh).
+    - Checked against `qs -p settings.qml` in the rig, scrolled to the same
+      places: every row, chip, spin box, text area and header at the same pixel
+      rows and right edges. Found on the way:
+      - The "Corner open" Row (switch + spin box) is 608 px wide, so the whole
+        ColumnLayout lays out at 608, not 600: every row is 8 px wider than
+        `baseWidth`. The 608 includes 10 px for the spin box's tooltip MouseArea,
+        which, though anchored, is still a cell of the ConfigSpinBox RowLayout:
+        that box sits 10 px in from its row's right end.
+      - Button text (RippleButton's font: no variable axes) is drawn by Qt with
+        optical sizing, opsz = pixel size. The earlier `wght=470` stand-in (Bar
+        page Tray rows, right-sidebar dialog switches) is now `opsz=15`; widths
+        match to the pixel (256 px for "Force hover open at absolute corner").
+      - The settings Flickable's wheel is a decelerating flick: one notch 72 px,
+        notches while moving add up (QML 240/545 px for 2/3 quick notches, here
+        262/569). It was a fixed 255 px step; now frame-paced and stops itself.
+      - `false == 0` (JS `==`) in selections: the overview order chips show the
+        left/top choice for a `false` option.
+      - Tooltips are drawn over the whole window, not clipped to the page.
+    - Differences left: the floating placeholder label is ~5 px wider than Qt's
+      (Qt draws it scaled with subpixel AA); tooltips appear without the
+      grow/fade animation (as the FAB's already did); text areas edit one line
+      (Return is not a newline); a spin box does not write its clamped value
+      back on load as QML's onValueChanged does.
+    - Memory (kB RSS / anon): before 48,308 / 6,392; Interface open 82,392 /
+      24,956; scrolled 82,796 / 25,296; closed 57,668 / 10,212; 20/40/60 cycles
+      57,572 / 57,628 / 57,644 RSS (anon 10,312 / 10,368 / 10,384): flat. Closing
+      the window now clears Pango's fontsets (the page's nerd font glyphs load
+      fallback fonts): ~4 MB less after close (it was 64,360 / 12,124). CPU: 1
+      tick per 3 s open and idle (cursor-less), 0-2 closed.
 23b. **Remaining Settings pages.** The bodies of Quick, General, Bar, Background,
     Services and Advanced (`modules/settings/*Config.qml`), after Module 23 fills
     Interface. Port them in small batches, one or two pages per turn, each verified

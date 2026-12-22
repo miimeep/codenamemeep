@@ -13,6 +13,7 @@
 #include "overlay/appicons.h"
 #include "settings/about.h"
 #include "settings/barpage.h"
+#include "settings/interfacepage.h"
 #include "overlay/util.h"
 #include "sidebar/converter.h"  // qtCenterOffset, qtSymbolWidth
 
@@ -28,9 +29,14 @@ constexpr double kRailExpanded = 150;  // navRailWrapper: navRail.expanded ? 150
 constexpr double kFabSize = 56;
 constexpr double kItemSize = 56;      // NavigationRailButton.baseSize
 constexpr double kHighlightHeight = 32;  // baseHighlightHeight
-// Flickable wheel: a 120-unit notch flicks at the maximum velocity (875 px/s
-// here), decelerating at 1500 px/s^2 (the same step as the sidebar pages).
-constexpr double kWheelStep = 875.0 * 875.0 / (2 * 1500.0);
+// StyledFlickable's wheel (fasterTouchpadScroll off: Flickable's own): a
+// 120-unit notch flicks at maxVelocity / 4 (875 px/s), and notches while it
+// still moves add up to maximumFlickVelocity (3500). Measured against Qt 6 in
+// the rig: one notch travels 72 px, two quick ones 240, three 545, so the
+// deceleration is 875^2 / (2 * 72) px/s^2.
+constexpr double kWheelVelocity = 875;
+constexpr double kWheelMaxVelocity = 3500;
+constexpr double kWheelDeceleration = kWheelVelocity * kWheelVelocity / (2 * 72.0);
 
 double lerp(double a, double b, double t) {
     return a + (b - a) * t;
@@ -79,6 +85,7 @@ std::string lower(std::string s) {
 std::unique_ptr<SettingsPage> makePage(int index, const SettingsEnv& env, SettingsHost& host) {
     // About and the Bar page's Tray section so far; the other pages' bodies come later.
     if (index == 2) return std::make_unique<BarPage>(env, host);
+    if (index == 4) return makeInterfacePage(env, host);
     if (index == 7) return std::make_unique<AboutPage>(env, host);
     return nullptr;
 }
@@ -169,7 +176,24 @@ void SettingsPage::scrollTo(double y) {
     contentY_ = std::clamp(y, 0.0, maxContentY());
 }
 
+void SettingsPage::advanceFlick(Clock::time_point now) {
+    if (velocity_ == 0) return;
+    const double dt = std::chrono::duration<double>(now - flickAt_).count();
+    flickAt_ = now;
+    if (dt <= 0) return;
+    const double speed = std::abs(velocity_);
+    const double t = std::min(dt, speed / kWheelDeceleration);  // until it stops
+    const double dir = velocity_ > 0 ? 1 : -1;
+    const double before = contentY_;
+    scrollTo(contentY_ + dir * (speed * t - kWheelDeceleration * t * t / 2));
+    const double left = speed - kWheelDeceleration * t;
+    const bool atEnd = dir > 0 ? contentY_ >= maxContentY() : contentY_ <= 0;
+    velocity_ = left <= 0 || atEnd ? 0 : dir * left;
+    if (contentY_ != before) columnHover(hoverX_, hoverY_);  // the content moved under the pointer
+}
+
 void SettingsPage::draw(cairo_t* cr, int scale, Clock::time_point now) {
+    advanceFlick(now);
     const Geometry g = geometry();
     cairo_save(cr);
     cairo_rectangle(cr, viewport_.x, viewport_.y, viewport_.w, viewport_.h);  // clip: true
@@ -236,7 +260,20 @@ bool SettingsPage::release(double x, double y, uint32_t button) {
 bool SettingsPage::wheel(double x, double y, double dy, bool discrete) {
     if (!viewport_.contains(x, y)) return false;
     const double before = contentY_;
-    scrollTo(contentY_ + (discrete ? dy * kWheelStep : dy));
+    if (discrete) {
+        const Clock::time_point now = Clock::now();
+        advanceFlick(now);
+        const double dir = dy > 0 ? 1 : -1;
+        if (velocity_ * dir > 0) {
+            velocity_ = dir * std::min(std::abs(velocity_) + kWheelVelocity, kWheelMaxVelocity);
+        } else {
+            velocity_ = dir * kWheelVelocity;
+        }
+        flickAt_ = now;
+        if ((dir < 0 && contentY_ <= 0) || (dir > 0 && contentY_ >= maxContentY())) velocity_ = 0;
+        return velocity_ != 0;
+    }
+    scrollTo(contentY_ + dy);
     if (contentY_ == before) return false;
     columnHover(x, y);  // the content moved under the pointer
     return true;
@@ -568,6 +605,7 @@ void SettingsWindow::draw(cairo_t* cr, int scale, Clock::time_point now) {
             cairo_pop_group_to_source(cr);
             cairo_paint_with_alpha(cr, l.pageOpacity);
         }
+        page_->drawPopups(cr, {0, 0, static_cast<double>(width_), static_cast<double>(height_)});
     }
 
     // StyledToolTip of the FAB while hovered.
@@ -657,7 +695,16 @@ bool SettingsWindow::wheel(double dy, bool discrete) {
     return page_->wheel(pointerX_, pointerY_, dy, discrete);
 }
 
-bool SettingsWindow::key(uint32_t keysym, KeyModifiers mods) {
+void SettingsWindow::paste(const std::string& text) {
+    if (page_) page_->paste(text);
+}
+
+bool SettingsWindow::key(uint32_t keysym, const std::string& utf8, KeyModifiers mods) {
+    // A focused field takes the keys first (Ctrl+PageUp/Down/Tab still switch pages).
+    if (page_ && page_->textFocused() && !(mods.ctrlOnly() && (keysym == XKB_KEY_Page_Down || keysym == XKB_KEY_Page_Up ||
+                                                                 keysym == XKB_KEY_Tab))) {
+        if (page_->key(keysym, utf8, mods)) return true;
+    }
     // `event.modifiers === Qt.ControlModifier`: Control alone.
     if (!mods.ctrlOnly()) return false;
     const int count = static_cast<int>(settingsPages().size());
@@ -690,7 +737,7 @@ bool SettingsWindow::animating(Clock::time_point now) const {
 int SettingsWindow::timeoutMs(Clock::time_point now) const {
     // Animations are not a timeout: the window's frame callbacks pace them,
     // and stop while it is hidden.
-    int timeout = -1;
+    int timeout = page_ ? page_->timeoutMs(now) : -1;
     if (fabRevertAt_) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(*fabRevertAt_ - now).count();
         const int wait = static_cast<int>(std::max<long long>(0, ms));
@@ -708,6 +755,7 @@ bool SettingsWindow::tick(Clock::time_point now) {
         redraw = true;
     }
     syncPage(now);
+    if (page_ && page_->tick(now)) redraw = true;
     return redraw;
 }
 

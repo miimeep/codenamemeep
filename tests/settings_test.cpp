@@ -17,6 +17,8 @@
 #include "overlay/appicons.h"
 #include "settings/about.h"
 #include "settings/barpage.h"
+#include "settings/form.h"
+#include "settings/interfacepage.h"
 #include "settings/settings.h"
 
 using namespace codenamemeep;
@@ -316,7 +318,7 @@ void testInput() {
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
     w.tick(Clock::now());
     CHECK(w.shownPage() == 4);
-    CHECK(w.page() == nullptr);  // not ported yet: an empty pane
+    CHECK(w.page() != nullptr);  // Module 23: the Interface page
     const SettingsLayout mid = w.layout(Clock::now());
     CHECK(mid.page.y > 48 && mid.pageOpacity < 1);
     std::this_thread::sleep_for(std::chrono::milliseconds(220));
@@ -326,15 +328,15 @@ void testInput() {
     // Ctrl+PageDown / PageUp / Tab; Shift breaks `modifiers === ControlModifier`.
     KeyModifiers ctrl;
     ctrl.ctrl = true;
-    CHECK(w.key(XKB_KEY_Page_Down, ctrl) && w.currentPage() == 5);
-    CHECK(w.key(XKB_KEY_Page_Up, ctrl) && w.currentPage() == 4);
+    CHECK(w.key(XKB_KEY_Page_Down, "", ctrl) && w.currentPage() == 5);
+    CHECK(w.key(XKB_KEY_Page_Up, "", ctrl) && w.currentPage() == 4);
     w.setCurrentPage(7);
-    CHECK(w.key(XKB_KEY_Page_Down, ctrl) && w.currentPage() == 7);  // clamped
-    CHECK(w.key(XKB_KEY_Tab, ctrl) && w.currentPage() == 0);        // wraps
+    CHECK(w.key(XKB_KEY_Page_Down, "", ctrl) && w.currentPage() == 7);  // clamped
+    CHECK(w.key(XKB_KEY_Tab, "", ctrl) && w.currentPage() == 0);        // wraps
     KeyModifiers ctrlShift = ctrl;
     ctrlShift.shift = true;
-    CHECK(!w.key(XKB_KEY_ISO_Left_Tab, ctrlShift) && w.currentPage() == 0);
-    CHECK(!w.key(XKB_KEY_Page_Down, KeyModifiers{}));
+    CHECK(!w.key(XKB_KEY_ISO_Left_Tab, "", ctrlShift) && w.currentPage() == 0);
+    CHECK(!w.key(XKB_KEY_Page_Down, "", KeyModifiers{}));
 
     // FAB: left press opens config.json; right press copies it and shows "Path copied" for 1.5 s.
     w.press(30, 130, kSettingsLeftButton);
@@ -384,11 +386,172 @@ void testAboutInput() {
     // At the minimum size the page scrolls: 368 + 100 over a 444 px pane.
     w.resize(kSettingsMinWidth, kSettingsMinHeight);
     w.pointerMotion(500, 300);
+    // A notch flicks: the content moves over the next frames, 72 px in all
+    // unless the end comes first.
     CHECK(w.wheel(1, true));
+    CHECK(w.animating(Clock::now()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    w.tick(Clock::now());
+    cairo_surface_t* scratch = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kSettingsMinWidth, kSettingsMinHeight);
+    cairo_t* scr = cairo_create(scratch);
+    w.draw(scr, 1, Clock::now());
     CHECK(near(w.page()->contentY(), 24));
     CHECK(!w.wheel(1, true));  // at the end
     CHECK(w.wheel(-10, false));
     CHECK(near(w.page()->contentY(), 14));
+    cairo_destroy(scr);
+    cairo_surface_destroy(scratch);
+}
+
+const FormItem* findItem(const std::vector<FormItem>& items, const std::string& key) {
+    for (const FormItem& item : items) {
+        if (item.key == key && item.shown) return &item;
+        if (const FormItem* found = findItem(item.children, key)) return found;
+    }
+    return nullptr;
+}
+
+const FormItem* findText(const std::vector<FormItem>& items, const std::string& text) {
+    for (const FormItem& item : items) {
+        if (item.text == text && item.shown) return &item;
+        if (const FormItem* found = findText(item.children, text)) return found;
+    }
+    return nullptr;
+}
+
+void testInterfacePage() {
+    Env e;
+    std::vector<std::string> writes;
+    e.host.setValue = [&](const std::string& key, const json& value) {
+        e.config.set(key, value);
+        writes.push_back(key + "=" + value.dump());
+    };
+    e.config.root() = json::parse(R"({"cheatsheet": {"fontSize": {"key": 12}}, "lock": {"blur": {"extraZoom": 1.1}},
+        "overview": {"orderRightLeft": false, "orderBottomUp": 1}, "crosshair": {"code": "0;P"},
+        "sidebar": {"quickSliders": {"enable": false}, "cornerOpen": {"clickless": true}},
+        "overlay": {"floatingImage": {"useLocalFile": false}}})");
+    std::unique_ptr<SettingsPage> base = makeInterfacePage(e.env, e.host);
+    auto* page = dynamic_cast<FormPage*>(base.get());
+    CHECK(page != nullptr);
+    page->setViewport({100, 50, 900, 20000});  // everything on screen
+    const std::vector<FormItem>& items = page->items();
+    CHECK(items.size() == 13);
+    CHECK(items[0].text == "Cheat sheet" && items.back().text == "Fonts");
+
+    // The Super key chips wrap onto a second line; each line's ends are rounded.
+    const FormItem* superKey = findItem(items, "cheatsheet.superKey");
+    CHECK(superKey && superKey->cells.size() == 19);
+    CHECK(superKey->cells[0].h == 33);
+    CHECK(superKey->cells.back().y > superKey->cells[0].y);
+    size_t wrap = 0;
+    while (wrap < superKey->cells.size() && superKey->cells[wrap].y == superKey->cells[0].y) ++wrap;
+    CHECK(wrap > 1 && wrap < 19);
+    CHECK(superKey->ends[wrap - 1].second && superKey->ends[wrap].first && !superKey->ends[1].first);
+
+    // The "Corner open" Row (a switch and a spin box at their implicit widths,
+    // plus the tooltip MouseArea's cell) widens every row past 600.
+    const FormItem* dock = findItem(items, "dock.enable");
+    CHECK(dock && dock->rect.w > 600 && dock->rect.h == 40);
+    const FormItem* offset = findItem(items, "sidebar.cornerOpen.clicklessCornerVerticalOffset");
+    CHECK(offset && near(offset->control.right() + 10, offset->rect.right()));
+    CHECK(near(dock->rect.w, findItem(items, "sidebar.cornerOpen.clicklessCornerEnd")->rect.w +
+                                 offset->rect.w));
+
+    // A switch row toggles its option on click.
+    page->press(dock->rect.cx(), dock->rect.cy(), kSettingsLeftButton);
+    page->release(dock->rect.cx(), dock->rect.cy(), kSettingsLeftButton);
+    CHECK(e.config.getBool("dock.enable"));
+    CHECK(!writes.empty() && writes.back() == "dock.enable=true");
+
+    // Spin boxes step on press, clamp, and scale (extraZoom shows * 100).
+    const FormItem* keySize = findItem(items, "cheatsheet.fontSize.key");
+    CHECK(keySize && near(keySize->control.w, 110) && near(keySize->control.h, 35));
+    CHECK(near(keySize->rect.x, items[0].rect.x + 8));  // Layout.leftMargin
+    page->press(keySize->control.right() - 5, keySize->control.cy(), kSettingsLeftButton);
+    page->release(keySize->control.right() - 5, keySize->control.cy(), kSettingsLeftButton);
+    CHECK(e.config.getInt("cheatsheet.fontSize.key") == 13);
+    const FormItem* zoom = findItem(items, "lock.blur.extraZoom");
+    page->press(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
+    page->release(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
+    CHECK(near(e.config.getDouble("lock.blur.extraZoom"), 1.12));
+    const FormItem* osd = findItem(items, "osd.timeout");
+    for (int i = 0; i < 3; ++i) {
+        page->press(osd->control.x + 5, osd->control.cy(), kSettingsLeftButton);
+        page->release(osd->control.x + 5, osd->control.cy(), kSettingsLeftButton);
+    }
+    CHECK(e.config.getInt("osd.timeout", -1) == -1);  // shown as `from` while missing: already at the bottom
+
+    // Typing into the number.
+    page->press(keySize->control.cx(), keySize->control.cy(), kSettingsLeftButton);
+    page->release(keySize->control.cx(), keySize->control.cy(), kSettingsLeftButton);
+    CHECK(page->textFocused() && page->editorText() == "13");
+    page->key(XKB_KEY_End, "", {});
+    page->key(XKB_KEY_BackSpace, "", {});
+    CHECK(e.config.getInt("cheatsheet.fontSize.key") == 8);  // "1": clamped to from
+    page->key(XKB_KEY_x, "x", {});                            // not a digit
+    page->key(XKB_KEY_6, "6", {});
+    CHECK(e.config.getInt("cheatsheet.fontSize.key") == 16);
+    page->key(XKB_KEY_Escape, "", {});
+    CHECK(!page->textFocused());
+
+    // Selections: JavaScript ==, and the Lens one writes a bool.
+    CHECK(looseEquals(json(false), json(0)) && looseEquals(json(1), json("1")) && !looseEquals(json("a"), json(0)));
+    const FormItem* lens = findItem(items, "search.imageSearch.useCircleSelection");
+    CHECK(lens && lens->cells.size() == 2);
+    page->press(lens->cells[1].cx(), lens->cells[1].cy(), kSettingsLeftButton);
+    page->release(lens->cells[1].cx(), lens->cells[1].cy(), kSettingsLeftButton);
+    CHECK(e.config.getBool("search.imageSearch.useCircleSelection"));
+    const FormItem* order = findItem(items, "overview.orderRightLeft");
+    page->press(order->cells[1].cx(), order->cells[1].cy(), kSettingsLeftButton);
+    page->release(order->cells[1].cx(), order->cells[1].cy(), kSettingsLeftButton);
+    CHECK(writes.back() == "overview.orderRightLeft=1");
+
+    // Disabled rows ignore clicks.
+    const FormItem* brightness = findItem(items, "sidebar.quickSliders.showBrightness");
+    CHECK(brightness && !brightness->active);
+    const size_t before = writes.size();
+    page->press(brightness->rect.cx(), brightness->rect.cy(), kSettingsLeftButton);
+    page->release(brightness->rect.cx(), brightness->rect.cy(), kSettingsLeftButton);
+    CHECK(writes.size() == before);
+    CHECK(!findItem(items, "sidebar.cornerOpen.clicklessCornerEnd")->active);
+
+    // Text areas: the floating placeholder moves the text down; typing writes.
+    const FormItem* code = findItem(items, "crosshair.code");
+    CHECK(code && near(code->rect.h, 56) && near(code->label.y - code->rect.y, 26));
+    page->press(code->rect.right() - 5, code->rect.cy(), kSettingsLeftButton);
+    page->release(code->rect.right() - 5, code->rect.cy(), kSettingsLeftButton);
+    page->key(XKB_KEY_d, "d", {});
+    CHECK(e.config.getString("crosshair.code") == "0;Pd");
+    page->paste(";1\n");
+    CHECK(e.config.getString("crosshair.code") == "0;Pd;1");
+    page->key(XKB_KEY_Escape, "", {});
+    const FormItem* monitor = findItem(items, "notifications.forceMonitor.name");
+    CHECK(monitor && !monitor->active && near(monitor->label.y - monitor->rect.y, (56 - 19) / 2.0));
+
+    // Visibility follows the option.
+    CHECK(findItem(items, "overlay.floatingImage.imageSource") != nullptr);
+    CHECK(findItem(items, "overlay.floatingImage.localImagePath") == nullptr);
+    const FormItem* local = findItem(items, "overlay.floatingImage.useLocalFile");
+    page->press(local->rect.cx(), local->rect.cy(), kSettingsLeftButton);
+    page->release(local->rect.cx(), local->rect.cy(), kSettingsLeftButton);
+    page->items();
+    CHECK(findItem(items, "overlay.floatingImage.imageSource") == nullptr);
+    CHECK(findItem(items, "overlay.floatingImage.localImagePath") != nullptr);
+
+    // The hint's button opens the crosshair editor with the code.
+    const FormItem* hint = findText(items, "Press Super+G to open the overlay and pin the crosshair");
+    CHECK(hint && near(hint->control.h, 35));
+    page->press(hint->control.cx(), hint->control.cy(), kSettingsLeftButton);
+    page->release(hint->control.cx(), hint->control.cy(), kSettingsLeftButton);
+    CHECK(!e.opened.empty() && e.opened.back() == "https://www.vcrdb.net/builder?c=0;Pd;1");
+
+    // Draws without trouble.
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1100, 750);
+    cairo_t* cr = cairo_create(surface);
+    page->setViewport({100, 50, 900, 650});
+    page->draw(cr, 1);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
 }
 
 void testRender() {
@@ -441,6 +604,7 @@ int main() {
     testCollapsed();
     testInput();
     testAboutInput();
+    testInterfacePage();
     testRender();
     if (failures) {
         std::cerr << failures << " failure(s)\n";

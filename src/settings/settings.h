@@ -5,9 +5,9 @@
 //
 // Module 11 ports the window and the About page (modules/settings/About.qml,
 // identical in the dot-changes arch and gentoo copies and the live ii/
-// file); Module 20 the Bar page's Tray section. The other pages have their
-// rail entries; their bodies come in later modules (Interface in Module 23,
-// the rest in 23b), so selecting one shows the empty content pane.
+// file); Module 20 the Bar page's Tray section; Module 23 the Interface page
+// (settings/form.h widgets). The other pages have their rail entries; their
+// bodies come in Module 23b, so selecting one shows the empty content pane.
 //
 // This file knows nothing about Wayland. The host creates the xdg_toplevel
 // only while the window is open and destroys this object with it: nothing of
@@ -77,6 +77,8 @@ struct SettingsHost {
     std::function<void(const std::string&)> openUrl;     // Qt.openUrlExternally
     std::function<void(const std::string&)> copyText;    // Quickshell.clipboardText
     std::function<void(const std::string&, bool)> setBool;  // Config.options.<key> = value
+    std::function<void(const std::string&, const json&)> setValue;  // the same, any value
+    std::function<void()> requestPaste;  // read the clipboard, then SettingsWindow::paste()
 };
 
 // A ContentPage (StyledFlickable around a centred ColumnLayout, 20 px top
@@ -99,7 +101,7 @@ public:
 
     void draw(cairo_t* cr, int scale, Clock::time_point now = Clock::now());
     // The last draw left a colour or ripple moving.
-    bool animating() const { return fx_.running(); }
+    bool animating() const { return fx_.running() || velocity_ != 0; }
     // Returns true when the page needs a redraw.
     bool hover(double x, double y);
     bool press(double x, double y, uint32_t button);
@@ -107,6 +109,18 @@ public:
     bool release(double x, double y, uint32_t button);
     bool wheel(double x, double y, double dy, bool discrete);
     void leave();
+    void drawPopups(cairo_t* cr, const Rect& window) {
+        popupBounds_ = window;
+        drawOverlay(cr);
+    }
+
+    // Keyboard input for a focused text field; false when not used.
+    virtual bool key(uint32_t, const std::string&, KeyModifiers) { return false; }
+    virtual void paste(const std::string&) {}
+    virtual bool textFocused() const { return false; }
+    // Cursor blinking and held buttons.
+    virtual int timeoutMs(Clock::time_point) const { return -1; }
+    virtual bool tick(Clock::time_point) { return false; }
 
     // ContentPage { forceWidth } and its column's implicit width.
     virtual bool forceWidth() const { return false; }
@@ -117,11 +131,14 @@ protected:
     virtual double layoutColumn(double x, double y, double width) = 0;
     virtual double columnImplicitWidth() { return baseWidth(); }
     virtual void drawColumn(cairo_t* cr, int scale) = 0;
+    // Popups (tooltips) above the page, not clipped to it.
+    virtual void drawOverlay(cairo_t*) {}
     virtual void columnHover(double, double) {}
     virtual void columnPress(double, double, uint32_t) {}
     virtual void columnRelease(double, double, uint32_t) {}
 
     std::string tr(const char* text) const;
+    const Rect& popupBounds() const { return popupBounds_; }  // the window, for tooltips
 
     const SettingsEnv& env_;
     SettingsHost& host_;
@@ -138,9 +155,13 @@ private:
     };
     Geometry geometry();
     void scrollTo(double y);
+    void advanceFlick(Clock::time_point now);
 
     Rect viewport_;
+    Rect popupBounds_;
     double contentY_ = 0;
+    double velocity_ = 0;  // the wheel's flick, px/s (positive scrolls down)
+    Clock::time_point flickAt_{};
     bool scrollHovered_ = false;
     bool scrollPressed_ = false;
     double scrollGrabOffset_ = 0;
@@ -205,7 +226,8 @@ public:
     bool release(double x, double y, uint32_t button);
     bool wheel(double dy, bool discrete);
     // Keys.onPressed of the content ColumnLayout.
-    bool key(uint32_t keysym, KeyModifiers mods);
+    bool key(uint32_t keysym, const std::string& utf8, KeyModifiers mods);
+    void paste(const std::string& text);
 
     // Animations and the FAB's revert timer.
     int timeoutMs(Clock::time_point now) const;

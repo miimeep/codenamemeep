@@ -24,6 +24,8 @@ public:
     size_t cursor() const { return edit_.cursor(); }
     // Overwrites what was typed before letting go of it (it may be a password).
     void clear();
+    // Replaces the text (cursor at the end), focused or not.
+    void setText(const std::string& text);
     void focus(bool on);
     bool focused() const { return focused_; }
     void setCursor(size_t byte);

@@ -8,6 +8,7 @@ fs = import('fs')
 wayland_client = dependency('wayland-client')
 cairo = dependency('cairo')
 pangocairo = dependency('pangocairo')
+pangoft2 = dependency('pangoft2')
 harfbuzz = dependency('harfbuzz')
 xkbcommon = dependency('xkbcommon')
 nlohmann_json = dependency('nlohmann_json')
@@ -83,7 +84,7 @@ if not giflib.found()
 endif
 ui_lib = static_library('ui',
   files('src/ui/types.cpp', 'src/ui/paint.cpp', 'src/ui/shapes.cpp',
-  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
+  'src/ui/loading.cpp', 'src/ui/textedit.cpp', 'src/rightbar/lineedit.cpp', 'src/ui/image.cpp', 'src/ui/gif.cpp',
   'src/ui/anim.cpp', 'src/ui/effects.cpp', 'src/ui/cover.cpp', 'src/ui/blur.cpp'),
   dependencies: [foundation_dep, cairo, pangocairo, harfbuzz, libjpeg, libwebp, libpng, giflib],
   include_directories: include_directories('src'),
@@ -206,7 +207,8 @@ notifications_dep = declare_dependency(
 )
 
 settings_lib = static_library('settings',
-  files('src/settings/settings.cpp', 'src/settings/about.cpp', 'src/settings/barpage.cpp'),
+  files('src/settings/settings.cpp', 'src/settings/about.cpp', 'src/settings/barpage.cpp',
+        'src/settings/form.cpp', 'src/settings/interfacepage.cpp'),
   dependencies: [ui_dep, overlay_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -219,7 +221,7 @@ settings_dep = declare_dependency(
 
 rightbar_lib = static_library('rightbar',
   files('src/rightbar/panelui.cpp', 'src/rightbar/toggleservice.cpp', 'src/rightbar/quickpanel.cpp',
-        'src/rightbar/right.cpp', 'src/rightbar/dialogs.cpp', 'src/rightbar/bottom.cpp', 'src/rightbar/todotab.cpp', 'src/rightbar/timertab.cpp', 'src/rightbar/lineedit.cpp'),
+        'src/rightbar/right.cpp', 'src/rightbar/dialogs.cpp', 'src/rightbar/bottom.cpp', 'src/rightbar/todotab.cpp', 'src/rightbar/timertab.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, sidebar_dep, overlay_dep, notifications_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -259,7 +261,7 @@ executable('codenamemeep',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
-  dependencies: [wayland_client, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
+  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep],
 )
 
 foundation_test = executable('foundation-test',

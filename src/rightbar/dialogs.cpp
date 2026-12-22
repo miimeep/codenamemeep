@@ -600,9 +600,10 @@ void RightDialogs::switchRow(size_t index, double x, double y, double w, const c
     const Color color = theme.color("colOnSecondaryContainer");
     drawSymbol(ui_.cr, icon, theme, kIcon, {x + 9, y + 8, kIcon, 24}, color);
     const double textH = ui_.textHeight(theme.pixelSize.small);
-    // The button's own font: no variable axes, which shows as medium weight.
+    // The button's own font has no variable axes, so Qt applies optical sizing
+    // (opsz = the pixel size): wider and heavier than StyledText.
     TextStyle style = styledText(theme, text, theme.pixelSize.small);
-    style.variations = "wght=470";
+    style.variations = "opsz=" + std::to_string(static_cast<int>(style.pixelSize));
     drawText(ui_.cr, text, style, {x + 37, y + std::floor((40 - textH) / 2), w - 37 - 57, textH}, color, HAlign::Left, true);
     ui_.toggle(id, {x + w - 8 - 39, y + 8, 39, 24}, checked, ui_.down(id));
 }

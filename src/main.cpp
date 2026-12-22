@@ -61,6 +61,8 @@
 #include "notifications/popup.h"
 #include "rightbar/right.h"
 #include <sys/mman.h>
+#include <pango/pangocairo.h>
+#include <pango/pangofc-fontmap.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "overview/overview.h"
@@ -603,7 +605,7 @@ struct Seat {
     std::string dropBuffer;
 };
 
-enum class PasteTarget { Anime, Overlay, SidebarRight, Overview };
+enum class PasteTarget { Anime, Overlay, SidebarRight, Overview, Settings };
 
 struct App {
     wl_display* display = nullptr;
@@ -3531,6 +3533,14 @@ void createSettingsWindow(App& app, int page) {
         appPtr->config.set(key, value);  // saved after the store's delay
         configChanged(*appPtr);
     };
+    host.setValue = [appPtr](const std::string& key, const json& value) {
+        appPtr->config.set(key, value);
+        configChanged(*appPtr);
+    };
+    host.requestPaste = [appPtr] {
+        appPtr->pasteTarget = PasteTarget::Settings;
+        requestPaste(*appPtr);
+    };
     win->window = std::make_unique<SettingsWindow>(*win->env, std::move(host), page);
 
     win->surface = wl_compositor_create_surface(app.compositor);
@@ -3564,6 +3574,10 @@ void destroySettingsWindow(App& app) {
     if (win.surface) wl_surface_destroy(win.surface);
     app.settings.reset();
     syncKeyboards(app);
+    // The pages' nerd font glyphs pull fallback fonts in; let Pango drop its
+    // fontsets so their faces close (the other surfaces reload what they use).
+    PangoFontMap* fontMap = pango_cairo_font_map_get_default();
+    if (PANGO_IS_FC_FONT_MAP(fontMap)) pango_fc_font_map_cache_clear(PANGO_FC_FONT_MAP(fontMap));
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
@@ -5403,7 +5417,7 @@ void keyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
 void sidebarKey(Seat& seat, uint32_t key) {
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Settings) {
         auto& win = static_cast<SettingsSurface&>(*seat.keyboardFocus);
-        if (win.window->key(seat.xkb->keysym(key), seat.xkb->modifiers())) win.needsDraw = true;
+        if (win.window->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers())) win.needsDraw = true;
         return;
     }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Overlay) {
@@ -5668,6 +5682,11 @@ void readPaste(App& app) {
         if (app.sidebarRight) app.sidebarRight->view->paste(app.pasteBuffer);
     } else if (app.pasteTarget == PasteTarget::Overview) {
         if (app.overview) app.overview->view->paste(app.pasteBuffer, Clock::now());
+    } else if (app.pasteTarget == PasteTarget::Settings) {
+        if (app.settings) {
+            app.settings->window->paste(app.pasteBuffer);
+            app.settings->needsDraw = true;
+        }
     } else if (app.anime) {
         app.anime->paste(app.pasteBuffer);
     }
