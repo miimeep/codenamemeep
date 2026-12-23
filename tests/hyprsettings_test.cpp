@@ -105,6 +105,7 @@ void testCursorMonitorsBinds() {
     CHECK(contains(lua, "hl.env(\"XCURSOR_THEME\", \"Bibata-Modern-Ice\")"));
     CHECK(contains(lua, "hl.env(\"HYPRCURSOR_SIZE\", \"32\")"));
     CHECK(contains(lua, "hyprctl setcursor 'Bibata-Modern-Ice' 32"));
+    CHECK(contains(lua, "hl.env(\"XCURSOR_PATH\", mine .. \":\" .. path)"));
     CHECK(luaParses(lua));
     CHECK(!contains(renderHyprSettings(store(R"J({"hyprland": {"cursor": {"theme": "x'; rm -rf ~; '"}}})J")), "XCURSOR"));
     CHECK(validCursorTheme("Adwaita") && !validCursorTheme("../etc") && !validCursorTheme(".hidden"));

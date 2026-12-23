@@ -472,6 +472,21 @@ std::string renderHyprSettings(const SettingsStore& config, const XkbNames* name
         const int size = std::clamp(config.getInt("hyprland.cursor.size", 24), 8, 256);
         const std::string q = luaQuote(cursor);
         const std::string s = luaQuote(std::to_string(size));
+        // Also here: an installed env.lua is only replaced by install.sh.
+        lua << "\n"
+               "-- Cursor themes in ~/.local/share/icons: apps search XCURSOR_PATH, and the\n"
+               "-- default built into Gentoo's libXcursor leaves that folder out.\n"
+               "do\n"
+               "    local home = os.getenv(\"HOME\") or \"\"\n"
+               "    local mine = home .. \"/.local/share/icons\"\n"
+               "    local path = os.getenv(\"XCURSOR_PATH\") or \"\"\n"
+               "    if path == \"\" then\n"
+               "        path = home .. \"/.icons:/usr/local/share/icons:/usr/share/icons:/usr/share/pixmaps:/usr/share/cursors/xorg-x11\"\n"
+               "    end\n"
+               "    if home ~= \"\" and not (\":\" .. path .. \":\"):find(\":\" .. mine .. \":\", 1, true) then\n"
+               "        hl.env(\"XCURSOR_PATH\", mine .. \":\" .. path)\n"
+               "    end\n"
+               "end\n";
         lua << "\nhl.env(\"XCURSOR_THEME\", " << q << ")\nhl.env(\"XCURSOR_SIZE\", " << s << ")\n"
             << "hl.env(\"HYPRCURSOR_THEME\", " << q << ")\nhl.env(\"HYPRCURSOR_SIZE\", " << s << ")\n"
             << "hl.on(\"hyprland.start\", function()\n    hl.exec_cmd("
