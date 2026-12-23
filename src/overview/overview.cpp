@@ -183,7 +183,9 @@ void OverviewView::appendPollFds(std::vector<pollfd>& fds) const {
 }
 
 void OverviewView::dispatch(const std::vector<pollfd>& fds, size_t& index, Clock::time_point now) {
+    const unsigned thumbnails = search_->search().thumbnailGeneration();
     search_->search().dispatch(fds, index, now);
+    if (search_->search().thumbnailGeneration() != thumbnails) ui_.dirty = true;
     const size_t polled = std::exchange(polledJobs_, 0);
     for (size_t i = 0, slot = 0; slot < polled && i < faviconJobs_.size(); ++slot) {
         if (faviconJobs_[i].proc->dispatch(fds, index)) {

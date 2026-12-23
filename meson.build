@@ -238,7 +238,7 @@ rightbar_dep = declare_dependency(
 )
 
 overview_lib = static_library('overview',
-  files('src/overview/apps.cpp', 'src/overview/launcher.cpp', 'src/overview/searchview.cpp', 'src/overview/overview.cpp', 'src/overview/workspaces.cpp'),
+  files('src/overview/apps.cpp', 'src/overview/launcher.cpp', 'src/overview/clipthumbs.cpp', 'src/overview/searchview.cpp', 'src/overview/overview.cpp', 'src/overview/workspaces.cpp'),
   dependencies: [ui_dep, services_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -291,6 +291,7 @@ executable('codenamemeep',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
   generated,
+  cpp_args: foundation_args,
   dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep, osk_dep, panels_dep, xkbcommon],
   install: true,
 )
@@ -496,6 +497,7 @@ test('shell', shell_test)
 emoji_font_test = executable('emoji-font-test', 'tests/emoji_font_test.cpp', dependencies: [ui_dep, fontconfig])
 test('emoji-font', emoji_font_test)
 test('dots', find_program('bash'), args: [files('tests/dots_test.sh'), meson.project_source_root()])
+test('update', find_program('bash'), args: [files('tests/update_test.sh'), meson.project_source_root()])
 
 region_test = executable('region-test',
   'tests/region_test.cpp',

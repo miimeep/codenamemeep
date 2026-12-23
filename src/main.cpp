@@ -738,6 +738,8 @@ struct App {
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
     std::vector<std::unique_ptr<Seat>> seats;
     bool running = true;
+    bool restart = false;           // `codenamemeep restart`: exec again after the teardown
+    std::filesystem::path exePath;  // this binary, read before an update replaces it
 
     Paths paths;
     Config config;
@@ -4709,6 +4711,8 @@ void createSettingsWindow(App& app, int page) {
         app.xkbBaseLst, cursorThemes(defaultIconDirs(app.paths.home, app.paths.dataHome)),
         std::getenv("XCURSOR_THEME") ? std::getenv("XCURSOR_THEME") : "",
         std::clamp(std::getenv("XCURSOR_SIZE") ? std::atoi(std::getenv("XCURSOR_SIZE")) : 24, 8, 256)});
+    win->env->sourceRoot = CODENAMEME_SOURCE_ROOT;
+    if (app.exePath.parent_path().filename() == "bin") win->env->installPrefix = app.exePath.parent_path().parent_path();
     {
         // init.lua (standalone) or the overlay snippet (ii's config) loads settings.lua.
         const std::filesystem::path hypr = app.paths.configHome / "hypr";
@@ -8558,6 +8562,11 @@ std::string handleCommand(App& app, const std::string& command) {
         app.running = false;
         return "ok\n";
     }
+    if (command == "restart") {  // the same as quit, then exec the installed binary
+        app.running = false;
+        app.restart = true;
+        return "ok\n";
+    }
     if (command == "foundation") return foundationSummary(app);
     if (command == "tray state") return traySummary(app);
     if (command == "tray overflow") {
@@ -9051,6 +9060,7 @@ void printUsage() {
         "  codenamemeep ping               check that the daemon is running\n"
         "  codenamemeep version            print the version\n"
         "  codenamemeep quit               stop the running daemon\n"
+        "  codenamemeep restart            stop it and start the installed binary again\n"
         "  codenamemeep foundation-check   load config/state/theme/i18n and report\n"
         "  codenamemeep help               this help\n"
         "\n"
@@ -9169,6 +9179,10 @@ int main(int argc, char** argv) {
     preferTwemoji();
 
     App app;
+    {
+        std::error_code ec;
+        app.exePath = std::filesystem::read_symlink("/proc/self/exe", ec);
+    }
     if (!loadFoundation(app, "codenamemeep")) return 1;
     app.renderer = std::make_unique<BarRenderer>(app.paths.iconsDir());
     app.sidebarLeftTabList = sidebarLeftTabs(app.translation);
@@ -9812,5 +9826,14 @@ int main(int argc, char** argv) {
     if (ipcFd >= 0) close(ipcFd);
     if (signalFd >= 0) close(signalFd);
     unlink(socketPath().c_str());
+    if (app.restart) {
+        // The blocked signals and the ignored SIGPIPE would carry over.
+        sigprocmask(SIG_UNBLOCK, &mask, nullptr);
+        signal(SIGPIPE, SIG_DFL);
+        const std::string exe = app.exePath.string();
+        execl(exe.c_str(), exe.c_str(), static_cast<char*>(nullptr));
+        std::perror("codenamemeep: restart");
+        return 1;
+    }
     return 0;
 }

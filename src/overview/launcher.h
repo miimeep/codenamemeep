@@ -16,6 +16,7 @@
 
 #include "bar/process.h"
 #include "overview/apps.h"
+#include "overview/clipthumbs.h"
 
 namespace codenamemeep {
 
@@ -105,6 +106,11 @@ public:
     void appendPollFds(std::vector<pollfd>& fds) const;
     void dispatch(const std::vector<pollfd>& fds, size_t& index, Clock::time_point now);
 
+    // The thumbnail of a clipboard image (ClipThumbnails::get); nullptr until
+    // it has arrived, which thumbnailGeneration() then counts.
+    cairo_surface_t* thumbnail(const ClipImage& image, int maxW, int maxH) { return thumbs_.get(image.id, maxW, maxH); }
+    unsigned thumbnailGeneration() const { return thumbGeneration_; }
+
     // Cliphist.copy / deleteEntry / wipe / superpaste.
     void cliphistCopy(const std::string& entry);
     void cliphistDelete(const std::string& entry);
@@ -146,6 +152,8 @@ private:
     std::vector<std::string> clipTargets_;
     std::unique_ptr<ChildProcess> clipList_;
     std::unique_ptr<ChildProcess> clipEdit_;  // delete or wipe, then a refresh
+    ClipThumbnails thumbs_;
+    unsigned thumbGeneration_ = 0;
     mutable unsigned polled_ = 0;
 };
 

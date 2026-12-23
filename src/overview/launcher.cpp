@@ -511,6 +511,7 @@ void LauncherSearch::appendPollFds(std::vector<pollfd>& fds) const {
         }
         bit <<= 1;
     }
+    thumbs_.appendPollFds(fds);
 }
 
 void LauncherSearch::dispatch(const std::vector<pollfd>& fds, size_t& index, Clock::time_point now) {
@@ -546,10 +547,18 @@ void LauncherSearch::dispatch(const std::vector<pollfd>& fds, size_t& index, Clo
         clipEdit_.reset();
         refreshClipboard();
     }
+    if (thumbs_.dispatch(fds, index)) ++thumbGeneration_;
 }
 
 void LauncherSearch::cliphistCopy(const std::string& entry) {
-    env_.spawn({"bash", "-c", "printf '%s\\n' '" + shellSingleQuoteEscape(entry) + "' | cliphist decode | wl-copy"}, {});
+    // An image is offered as what it is, not as wl-copy would guess.
+    ClipImage image;
+    std::string copy = "wl-copy";
+    if (parseClipImage(entry, image) && (image.format == "png" || image.format == "jpeg" || image.format == "gif" ||
+                                         image.format == "bmp" || image.format == "webp" || image.format == "tiff")) {
+        copy += " --type image/" + image.format;
+    }
+    env_.spawn({"bash", "-c", "printf '%s\\n' '" + shellSingleQuoteEscape(entry) + "' | cliphist decode | " + copy}, {});
 }
 
 void LauncherSearch::cliphistDelete(const std::string& entry) {

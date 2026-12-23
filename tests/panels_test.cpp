@@ -2,6 +2,8 @@
 // waffle family's panels (taskbar, Start, action centre, notification
 // centre): their models, layouts, input and a draw of each on an image
 // surface (written as PNGs to $PANELS_TEST_PNG_DIR when set).
+#include <poll.h>
+#include <fstream>
 #include <cairo/cairo.h>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -15,6 +17,7 @@
 
 #include <unistd.h>
 
+#include "overview/overview.h"
 #include "background/widgets.h"
 #include "bar/layout.h"
 #include "dock/dock.h"
@@ -375,6 +378,138 @@ void testStartMenu(Fixture& f) {
     CHECK(!view.layer().focusGrab);
 }
 
+// Clipboard pictures: a fake `cliphist` on PATH lists two images, a text and
+// a broken one; the thumbnails are decoded for Start and the overview's rows.
+void testClipboardThumbnails(Fixture& f) {
+    const fs::path bin = f.dir / "bin";
+    fs::create_directories(bin);
+    const auto picture = [&](const char* name, int w, int h) {
+        cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+        cairo_t* cr = cairo_create(s);
+        cairo_pattern_t* g = cairo_pattern_create_linear(0, 0, w, h);
+        cairo_pattern_add_color_stop_rgb(g, 0, 0.95, 0.35, 0.3);
+        cairo_pattern_add_color_stop_rgb(g, 1, 0.2, 0.4, 0.9);
+        cairo_set_source(cr, g);
+        cairo_paint(cr);
+        cairo_pattern_destroy(g);
+        cairo_destroy(cr);
+        cairo_surface_write_to_png(s, (f.dir / name).c_str());
+        cairo_surface_destroy(s);
+    };
+    picture("7.png", 800, 600);
+    picture("5.png", 900, 150);
+    {
+        std::ofstream out(bin / "cliphist");
+        out << "#!/bin/sh\n"
+               "case $1 in\n"
+               "list) printf '7\\t[[ binary data 12 KiB png 800x600 ]]\\n6\\tplain text\\n'\n"
+               "      printf '5\\t[[ binary data 3 KiB png 900x150 ]]\\n4\\t[[ binary data 9 KiB png 64x64 ]]\\n' ;;\n"
+               "decode) [ -f \"" << f.dir.string() << "/$2.png\" ] && exec cat \"" << f.dir.string() << "/$2.png\"; exit 1 ;;\n"
+               "esac\n";
+    }
+    fs::permissions(bin / "cliphist", fs::perms::owner_all);
+    const std::string oldPath = getenv("PATH") ? getenv("PATH") : "";
+    setenv("PATH", (bin.string() + ":" + oldPath).c_str(), 1);
+
+    ClipImage image;
+    CHECK(parseClipImage("7\t[[ binary data 1.5 MiB png 800x600 ]]", image));
+    CHECK(image.id == "7" && image.format == "png" && image.size == "1.5 MiB" && image.width == 800);
+    CHECK(image.label() == "PNG \xC2\xB7 800\xC3\x97" "600 \xC2\xB7 1.5 MiB");
+    CHECK(!parseClipImage("7\tplain [[ binary data ]]", image));
+    CHECK(!parseClipImage("; rm -rf\t[[ binary data 1 KiB png 1x1 ]]", image));
+
+    LauncherEnv env;
+    env.spawn = [](const std::vector<std::string>&, const std::string&) {};
+    env.userActions = f.dir / "none";
+    env.emojiScript = f.dir / "none.sh";
+    LauncherSearch* search = nullptr;
+    const auto pump = [](PanelView& view) {
+        for (int i = 0; i < 100; ++i) {
+            std::vector<pollfd> fds;
+            view.appendPollFds(fds);
+            bool waiting = false;
+            for (const pollfd& p : fds) waiting = waiting || p.fd >= 0;
+            if (!waiting) break;
+            poll(fds.data(), fds.size(), 50);
+            view.dispatch(fds, 0, Clock::now());
+        }
+    };
+    StartMenuView::Env start;
+    start.makeSearch = [&] {
+        auto s = std::make_unique<LauncherSearch>(LauncherConfig{}, env);
+        search = s.get();
+        return s;
+    };
+    start.pinnedStart = [] { return std::vector<std::string>{}; };
+    start.pinnedTaskbar = [](const std::string&) { return false; };
+    start.close = [] {};
+    start.initialQuery = ";";
+    StartMenuView view(*f.kit, std::move(start));
+    view.setScreenHeight(1080);
+    const PanelLayer layer = view.layer();
+    render(view, layer.width, layer.height, "waffle-clipboard");
+    pump(view);  // `cliphist list`
+    render(view, layer.width, layer.height, "waffle-clipboard");  // asks for the pictures
+    pump(view);
+    CHECK(render(view, layer.width, layer.height, "waffle-clipboard"));
+    CHECK(view.entries().size() == 4);
+    CHECK(search && search->thumbnailGeneration() > 0);
+
+    // The cache on its own: a broken entry is remembered, not retried.
+    ClipThumbnails thumbs;
+    const auto wait = [&thumbs] {
+        for (int i = 0; i < 100 && thumbs.busy(); ++i) {
+            std::vector<pollfd> fds;
+            thumbs.appendPollFds(fds);
+            poll(fds.data(), fds.size(), 50);
+            size_t index = 0;
+            thumbs.dispatch(fds, index);
+        }
+    };
+    CHECK(thumbs.get("7", 128, 96) == nullptr && thumbs.busy());
+    CHECK(thumbs.get("4", 64, 64) == nullptr);
+    wait();
+    cairo_surface_t* s = thumbs.get("7", 128, 96);
+    CHECK(s && cairo_image_surface_get_width(s) == 128 && cairo_image_surface_get_height(s) == 96);
+    CHECK(thumbs.get("4", 64, 64) == nullptr && !thumbs.busy() && thumbs.cached() == 2);
+    // Many large ones: the byte bound holds.
+    for (int i = 0; i < 12; ++i) {
+        thumbs.get("7", 800 - i, 600);
+        wait();
+    }
+    CHECK(thumbs.bytes() <= ClipThumbnails::kMaxBytes && thumbs.cached() < 14);
+
+    // The overview's rows (ii).
+    OverviewView::Env overview;
+    overview.close = [] {};
+    overview.grid.enable = false;
+    OverviewView rows(f.theme, f.translation, std::move(overview),
+                      std::make_unique<LauncherSearch>(LauncherConfig{}, env));
+    rows.opened(false, Clock::now());
+    rows.setSearchingText(";", Clock::now());
+    const int w = static_cast<int>(std::ceil(rows.surfaceWidth()));
+    const int h = static_cast<int>(std::ceil(rows.surfaceHeight()));
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    auto at = Clock::now();
+    for (int i = 0; i < 60; ++i) {
+        cairo_t* cr = cairo_create(surface);
+        rows.draw(cr, w, h, at);
+        cairo_destroy(cr);
+        std::vector<pollfd> fds;
+        rows.appendPollFds(fds);
+        poll(fds.data(), fds.size(), 10);
+        size_t index = 0;
+        rows.dispatch(fds, index, Clock::now());
+        at += std::chrono::milliseconds(50);
+        rows.tick(at);
+    }
+    if (const char* out = std::getenv("PANELS_TEST_PNG_DIR")) {
+        cairo_surface_write_to_png(surface, (fs::path(out) / "overview-clipboard.png").c_str());
+    }
+    cairo_surface_destroy(surface);
+    setenv("PATH", oldPath.c_str(), 1);
+}
+
 void testActionCenter(Fixture& f) {
     int closed = 0, settings = 0;
     std::vector<std::string> actions;
@@ -469,6 +604,7 @@ int main() {
     testCalendar();
     testTaskbar(f);
     testStartMenu(f);
+    testClipboardThumbnails(f);
     testActionCenter(f);
     testNotificationCenter(f);
     if (failures) std::cerr << failures << " failure(s)\n";

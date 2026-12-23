@@ -127,6 +127,7 @@ struct Env {
     SettingsStore config;
     SystemInfo info;
     std::vector<std::string> opened;
+    std::vector<std::vector<std::string>> ran;
     std::vector<std::string> copied;
     int closes = 0;
     SettingsEnv env;
@@ -145,6 +146,7 @@ struct Env {
         env.linkColor = {0.56, 0.79, 0.99, 1};
         host.close = [this] { ++closes; };
         host.openUrl = [this](const std::string& url) { opened.push_back(url); };
+        host.run = [this](const std::vector<std::string>& argv) { ran.push_back(argv); };
         host.copyText = [this](const std::string& text) { copied.push_back(text); };
     }
 };
@@ -203,8 +205,8 @@ void testAboutLayout() {
     if (!about) return;
     about->setViewport(w.layout(now).page);
     const std::vector<AboutSection>& s = about->sections();
-    CHECK(s.size() == 2);
-    if (s.size() != 2) return;
+    CHECK(s.size() == 3);
+    if (s.size() != 3) return;
     // Distro: header icon 334,66 23x28, title 363,68; logo 495,108; name 595,121; link 595,154.
     CHECK(s[0].headerIcon.x == 334 && s[0].headerIcon.y == 66);
     CHECK(s[0].headerText.x == 363 && s[0].headerText.y == 68 && s[0].headerText.h == 24);
@@ -361,7 +363,36 @@ void testAboutInput() {
         CHECK(e.opened.back() == "https://github.com/miimeep/codenamemeep/commits/master");
     }
 
-    // At the minimum size the page scrolls: 368 + 100 over a 444 px pane.
+    // Updates: each button runs update.sh in the configured terminal, only
+    // when released on itself.
+    {
+        auto* about = dynamic_cast<AboutPage*>(w.page());
+        if (about) {
+            e.env.sourceRoot = "/home/u/src/it's here";
+            e.env.installPrefix = "/home/u/.local";
+            const AboutSection updates = about->sections()[2];
+            CHECK(updates.buttons.size() == 2 && !updates.noteText.empty() && updates.note.y > updates.buttons[0].rect.y);
+            const Rect shell = updates.buttons[0].rect;
+            const Rect system = updates.buttons[1].rect;
+            w.press(shell.cx(), shell.cy(), kSettingsLeftButton);
+            w.release(10, 10, kSettingsLeftButton);
+            CHECK(e.ran.empty());
+            w.press(shell.cx(), shell.cy(), kSettingsLeftButton);
+            w.release(shell.cx(), shell.cy(), kSettingsLeftButton);
+            CHECK(e.ran.size() == 1);
+            if (e.ran.size() == 1) {
+                const std::string command = e.ran[0].back();
+                CHECK(command.rfind("kitty -1 -e bash '", 0) == 0);
+                CHECK(command.find("/scripts/update.sh' 'shell' '/home/u/src/it'\\''s here' '/home/u/.local'") !=
+                      std::string::npos);
+            }
+            w.press(system.cx(), system.cy(), kSettingsLeftButton);
+            w.release(system.cx(), system.cy(), kSettingsLeftButton);
+            CHECK(e.ran.size() == 2 && e.ran.back().back().find("update.sh' 'system'") != std::string::npos);
+        }
+    }
+
+    // At the minimum size the page scrolls: three sections over a 444 px pane.
     w.resize(kSettingsMinWidth, kSettingsMinHeight);
     w.pointerMotion(500, 300);
     // A notch flicks: the content moves over the next frames, 72 px in all
@@ -373,10 +404,11 @@ void testAboutInput() {
     cairo_surface_t* scratch = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, kSettingsMinWidth, kSettingsMinHeight);
     cairo_t* scr = cairo_create(scratch);
     w.draw(scr, 1, Clock::now());
-    CHECK(near(w.page()->contentY(), 24));
-    CHECK(!w.wheel(1, true));  // at the end
+    const double end = w.page()->maxContentY();
+    CHECK(end > 72);
+    CHECK(near(w.page()->contentY(), 72));
     CHECK(w.wheel(-10, false));
-    CHECK(near(w.page()->contentY(), 14));
+    CHECK(near(w.page()->contentY(), 62));
     cairo_destroy(scr);
     cairo_surface_destroy(scratch);
 }

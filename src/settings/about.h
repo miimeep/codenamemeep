@@ -1,6 +1,7 @@
 // modules/settings/About.qml: two ContentSections ("Distro" from
 // SystemInfo, "Dotfiles" for miipium/codenamemeep), each an 80 px logo beside a
-// title and a link, over a Flow of RippleButtonWithIcon link buttons.
+// title and a link, over a Flow of RippleButtonWithIcon link buttons. A third,
+// "Updates", has only buttons (not in the rice).
 #pragma once
 
 #include <cairo.h>
@@ -19,7 +20,8 @@ struct AboutButton {
     std::string symbol;
     std::string label;
     bool fill = true;
-    std::string url;
+    std::string url{};
+    std::string update{};  // "shell" or "system": runs data/scripts/update.sh
 };
 
 struct AboutSection {
@@ -33,8 +35,14 @@ struct AboutSection {
     std::string nameText;
     std::string linkText;
     std::vector<AboutButton> buttons;
+    Rect note;  // a line under the buttons
+    std::string noteText;
     double height = 0;
 };
+
+// The command an update button runs: update.sh in the configured terminal
+// (apps.terminal), where sudo can ask for the password.
+std::vector<std::string> updateCommand(const SettingsEnv& env, const std::string& what);
 
 class AboutPage : public SettingsPage {
 public:

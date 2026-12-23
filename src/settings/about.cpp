@@ -5,7 +5,9 @@
 #include <system_error>
 #include <vector>
 
+#include "foundation/store.h"
 #include "overlay/appicons.h"
+#include "overlay/floatingimage.h"  // shellSingleQuoteEscape
 #include "overlay/util.h"
 #include "sidebar/converter.h"  // qtCenterOffset, qtSymbolWidth
 
@@ -49,6 +51,18 @@ std::filesystem::path findDistroLogo(const std::filesystem::path& iconsDir, cons
 
 }  // namespace
 
+std::vector<std::string> updateCommand(const SettingsEnv& env, const std::string& what) {
+    std::string terminal = env.config.getString("apps.terminal", "kitty -1");
+    if (terminal.find_first_not_of(' ') == std::string::npos) terminal = "kitty -1";
+    const auto quoted = [](const std::string& s) { return " '" + shellSingleQuoteEscape(s) + "'"; };
+    std::string command = terminal + " -e bash" + quoted((env.dataDir / "scripts" / "update.sh").string()) + quoted(what);
+    if (what == "shell") {
+        command += quoted(env.sourceRoot.string());
+        if (!env.installPrefix.empty()) command += quoted(env.installPrefix.string());
+    }
+    return {"bash", "-c", command};
+}
+
 AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(env, host) {
     const SystemInfo& info = env_.systemInfo;
     AboutSection distro;
@@ -73,7 +87,15 @@ AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(
         {{}, {}, {}, "code", tr("Source code"), true, "https://github.com/miimeep/codenamemeep"},
         {{}, {}, {}, "history", tr("Changes"), true, "https://github.com/miimeep/codenamemeep/commits/master"},
     };
-    relative_ = {distro, dotfiles};
+    AboutSection updates;
+    updates.symbol = "update";
+    updates.title = tr("Updates");
+    updates.buttons = {
+        {{}, {}, {}, "deployed_code_update", tr("Update codenamemeep"), true, {}, "shell"},
+        {{}, {}, {}, "system_update_alt", tr("Update System"), true, {}, "system"},
+    };
+    updates.noteText = tr("Each opens a terminal, where you can follow along and enter your password.");
+    relative_ = {distro, dotfiles, updates};
 
     // iconFolder + "/" + SystemInfo.logo + ".svg", then the dotfiles picture.
     logoFiles_.push_back(findDistroLogo(env_.iconsDir, info));
@@ -130,7 +152,9 @@ void AboutPage::build(double width) {
         section.link = {rowX + kLogoSize + 20, columnY + nameH + 5, linkW, linkH};
 
         // Flow { spacing: 5 } of RippleButtonWithIcon.
-        const double flowTop = rowY + kLogoSize + 10 + 4;
+        const bool logoRow = !section.nameText.empty();
+        if (!logoRow) section.logo = section.name = section.link = {};
+        const double flowTop = logoRow ? rowY + kLogoSize + 10 + 4 : contentTop + 4;
         double x = 0;
         double by = flowTop;
         const TextStyle labelStyle = styledText(theme, "Abc", theme.pixelSize.small);
@@ -153,7 +177,13 @@ void AboutPage::build(double width) {
             b.text = {x + kButtonPadding + iconCell + 5, contentY + qtCenterOffset(rowH, labelH), labelW, labelH};
             x += buttonW + kFlowSpacing;
         }
-        const double flowBottom = section.buttons.empty() ? flowTop : by + kButtonHeight;
+        double flowBottom = section.buttons.empty() ? flowTop : by + kButtonHeight;
+        if (!section.noteText.empty()) {
+            const TextStyle noteStyle = styledText(theme, section.noteText, theme.pixelSize.smaller);
+            const double noteH = textHeight(m, noteStyle);
+            section.note = {0, flowBottom + 6, std::min(width, cell(m.naturalWidth(section.noteText, noteStyle)) + 2), noteH};
+            flowBottom += 6 + noteH;
+        }
         section.height = flowBottom - top;
         y = flowBottom + kSectionSpacing;
     }
@@ -169,6 +199,7 @@ double AboutPage::layoutColumn(double x, double y, double width) {
         s.logo = offset(s.logo, x, y);
         s.name = offset(s.name, x, y);
         s.link = offset(s.link, x, y);
+        s.note = offset(s.note, x, y);
         for (AboutButton& b : s.buttons) {
             b.rect = offset(b.rect, x, y);
             b.icon = offset(b.icon, x, y);
@@ -220,7 +251,7 @@ void AboutPage::drawColumn(cairo_t* cr, int scale) {
                              section.headerIcon, onSecondary);
         drawTextOnQtBaseline(cr, env_.measurer, section.title, titleStyle, section.headerText, onSecondary);
 
-        if (cairo_surface_t* image = logo(s, scale)) {
+        if (cairo_surface_t* image = section.nameText.empty() ? nullptr : logo(s, scale)) {
             const double iw = cairo_image_surface_get_width(image);
             const double ih = cairo_image_surface_get_height(image);
             if (iw > 0 && ih > 0) {
@@ -247,6 +278,11 @@ void AboutPage::drawColumn(cairo_t* cr, int scale) {
         // textFormat: Text.MarkdownText turns the URL into a link in the palette's Link colour.
         drawText(cr, section.linkText, styledText(theme, section.linkText, theme.pixelSize.normal), section.link,
                  env_.linkColor, HAlign::Left, false);
+
+        if (!section.noteText.empty()) {
+            drawText(cr, section.noteText, styledText(theme, section.noteText, theme.pixelSize.smaller), section.note,
+                     theme.color("colSubtext"), HAlign::Left, true);
+        }
 
         for (size_t b = 0; b < section.buttons.size(); ++b) {
             const AboutButton& button = section.buttons[b];
@@ -285,6 +321,13 @@ void AboutPage::columnRelease(double x, double y, uint32_t button) {
         // onLinkActivated: released over the link that was pressed.
         const Target now = targetAt(x, y);
         if (now.section == was.section && now.button < 0) host_.openUrl(section.linkText);
+        return;
+    }
+    // An update only starts when released on its own button.
+    const std::string& update = section.buttons[static_cast<size_t>(was.button)].update;
+    if (!update.empty()) {
+        const Target now = targetAt(x, y);
+        if (now.section == was.section && now.button == was.button) host_.run(updateCommand(env_, update));
         return;
     }
     // RippleButton clicks on release wherever the pointer is; an empty URL opens nothing.

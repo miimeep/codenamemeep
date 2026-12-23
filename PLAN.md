@@ -2695,6 +2695,14 @@ Not planned (as of this audit): lock screen (hyprlock fallback), wallpaper
 selector (switchwall.sh still works), polkit agent, the cheatsheet's
 periodic table. Each can become a module on request.
 
+36. **Clipboard thumbnails and update buttons.** Done.
+    - `overview/clipthumbs`: image entries are decoded by `cliphist decode ID`
+      children (two at a time) straight to the drawn size; a 6 MiB LRU that
+      lives with the search, so nothing is kept once it closes. Shown in the
+      overview's rows and in the waffle Start menu; work safety's blur applies.
+    - Settings → About → Updates runs `data/scripts/update.sh` in the
+      terminal; `codenamemeep restart` re-executes the installed binary.
+
 ## Super key and the launcher (diagnosis, before Module 20)
 
 Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:

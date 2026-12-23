@@ -85,6 +85,10 @@ struct SettingsEnv {
     // The installed Hyprland config loads settings.lua (else install.sh has
     // to run again for these pages to take effect).
     bool hyprSettingsWired = true;
+    // About's update buttons: the checkout `git pull` runs in, and the prefix
+    // the running daemon is installed in (empty: a build tree).
+    std::filesystem::path sourceRoot{};
+    std::filesystem::path installPrefix{};
 };
 
 struct SettingsHost {

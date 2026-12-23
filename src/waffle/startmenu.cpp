@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <optional>
 
 namespace codenamemeep {
 
@@ -165,23 +166,30 @@ std::vector<StartMenuView::Entry> StartMenuView::entries() const {
     std::vector<Entry> out;
     if (!search_) return out;
     const auto& all = search_->results();
+    // Clipboard entries are typed by their number ("#7"): one group, not one
+    // header each, and not cut to a category's four.
+    const std::string clipboard = kit_.t("Clipboard");
+    const auto categoryOf = [&clipboard](const LauncherResult& r) {
+        return !r.type.empty() && r.type[0] == '#' ? clipboard : r.type;
+    };
     std::vector<std::string> categories;
     for (const LauncherResult& r : all) {
-        if (std::find(categories.begin(), categories.end(), r.type) == categories.end()) categories.push_back(r.type);
+        const std::string c = categoryOf(r);
+        if (std::find(categories.begin(), categories.end(), c) == categories.end()) categories.push_back(c);
     }
     int total = 0;
     std::string lastSection;
     for (const std::string& category : categories) {
         int count = 0;
         for (const LauncherResult& r : all) {
-            if (r.type != category) continue;
+            if (categoryOf(r) != category) continue;
             if (total >= kResultLimit) break;
-            const std::string section = out.empty() ? kit_.t("Best match") : r.type;
+            const std::string section = out.empty() ? kit_.t("Best match") : category;
             Entry e{&r, section != lastSection ? section : std::string()};
             lastSection = section;
             out.push_back(e);
             ++total;
-            if (++count >= kMaxPerCategory) break;
+            if (++count >= kMaxPerCategory && category != clipboard) break;
         }
         if (total >= kResultLimit) break;
     }
@@ -395,6 +403,25 @@ void StartMenuView::drawResultIcon(cairo_t* cr, const LauncherResult& r, const R
     }
 }
 
+// A clipboard picture fitted into `box` (centred, or at its left), with a
+// plain placeholder until it is decoded. Returns the width it takes.
+double StartMenuView::drawClipImage(cairo_t* cr, const ClipImage& image, bool blur, const Rect& box, bool centred) {
+    double w = 0, h = 0;
+    image.fit(box.w, box.h, w, h);
+    const Rect r{centred ? std::round(box.cx() - w / 2) : box.x, std::round(box.cy() - h / 2), w, h};
+    const double radius = std::min<double>(WaffleLooks::radiusMedium, std::min(w, h) / 2);
+    fillRounded(cr, r, radius, kit_.c().bg2Hover);
+    cairo_matrix_t device;  // the output's scale
+    cairo_get_matrix(cr, &device);
+    const double scale = std::max(1.0, device.xx);
+    const int maxW = blur ? 12 : static_cast<int>(std::ceil(w * scale));
+    const int maxH = blur ? 12 : static_cast<int>(std::ceil(h * scale));
+    if (search_) {
+        if (cairo_surface_t* s = search_->thumbnail(image, maxW, maxH)) drawThumbnail(cr, s, r, radius);
+    }
+    return w;
+}
+
 std::vector<StartMenuView::MenuItem> StartMenuView::previewActions(const LauncherResult& r) const {
     std::vector<MenuItem> out;
     const bool app = r.type == "App" || r.type == kit_.t("App");
@@ -451,15 +478,21 @@ void StartMenuView::drawSearchPage(cairo_t* cr, const Rect& page) {
     current_ = std::clamp(current_, 0, std::max(0, static_cast<int>(model.size()) - 1));
     // The list, scrolled to keep the current entry in view.
     std::vector<double> ys;
+    std::vector<double> hs;
+    std::vector<std::optional<ClipImage>> pictures;
     double total = 0;
     for (size_t i = 0; i < model.size(); ++i) {
         if (!model[i].section.empty()) total += 38 + 4;
         ys.push_back(total);
-        total += (i == 0 ? 64 : 40) + 4;
+        ClipImage image;
+        const bool picture = parseClipImage(model[i].result->rawValue, image);
+        pictures.push_back(picture ? std::optional<ClipImage>(image) : std::nullopt);
+        hs.push_back(picture ? (i == 0 ? 88 : 72) : (i == 0 ? 64 : 40));
+        total += hs.back() + 4;
     }
     if (!ys.empty()) {
         const double curTop = ys[static_cast<size_t>(current_)];
-        const double curBottom = curTop + (current_ == 0 ? 64 : 40);
+        const double curBottom = curTop + hs[static_cast<size_t>(current_)];
         if (curTop - (model[static_cast<size_t>(current_)].section.empty() ? 0 : 42) < resultScroll_) {
             resultScroll_ = curTop - (model[static_cast<size_t>(current_)].section.empty() ? 0 : 42);
         }
@@ -480,8 +513,7 @@ void StartMenuView::drawSearchPage(cairo_t* cr, const Rect& page) {
             kit_.drawText(cr, model[i].section, kit_.text(WaffleLooks::fontLarge, WaffleLooks::weightStrong),
                           {sr.x + 12, sr.y, sr.w - 24, sr.h}, c.fg);
         }
-        const double h = i == 0 ? 64 : 40;
-        const Rect rr{list.x, y, list.w, h};
+        const Rect rr{list.x, y, list.w, hs[i]};
         targets_.push_back({Target::Kind::Result, static_cast<int>(i), {}, rr});
         const Target& t = targets_.back();
         const bool checked = static_cast<int>(i) == current_;
@@ -491,6 +523,12 @@ void StartMenuView::drawSearchPage(cairo_t* cr, const Rect& page) {
         if (isDown(t)) bg = c.bg2Active;
         fillRounded(cr, rr, WaffleLooks::radiusMedium, bg);
         if (checked) fillRounded(cr, {rr.x, rr.cy() - 8, 3, 16}, 1.5, c.accent);
+        if (pictures[i]) {
+            const double thumbH = drawClipImage(cr, *pictures[i], r.blurImage, {rr.x + 14, rr.y + 8, 140, rr.h - 16}, false);
+            const double tx = rr.x + 14 + thumbH + 12;
+            kit_.drawText(cr, pictures[i]->label(), kit_.text(), {tx, rr.y, rr.right() - tx - 12, rr.h}, c.subfg);
+            continue;
+        }
         const double icon = i == 0 ? 32 : 20;
         drawResultIcon(cr, r, {rr.x + 14, rr.cy() - icon / 2, icon, icon});
         const double tx = rr.x + 14 + icon + 12;
@@ -507,10 +545,19 @@ void StartMenuView::drawSearchPage(cairo_t* cr, const Rect& page) {
     if (!model.empty()) {
         const LauncherResult& r = *model[static_cast<size_t>(current_)].result;
         double y = preview.y + 22 + 10;
-        drawResultIcon(cr, r, {preview.cx() - 32, y, 64, 64});
-        y += 64 + 12;
-        kit_.drawWrapped(cr, r.name, kit_.text(WaffleLooks::fontXLarger), {preview.x + 22, y, preview.w - 44, 48}, 2, c.fg, true);
-        y += 50;
+        const std::optional<ClipImage>& picture = pictures[static_cast<size_t>(current_)];
+        if (picture) {
+            // The picture large, its metadata below.
+            drawClipImage(cr, *picture, r.blurImage, {preview.x + 22, y, preview.w - 44, 180}, true);
+            y += 180 + 10;
+            kit_.drawText(cr, picture->label(), kit_.text(), {preview.x + 22, y, preview.w - 44, 16}, c.subfg, HAlign::Center);
+            y += 16 + 4;
+        } else {
+            drawResultIcon(cr, r, {preview.cx() - 32, y, 64, 64});
+            y += 64 + 12;
+            kit_.drawWrapped(cr, r.name, kit_.text(WaffleLooks::fontXLarger), {preview.x + 22, y, preview.w - 44, 48}, 2, c.fg, true);
+            y += 50;
+        }
         kit_.drawText(cr, r.type, kit_.text(), {preview.x + 22, y, preview.w - 44, 16}, c.accentUnfocused, HAlign::Center);
         y += 16 + 13 + 16;
         cairo_rectangle(cr, preview.x + 22, y, preview.w - 44, 2);
@@ -818,8 +865,9 @@ void StartMenuView::appendPollFds(std::vector<pollfd>& fds) const {
 void StartMenuView::dispatch(const std::vector<pollfd>& fds, size_t index, Clock::time_point now) {
     if (!search_) return;
     const unsigned before = search_->generation();
+    const unsigned thumbnails = search_->thumbnailGeneration();
     search_->dispatch(fds, index, now);
-    if (search_->generation() != before) needsDraw = true;
+    if (search_->generation() != before || search_->thumbnailGeneration() != thumbnails) needsDraw = true;
 }
 
 }  // namespace codenamemeep

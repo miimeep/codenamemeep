@@ -24,6 +24,7 @@ Gemini and Translator parts of the rice are left out on purpose, and a test
 | Wallpaper, night light, idle inhibitor, brightness | done |
 | Search launcher (apps, math, commands, web, clipboard, emoji) and workspace overview | done |
 | Super key: tap opens the overview on release; Super+key never does | done (Hyprland config) |
+| Clipboard history with image thumbnails (Super+V) | done |
 | Region selector (screenshot, OCR, Lens, record) | done |
 | Settings app: the rice's eight pages, plus Displays and Keybinds, keyboard layouts, cursor and a custom accent colour | done |
 | Bar: click the keyboard layout to switch layouts | done |
@@ -161,6 +162,19 @@ The Settings app's keyboard, cursor, display and keybind options are written
 to `~/.config/hypr/codenamemeep/settings.lua`, which `init.lua` loads after
 everything else (`user.lua` included), and Hyprland reloads when they
 change.
+
+## Updating
+
+Settings → About → Updates has two buttons. Each opens your terminal
+(`apps.terminal`), so you see the output and can type your sudo password.
+
+- **Update codenamemeep**: `git pull --ff-only` in the checkout it was built
+  from, then a build and `meson install` into the same prefix, then an offer
+  to restart the daemon (`codenamemeep restart`). Settings and configs are not
+  touched; if an update changes the Hyprland or app configs, it says to run
+  `./install.sh`.
+- **Update System**: `paru -Syu`, `yay -Syu` or `sudo pacman -Syu` on Arch;
+  `sudo emerge --sync && sudo emerge -uDUq @world` on Gentoo.
 
 ## Switching over from the ii rice
 

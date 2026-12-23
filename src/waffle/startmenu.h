@@ -105,6 +105,7 @@ private:
     void drawMenu(cairo_t* cr);
     void drawAppButton(cairo_t* cr, const Rect& r, const StartApp& app, Target::Kind kind, int index);
     void drawResultIcon(cairo_t* cr, const LauncherResult& r, const Rect& box);
+    double drawClipImage(cairo_t* cr, const ClipImage& image, bool blur, const Rect& box, bool centred);
     const StartApp* appById(const std::string& id) const;
     std::vector<const StartApp*> categoryApps(size_t category) const;
     const Target* targetAt(double x, double y) const;

@@ -22,6 +22,9 @@ constexpr double kItemMargin = 10;   // horizontalMargin
 constexpr double kItemPadding = 10;  // buttonHorizontalPadding
 constexpr double kItemVPadding = 6;  // buttonVerticalPadding
 constexpr double kActionSize = 34;
+constexpr double kThumbMaxW = 320;  // a clipboard picture's row
+constexpr double kThumbMaxH = 96;
+constexpr double kThumbGap = 4;
 // ShapeCanvas.animation: M3 expressive fast spatial.
 const std::vector<double> kMorphCurve{0.42, 1.67, 0.21, 0.90, 1, 1};
 constexpr int kMorphMs = 350;
@@ -153,10 +156,16 @@ double SearchView::rowHeight(const LauncherResult& r, bool selected) const {
     double column = 0;
     const std::string& type = r.type.empty() ? std::string() : r.type;
     if (!type.empty() && type != "App") column += m.lineHeight(styledText(theme, type, theme.pixelSize.smaller));
+    ClipImage image;
+    if (!r.rawValue.empty() && parseClipImage(r.rawValue, image)) {
+        // The picture stands where the name would; its metadata joins the type.
+        double w = 0, h = 0;
+        image.fit(kThumbMaxW, kThumbMaxH, w, h);
+        return std::max(column + kThumbGap + h, r.actions.empty() ? 0 : kActionSize) + 2 * kItemVPadding;
+    }
     TextStyle name = styledText(theme, "x", theme.pixelSize.small);
     if (r.monospace) name.family = theme.fontFamily.monospace;
     column += m.lineHeight(name);
-    if (!r.rawValue.empty() && cliphistEntryIsImage(r.rawValue)) column += 0;  // previews are not drawn yet
     double actions = r.actions.empty() ? 0 : kActionSize;
     return std::max({icon, column, actions}) + 2 * kItemVPadding;
 }
@@ -748,21 +757,26 @@ void SearchView::drawRow(size_t index, const Rect& r, double listTop, double lis
 
     // The text column: type, then the name row.
     const bool showType = !e.type.empty() && e.type != "App";
-    const TextStyle typeStyle = styledText(theme, e.type, theme.pixelSize.smaller);
+    ClipImage image;
+    const bool picture = !e.rawValue.empty() && parseClipImage(e.rawValue, image);
+    const std::string typeText = picture ? e.type + " \xC2\xB7 " + image.label() : e.type;
+    const TextStyle typeStyle = styledText(theme, typeText, theme.pixelSize.smaller);
     const double typeH = showType ? m.lineHeight(typeStyle) : 0;
     TextStyle nameStyle = styledText(theme, e.name, theme.pixelSize.small);
     if (e.monospace) nameStyle.family = theme.fontFamily.monospace;
     const double nameH = m.lineHeight(nameStyle);
-    const double columnH = typeH + nameH;
+    double thumbW = 0, thumbH = 0;
+    if (picture) image.fit(std::min(kThumbMaxW, columnW), kThumbMaxH, thumbW, thumbH);
+    const double columnH = picture ? typeH + kThumbGap + thumbH : typeH + nameH;
     const double columnY = r.y + rowCenter(r.h, columnH);
     if (showType) {
-        drawTextOnQtBaseline(cr, m, e.type, typeStyle, {columnX, columnY, columnW, typeH},
+        drawTextOnQtBaseline(cr, m, typeText, typeStyle, {columnX, columnY, columnW, typeH},
                              selected ? theme.color("colOnPrimaryContainer") : theme.color("colSubtext"));
     }
     double nameX = columnX;
     const std::string query = cleanOnePrefix(search_->query(), search_->config().prefix.all());
     // Favicons for links (not when the query is the name).
-    if (query != e.name && env_.favicon) {
+    if (!picture && query != e.name && env_.favicon) {
         for (const std::string& url : urlsIn(e.name)) {
             const double size = nameH;
             if (cairo_surface_t* s = env_.favicon(domainOf(url), static_cast<int>(std::ceil(size * env_.scale)))) {
@@ -782,7 +796,19 @@ void SearchView::drawRow(size_t index, const Rect& r, double listTop, double lis
     const Rect nameBox{nameX, columnY + typeH, std::max(0.0, columnX + columnW - nameX), nameH};
     std::vector<bool> marks;
     if (!selected && !e.monospace) marks = highlightedBytes(e.name, query);
-    drawName(cr, m, e.name, nameStyle, nameBox, foreground, marks, theme.color("colPrimary"));
+    if (picture) {
+        const Rect thumb{columnX, columnY + typeH + kThumbGap, thumbW, thumbH};
+        // Work safety's blur: a few pixels, stretched.
+        const int scale = std::max(1, env_.scale);
+        const int maxW = e.blurImage ? 12 : static_cast<int>(thumbW) * scale;
+        const int maxH = e.blurImage ? 12 : static_cast<int>(thumbH) * scale;
+        const double radius = std::min<double>(theme.rounding.small, std::min(thumb.w, thumb.h) / 2);
+        fillRounded(cr, thumb, radius, theme.color("colSurfaceContainerHigh"));
+        if (cairo_surface_t* s = search_->thumbnail(image, maxW, maxH)) drawThumbnail(cr, s, thumb, radius);
+        else drawSymbol(cr, "image", theme, theme.pixelSize.huge, thumb, theme.color("colSubtext"));
+    } else {
+        drawName(cr, m, e.name, nameStyle, nameBox, foreground, marks, theme.color("colPrimary"));
+    }
 
     // "Open" while selected.
     if (selected && verbW > 0) {
