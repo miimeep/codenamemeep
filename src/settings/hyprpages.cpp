@@ -160,23 +160,27 @@ FormItem cursorItems(const SettingsEnv& env, const SettingsTr& tr, const Setting
         }
         write("hyprland.cursor.size", v);
     };
+    std::vector<FormItem> pickers{formSubsection(tr("Theme"), {theme})};
+    if (host && host->run && !env.userIconDir.empty()) {
+        // A small folder button between the two. The folder is made first: a
+        // fresh system may not have it yet.
+        const std::string dir = env.userIconDir.string();
+        FormItem folder = formButton("folder_open", "",
+                                     [run = host->run, dir] {
+                                         run({"bash", "-c", "mkdir -p -- \"$1\" && xdg-open \"$1\"", "bash", dir});
+                                     },
+                                     tr("Open cursor themes folder") + "\n" + dir);
+        // Under an empty title, so it lines up with the boxes, not the labels.
+        pickers.push_back(notFilling(formSubsection(" ", {std::move(folder)})));
+    }
+    pickers.push_back(formSubsection(tr("Size"), {size}));
+    const bool uniform = pickers.size() == 2;
     FormItem out = formSection(
         "mouse", tr("Cursor"),
-        {formRow(true, {formSubsection(tr("Theme"), {theme}), formSubsection(tr("Size"), {size})}),
+        {formRow(uniform, std::move(pickers)),
          formHint(tr("Applied at once. Apps already open may keep the old one until restarted."))});
     if (themes.empty()) out.children.push_back(formNotice("info", tr("No cursor themes found in ~/.icons, "
                                                                     "~/.local/share/icons or /usr/share/icons.")));
-    if (host && host->run && !env.userIconDir.empty()) {
-        // Made first: a fresh system may not have it yet.
-        const std::string dir = env.userIconDir.string();
-        out.children.push_back(formPlainRow({formButton("folder_open", tr("Open cursor themes folder"),
-                                                        [run = host->run, dir] {
-                                                            run({"bash", "-c", "mkdir -p -- \"$1\" && xdg-open \"$1\"",
-                                                                 "bash", dir});
-                                                        },
-                                                        dir)}));
-        out.children.push_back(formHint(tr("Unpack a theme there (one folder per theme), then reopen Settings.")));
-    }
     return out;
 }
 

@@ -1023,9 +1023,16 @@ void testKeyboardAndCursor() {
     collect(iform->items(), FormItem::Kind::Button, buttons);
     const FormItem* folder = nullptr;
     for (const FormItem* b : buttons) {
-        if (b->buttonText == "Open cursor themes folder") folder = b;
+        if (b->buttonIcon == "folder_open" && b->tooltip.rfind("Open cursor themes folder", 0) == 0) folder = b;
     }
-    CHECK(folder && folder->action && folder->rect.w > 0);
+    CHECK(folder && folder->action && folder->buttonText.empty() && folder->rect.w > 0 && folder->rect.w < 50);
+    // Between the theme and size boxes, level with them.
+    theme = findItem(iform->items(), "hyprland.cursor.theme");
+    size = findItem(iform->items(), "hyprland.cursor.size");
+    if (folder && theme && size) {
+        CHECK(folder->rect.x >= theme->rect.right() && folder->rect.right() <= size->rect.x);
+        CHECK(std::abs(folder->rect.cy() - theme->rect.cy()) <= 1);
+    }
     if (folder && folder->action) folder->action();
     CHECK(ran.size() == 5 && ran[2] == "mkdir -p -- \"$1\" && xdg-open \"$1\"" && ran[4] == "/home/u/my icons");
 }
