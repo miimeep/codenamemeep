@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <string>
 
 #include "services/booru.h"
@@ -374,9 +375,87 @@ void testTab() {
     std::filesystem::remove_all(std::filesystem::temp_directory_path() / "codenamemeep-anime-tab-test");
 }
 
+// Closing the sidebar destroys the tab (and its decoded previews); the next
+// one, given what the first left, shows the same place.
+void testReopenKeepsScroll() {
+    SettingsStore config;
+    SettingsStore persistent;
+    persistent.set("booru.provider", "offline");
+    const Translation translation;
+    Theme theme;
+    BooruService booru(config, persistent, translation);
+    const auto dir = std::filesystem::temp_directory_path() / "codenamemeep-anime-reopen-test";
+    PreviewStore previews(dir);
+    TextMeasurer measurer;
+    AnimeTab* open = nullptr;
+    booru.onChanged = [&] {
+        if (open) open->responsesChanged();
+    };
+    const Rect page{15, 67, 425, 958};
+    const Rect window{0, 0, 470, 1040};
+    const auto makeTab = [&] {
+        return std::make_unique<AnimeTab>(AnimeTab::Env{theme, translation, config, persistent, booru, previews,
+                                                        measurer, "/d", "/n"},
+                                          AnimeTab::Host{[] {}, [] {}, [](const std::vector<std::string>&) {}, nullptr});
+    };
+    const auto message = [&] { booru.addSystemMessage("message\n- a\n- b\n- c"); };
+
+    auto tab = makeTab();
+    open = tab.get();
+    tab->setPage(page, window, 1);
+    for (int i = 0; i < 40; ++i) message();
+    const auto pointAtList = [&] { tab->pointerMotion(tab->contentRect().cx(), tab->contentRect().cy()); };
+    pointAtList();
+    tab->scroll(0, 700, false);
+    CHECK(tab->contentY() == 700);
+
+    AnimeScroll saved = tab->scrollState();
+    open = nullptr;
+    tab.reset();
+    CHECK(previews.decodedCount() == 0);
+
+    tab = makeTab();
+    open = tab.get();
+    tab->restoreScroll(saved);
+    CHECK(tab->scrollState().contentY == 700);  // closed again before a frame: kept
+    tab->setPage(page, window, 1);
+    CHECK(tab->contentY() == 700);
+    tab->setPage(page, window, 1);  // every frame: applied only once
+    pointAtList();
+    tab->scroll(0, -100, false);
+    tab->setPage(page, window, 1);
+    CHECK(tab->contentY() == 600);
+
+    // Messages that arrive while closed go below; the place stays.
+    saved = tab->scrollState();
+    open = nullptr;
+    tab.reset();
+    message();
+    tab = makeTab();
+    open = tab.get();
+    tab->restoreScroll(saved);
+    tab->setPage(page, window, 1);
+    CHECK(tab->contentY() == 600);
+
+    // Cleared while closed: the old offset means nothing.
+    saved = tab->scrollState();
+    open = nullptr;
+    tab.reset();
+    booru.clearResponses();
+    message();
+    tab = makeTab();
+    open = tab.get();
+    tab->restoreScroll(saved);
+    tab->setPage(page, window, 1);
+    CHECK(tab->contentY() == 0);
+    open = nullptr;
+    std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
+    testReopenKeepsScroll();
     testRowPacking();
     testWordsAndTags();
     testTextChanged();

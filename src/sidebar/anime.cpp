@@ -426,6 +426,28 @@ void AnimeTab::setPage(const Rect& page, const Rect& window, int scale) {
     window_ = window;
     scale_ = std::max(1, scale);
     layout();
+    if (restore_) applyRestore();
+}
+
+AnimeScroll AnimeTab::scrollState() const {
+    if (restore_) return *restore_;  // closed again before it was ever laid out
+    return {contentY_, tagScroll_, env_.booru.responses().size()};
+}
+
+void AnimeTab::restoreScroll(AnimeScroll state) {
+    restore_ = std::move(state);
+}
+
+void AnimeTab::applyRestore() {
+    if (content_.h <= 0) return;
+    const AnimeScroll state = std::move(*restore_);
+    restore_.reset();
+    const size_t responses = env_.booru.responses().size();
+    lastResponseLength_ = responses;
+    if (responses < state.responses) return;  // cleared meanwhile: from the top
+    for (size_t i = 0; i < state.tagScroll.size() && i < tagScroll_.size(); ++i) tagScroll_[i] = state.tagScroll[i];
+    setContentY(state.contentY);
+    requestPreviews();  // for the images in view there
 }
 
 void AnimeTab::setFocused(bool focused) {

@@ -788,6 +788,9 @@ struct App {
     // SidebarLeft.qml state and the pin cursor-dodge workaround.
     SidebarLeftState sidebarLeftState;
     std::vector<SidebarLeftTab> sidebarLeftTabList;
+    // The tabs' scroll positions while the sidebar is closed (the tabs are not).
+    std::optional<AnimeScroll> animeScroll;
+    double converterScroll = 0;
     bool cursorRestorePending = false;
     Clock::time_point cursorRestoreAt{};
     int cursorRestoreX = 0;
@@ -1709,6 +1712,7 @@ void createAnimeTab(App& app) {
         requestPaste(app);
     };
     app.anime = std::make_unique<AnimeTab>(std::move(env), std::move(host));
+    if (app.animeScroll) app.anime->restoreScroll(*app.animeScroll);
 }
 
 // Converter.qml: AudioConverter's Component.onCompleted runs the encoder
@@ -1760,6 +1764,7 @@ ConverterTab& ensureConverterTab(App& app) {
         ConverterTab::Host host;
         host.redraw = [&app] { markSidebarRedraw(app); };
         app.converter = std::make_unique<ConverterTab>(env, std::move(host));
+        app.converter->image().restoreContentY(app.converterScroll);
     }
     return *app.converter;
 }
@@ -1812,6 +1817,8 @@ void createSidebarLeft(App& app) {
 
 void destroySidebarLeft(App& app) {
     if (!app.sidebarLeft) return;
+    if (app.anime) app.animeScroll = app.anime->scrollState();
+    if (app.converter) app.converterScroll = app.converter->image().contentY();
     // Page first: it drops its decoded previews; the store then stops downloads.
     app.anime.reset();
     app.converter.reset();  // conversions keep running in app.audioConverter
@@ -8930,6 +8937,14 @@ std::string handleCommand(App& app, const std::string& command) {
     if (command == "anime send") {
         if (!app.anime) return "error: sidebar closed\n";
         app.anime->accept();
+        return "ok\n";
+    }
+    if (command.compare(0, 13, "anime scroll ") == 0) {
+        if (!app.anime) return "error: sidebar closed\n";
+        const Rect list = app.anime->contentRect();  // a touchpad scroll over the list
+        app.anime->pointerMotion(list.cx(), list.cy());
+        app.anime->scroll(0, std::atof(command.c_str() + 13), false);
+        app.anime->pointerLeave();
         return "ok\n";
     }
 

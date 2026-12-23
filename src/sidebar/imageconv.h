@@ -151,6 +151,8 @@ public:
     bool popupOpen() const { return popup_ >= 0; }
     int focusedField() const { return focusedField_; }  // 0 none, 'x' or 'y'
     double contentY() const { return contentY_; }
+    // A reopened sidebar's Flickable (layout() keeps it in range).
+    void restoreContentY(double y) { contentY_ = y; }
     bool hasPreview() const { return preview_ != nullptr; }
     std::string summary() const;
 

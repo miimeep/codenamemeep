@@ -371,6 +371,13 @@ void testLayoutConvert() {
     v.tab.scroll(0, 1, true);
     l = v.layout();
     CHECK(near(l.contentY, 32) && near(l.formatLabel.y, 399 - 32));
+    {
+        // A reopened sidebar: a new view takes the old one's scroll.
+        View again;
+        again.image.selectFormat("gif");
+        again.tab.image().restoreContentY(v.tab.image().contentY());
+        CHECK(near(again.layout().contentY, 32));
+    }
 
     // Format click; the drop zone opens the dialog (kdialog is not run here:
     // the click only reaches the service).

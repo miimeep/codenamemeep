@@ -103,6 +103,14 @@ inline constexpr double kAnimeMarkdownListIndent = 40;
 
 // ------------------------------------------------------------------ the tab
 
+// Where the list was scrolled to: a few numbers that outlive the tab, so
+// reopening the sidebar shows the same place (the previews are decoded again).
+struct AnimeScroll {
+    double contentY = 0;
+    std::vector<double> tagScroll;  // per response
+    size_t responses = 0;           // how many there were
+};
+
 class AnimeTab {
 public:
     using Clock = std::chrono::steady_clock;
@@ -129,6 +137,10 @@ public:
     ~AnimeTab();
     AnimeTab(const AnimeTab&) = delete;
     AnimeTab& operator=(const AnimeTab&) = delete;
+
+    AnimeScroll scrollState() const;
+    // Applied at the first setPage(), when the list has its height again.
+    void restoreScroll(AnimeScroll state);
 
     // The SwipeView page rect and the window (surface coordinates; popups
     // are kept inside the window), and the buffer scale.
@@ -246,6 +258,7 @@ private:
 
     void layout();
     void layoutCards();
+    void applyRestore();
     Card layoutCard(const BooruResponse& response, double width) const;
     double maxContentY() const;
     bool atYBeginning() const;
@@ -328,6 +341,7 @@ private:
     double contentHeight_ = 0;
     double contentY_ = 0;
     size_t lastResponseLength_ = 0;
+    std::optional<AnimeScroll> restore_;  // until the first layout
     std::vector<double> tagScroll_;  // per response
     std::set<std::pair<size_t, size_t>> openMenus_;
 
