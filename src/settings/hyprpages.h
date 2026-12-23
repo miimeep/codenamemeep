@@ -27,7 +27,8 @@ std::unique_ptr<SettingsPage> makeKeybindsPage(const SettingsEnv& env, SettingsH
 // General -> Language: the keyboard layouts and variants.
 FormItem keyboardLayoutItems(const SettingsEnv& env, const SettingsTr& tr);
 // Interface: the cursor section.
-FormItem cursorItems(const SettingsEnv& env, const SettingsTr& tr);
+// `host`: for the button that opens the themes folder.
+FormItem cursorItems(const SettingsEnv& env, const SettingsTr& tr, const SettingsHost* host = nullptr);
 // Quick -> Wallpaper & Colors: Auto/Custom accent and the wallpaper's colours.
 FormItem accentItems(const SettingsEnv& env, SettingsHost& host, const SettingsTr& tr);
 

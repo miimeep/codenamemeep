@@ -125,7 +125,7 @@ FormItem keyboardLayoutItems(const SettingsEnv& env, const SettingsTr& tr) {
 
 // ------------------------------------------------------------------ cursor
 
-FormItem cursorItems(const SettingsEnv& env, const SettingsTr& tr) {
+FormItem cursorItems(const SettingsEnv& env, const SettingsTr& tr, const SettingsHost* host) {
     std::vector<FormOption> themes;
     for (const std::string& name : env.cursorThemes) themes.push_back({"", name, name});
     if (!env.cursorTheme.empty() &&
@@ -166,6 +166,17 @@ FormItem cursorItems(const SettingsEnv& env, const SettingsTr& tr) {
          formHint(tr("Applied at once. Apps already open may keep the old one until restarted."))});
     if (themes.empty()) out.children.push_back(formNotice("info", tr("No cursor themes found in ~/.icons, "
                                                                     "~/.local/share/icons or /usr/share/icons.")));
+    if (host && host->run && !env.userIconDir.empty()) {
+        // Made first: a fresh system may not have it yet.
+        const std::string dir = env.userIconDir.string();
+        out.children.push_back(formPlainRow({formButton("folder_open", tr("Open cursor themes folder"),
+                                                        [run = host->run, dir] {
+                                                            run({"bash", "-c", "mkdir -p -- \"$1\" && xdg-open \"$1\"",
+                                                                 "bash", dir});
+                                                        },
+                                                        dir)}));
+        out.children.push_back(formHint(tr("Unpack a theme there (one folder per theme), then reopen Settings.")));
+    }
     return out;
 }
 

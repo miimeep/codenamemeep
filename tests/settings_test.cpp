@@ -858,6 +858,8 @@ void testRender() {
     const int height = std::getenv("SETTINGS_TEST_HEIGHT") ? std::atoi(std::getenv("SETTINGS_TEST_HEIGHT")) : 750;
     e.env.xkbBaseLst = kTestBaseLst;
     e.env.cursorThemes = {"Adwaita", "Bibata-Modern-Classic"};
+    e.env.userIconDir = "/home/u/.local/share/icons";
+    e.host.run = [](const std::vector<std::string>&) {};
     e.host.hyprRequest = [](const std::string& r) {
         if (r == "j/binds") {
             return std::string(R"J([{"modmask": 64, "key": "q", "description": "Window: Close"},
@@ -1000,6 +1002,9 @@ void testKeyboardAndCursor() {
     CHECK(customs.empty());  // valid now: the line is gone
 
     e.env.cursorThemes = {"Adwaita", "Bibata-Modern-Ice"};
+    e.env.userIconDir = "/home/u/my icons";
+    std::vector<std::string> ran;
+    e.host.run = [&](const std::vector<std::string>& argv) { ran = argv; };
     std::unique_ptr<SettingsPage> iface = makeInterfacePage(e.env, e.host);
     auto* iform = dynamic_cast<FormPage*>(iface.get());
     iform->setViewport({100, 50, 900, 20000});
@@ -1011,6 +1016,18 @@ void testKeyboardAndCursor() {
     CHECK(theme->current(e.config) == "Bibata-Modern-Classic" && size->current(e.config) == 24);
     theme->select("Adwaita", [&](const std::string& k, const json& v) { e.host.setValue(k, v); });
     CHECK(e.config.getString("hyprland.cursor.theme") == "Adwaita" && e.config.getInt("hyprland.cursor.size") == 24);
+
+    // The themes folder button: made if missing, then opened; the path is an
+    // argument, not part of the script.
+    std::vector<const FormItem*> buttons;
+    collect(iform->items(), FormItem::Kind::Button, buttons);
+    const FormItem* folder = nullptr;
+    for (const FormItem* b : buttons) {
+        if (b->buttonText == "Open cursor themes folder") folder = b;
+    }
+    CHECK(folder && folder->action && folder->rect.w > 0);
+    if (folder && folder->action) folder->action();
+    CHECK(ran.size() == 5 && ran[2] == "mkdir -p -- \"$1\" && xdg-open \"$1\"" && ran[4] == "/home/u/my icons");
 }
 
 void testDisplaysPage() {

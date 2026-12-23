@@ -19,9 +19,10 @@ FormPredicate isFalse(std::string key) {
 
 }  // namespace
 
-std::vector<FormItem> interfaceItems(const std::function<std::string(const char*)>& tr, const SettingsEnv* env) {
+std::vector<FormItem> interfaceItems(const std::function<std::string(const char*)>& tr, const SettingsEnv* env,
+                                     const SettingsHost* host) {
     std::vector<FormItem> page;
-    if (env) page.push_back(cursorItems(*env, tr));
+    if (env) page.push_back(cursorItems(*env, tr, host));
 
     // Cheat sheet. The Super key options are nerd font glyphs shown as text.
     std::vector<FormOption> superKeys;
@@ -227,7 +228,7 @@ std::unique_ptr<SettingsPage> makeInterfacePage(const SettingsEnv& env, Settings
     const auto tr = [&env](const char* text) {
         return env.translation ? env.translation->tr(text) : std::string(text);
     };
-    return std::make_unique<FormPage>(env, host, interfaceItems(tr, &env));
+    return std::make_unique<FormPage>(env, host, interfaceItems(tr, &env, &host));
 }
 
 }  // namespace codenamemeep

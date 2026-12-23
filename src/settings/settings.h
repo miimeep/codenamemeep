@@ -89,6 +89,8 @@ struct SettingsEnv {
     // the running daemon is installed in (empty: a build tree).
     std::filesystem::path sourceRoot{};
     std::filesystem::path installPrefix{};
+    // Where the user's own icon and cursor themes go (~/.local/share/icons).
+    std::filesystem::path userIconDir{};
 };
 
 struct SettingsHost {

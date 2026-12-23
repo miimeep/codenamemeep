@@ -4719,6 +4719,7 @@ void createSettingsWindow(App& app, int page) {
         std::getenv("XCURSOR_THEME") ? std::getenv("XCURSOR_THEME") : "",
         std::clamp(std::getenv("XCURSOR_SIZE") ? std::atoi(std::getenv("XCURSOR_SIZE")) : 24, 8, 256)});
     win->env->sourceRoot = CODENAMEME_SOURCE_ROOT;
+    win->env->userIconDir = app.paths.dataHome / "icons";
     if (app.exePath.parent_path().filename() == "bin") win->env->installPrefix = app.exePath.parent_path().parent_path();
     {
         // init.lua (standalone) or the overlay snippet (ii's config) loads settings.lua.
