@@ -832,6 +832,12 @@ void FormPage::drawColumn(cairo_t* cr, int) {
 }
 
 void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
+    // Scrolled out of view: nothing to draw, for it or anything inside it. The
+    // margin covers what reaches past an item's box (ripples, shadows).
+    double clipLeft = 0, clipTop = 0, clipRight = 0, clipBottom = 0;
+    cairo_clip_extents(cr, &clipLeft, &clipTop, &clipRight, &clipBottom);
+    constexpr double kOverdraw = 48;
+    if (item.rect.bottom() + kOverdraw < clipTop || item.rect.y - kOverdraw > clipBottom) return;
     const Theme& theme = env_.theme;
     const TextMeasurer& m = env_.measurer;
     const Color onSecondary = theme.color("colOnSecondaryContainer");
@@ -839,6 +845,23 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
     const FxKey key = fxKey(2, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&item) & 0xffffff), 0);
     const bool isHovered = hovered_.item == &item && item.active;
     const bool isPressed = pressed_.item == &item;
+    // A disabled control is drawn into a layer and faded as one. A layer is as
+    // large as the clip, so none for an enabled one, and clipped to the item.
+    const auto beginFade = [&] {
+        cairo_save(cr);
+        if (dim >= 1) return;
+        cairo_rectangle(cr, item.rect.x - kOverdraw, item.rect.y - kOverdraw, item.rect.w + 2 * kOverdraw,
+                        item.rect.h + 2 * kOverdraw);
+        cairo_clip(cr);
+        cairo_push_group(cr);
+    };
+    const auto endFade = [&] {
+        if (dim < 1) {
+            cairo_pop_group_to_source(cr);
+            cairo_paint_with_alpha(cr, dim);
+        }
+        cairo_restore(cr);
+    };
     switch (item.kind) {
         case FormItem::Kind::Section:
             drawTextOnQtBaseline(cr, m, item.icon, materialSymbol(theme, theme.pixelSize.hugeass, 0), item.icon1, onSecondary);
@@ -866,10 +889,9 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
                                  withAlpha(onSecondary, dim));
             const json v = value(item);
             const bool checked = v.is_boolean() ? v.get<bool>() : (v.is_number() && v.get<double>() != 0);
-            cairo_push_group(cr);
+            beginFade();
             drawSettingsSwitch(cr, fx_, key + 1, item.control, checked, isPressed && pressed_.part == 0, theme);
-            cairo_pop_group_to_source(cr);
-            cairo_paint_with_alpha(cr, dim);  // StyledSwitch: opacity 0.4 when disabled
+            endFade();  // StyledSwitch: opacity 0.4 when disabled
             break;
         }
         case FormItem::Kind::Spin: {
@@ -877,7 +899,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
                 drawIcon(cr, item.icon, theme.pixelSize.larger, 0, item.icon1, withAlpha(onSecondary, dim));
             }
             drawTextOnQtBaseline(cr, m, item.text, labelStyle(item.text), item.label, withAlpha(onSecondary, dim));
-            cairo_push_group(cr);
+            beginFade();
             const Rect& b = item.control;
             const double radius = theme.rounding.small;
             const double inner = theme.rounding.unsharpen;
@@ -914,8 +936,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
                 setColor(cr, theme.color("colOnLayer2"));
                 cairo_fill(cr);
             }
-            cairo_pop_group_to_source(cr);
-            cairo_paint_with_alpha(cr, dim);  // StyledSpinBox: opacity 0.4 when disabled
+            endFade();  // StyledSpinBox: opacity 0.4 when disabled
             break;
         }
         case FormItem::Kind::Selection: {
@@ -963,7 +984,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
         case FormItem::Kind::TextArea: {
             const Editor& e = *editors_[static_cast<size_t>(item.focusIndex)];
             const bool focused = focused_ == item.focusIndex;
-            cairo_push_group(cr);
+            cairo_save(cr);
             const Rect& b = item.control;
             fillRounded(cr, b, CornerRadii{4, 4, 0, 0}, theme.m3("m3surface"));
             const Color line = fx_.color(key, focused     ? theme.m3("m3primary")
@@ -1016,8 +1037,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
                 cairo_restore(cr);
             }
             cursorDrawn_ = focused && e.edit.cursorVisible(Clock::now());
-            cairo_pop_group_to_source(cr);
-            cairo_paint(cr);  // a disabled TextArea only greys its text (Material.hintTextColor)
+            cairo_restore(cr);  // a disabled TextArea only greys its text (Material.hintTextColor)
             break;
         }
         case FormItem::Kind::Row:
@@ -1100,7 +1120,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
             const Color rest = item.notice ? withAlpha(theme.color("colPrimaryContainer"), 0) : theme.color("colLayer2");
             const Color hover = item.notice ? theme.color("colPrimaryContainerHover") : theme.color("colLayer1Hover");
             const Color ripple = item.notice ? theme.color("colPrimaryContainerActive") : theme.color("colLayer1Active");
-            cairo_push_group(cr);
+            beginFade();
             fx_.rippleButton(cr, key, b, radius, rest, isHovered ? hover : rest, ripple, isPressed, pressX_, pressY_, theme);
             bool done = false;
             for (const auto& d : done_) done = done || d.first == &item;
@@ -1119,8 +1139,7 @@ void FormPage::drawItem(cairo_t* cr, const FormItem& item) {
                                       m.naturalWidth(text, style), th},
                                      onSecondary);
             }
-            cairo_pop_group_to_source(cr);
-            cairo_paint_with_alpha(cr, dim);  // RippleButton: opacity 0.4 when disabled
+            endFade();  // RippleButton: opacity 0.4 when disabled
             break;
         }
         case FormItem::Kind::Custom: {
@@ -1205,7 +1224,8 @@ void FormPage::drawCombo(cairo_t* cr) {
                                     theme.animation.elementMoveFast.duration,
                                 0.0, 1.0);
     const double opacity = comboClosing_ ? 1 - t : t;
-    cairo_push_group(cr);
+    cairo_save(cr);
+    if (opacity < 1) cairo_push_group(cr);
     drawShadow(cr, comboPopup_, theme.rounding.normal, theme.color("colShadow"), 0.9 * theme.sizes.elevationMargin);
     fillRounded(cr, comboPopup_, theme.rounding.normal, theme.m3("m3surfaceContainerHigh"));
     cairo_save(cr);
@@ -1238,8 +1258,11 @@ void FormPage::drawCombo(cairo_t* cr) {
         drawTextOnQtBaseline(cr, m, text, style, {row.x + 12, row.y + qtCenterOffset(row.h, th), row.w - 24, th}, fg);
     }
     cairo_restore(cr);
-    cairo_pop_group_to_source(cr);
-    cairo_paint_with_alpha(cr, opacity);
+    if (opacity < 1) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, opacity);
+    }
+    cairo_restore(cr);
 }
 
 // ------------------------------------------------------------------ input
