@@ -6130,10 +6130,16 @@ void drawRegion(App& app, RegionWindow& win) {
         if (!win.needsDraw && win.alpha) {
             const auto alpha =
                 static_cast<uint32_t>(std::llround(std::clamp(win.view->postOpacity(now), 0.0, 1.0) * UINT32_MAX));
+            // Animations off: the border holds still, so no next frame.
+            if (alpha == win.appliedAlpha && !animationsEnabled()) return;
             if (alpha != win.appliedAlpha) {
                 wp_alpha_modifier_surface_v1_set_multiplier(win.alpha, alpha);
                 wl_surface_damage_buffer(win.surface, 0, 0, width, height);
                 win.appliedAlpha = alpha;
+            }
+            if (!animationsEnabled()) {
+                wl_surface_commit(win.surface);
+                return;
             }
             win.frame = wl_surface_frame(win.surface);
             wl_callback_add_listener(win.frame, &kFrameListener, static_cast<Surface*>(&win));
@@ -7918,6 +7924,13 @@ void refreshXkbDevices(App& app) {
     }
 }
 
+// The shell's animations follow Hyprland's (game mode turns both off).
+void readAnimationsEnabled(App& app) {
+    const std::string value =
+        parseHyprlandOption(hyprlandRequest(app.paths.runtimeDir, "j/getoption animations:enabled"));
+    setAnimationsEnabled(value != "false" && value != "0");
+}
+
 void handleHyprlandEvent(App& app, const std::string& line) {
     const std::string name = eventName(line);
     if (app.brightness) app.brightness->hyprlandEvent(name);  // anti-flashbang
@@ -7936,6 +7949,7 @@ void handleHyprlandEvent(App& app, const std::string& line) {
     }
     if (name == "configreloaded") {
         app.xkb.needsLayoutRefresh = true;
+        readAnimationsEnabled(app);
         if (app.sidebarRight) app.toggles->hyprlandReloaded();
     }
     // A capture starting or stopping (the overview's own previews) changes
@@ -7950,6 +7964,7 @@ void connectHyprland(App& app) {
     app.hyprBuffer.clear();
     if (app.hyprEventsFd >= 0) {
         app.hyprDirty = true;
+        readAnimationsEnabled(app);
         refreshXkbDevices(app);
     }
 }

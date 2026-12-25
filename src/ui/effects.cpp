@@ -74,7 +74,7 @@ Color Effects::step(FxKey key, const Color* rest, const Color& target, const Ani
         e->from = current(*e);
         e->to = target;
         e->start = now_;
-        e->spec = spec.duration > 0 ? &spec : nullptr;
+        e->spec = animationMs(spec.duration) > 0 ? &spec : nullptr;
     }
     // Back at rest: leave it unused, so end() drops it.
     e->used = e->spec || !rest || !same(*rest, target);
@@ -100,6 +100,7 @@ double Effects::value(FxKey key, double rest, double target, const AnimationSpec
 
 void Effects::ripple(cairo_t* cr, FxKey key, const Rect& button, double radius, const Color& color, bool down,
                      double x, double y, const Theme& theme) {
+    if (!animationsEnabled()) return;  // end() drops any ripple left over
     auto it = std::find_if(ripples_.begin(), ripples_.end(), [key](const Ripple& r) { return r.key == key; });
     if (it == ripples_.end()) {
         if (!down) return;

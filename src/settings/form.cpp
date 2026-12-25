@@ -1220,9 +1220,10 @@ void FormPage::drawCombo(cairo_t* cr) {
     const Theme& theme = env_.theme;
     const TextMeasurer& m = env_.measurer;
     // enter/exit: opacity over elementMoveFast.
-    const double t = std::clamp(std::chrono::duration<double, std::milli>(Clock::now() - comboChanged_).count() /
-                                    theme.animation.elementMoveFast.duration,
-                                0.0, 1.0);
+    const int fade = animationMs(theme.animation.elementMoveFast.duration);
+    const double t = fade > 0 ? std::clamp(std::chrono::duration<double, std::milli>(Clock::now() - comboChanged_).count() / fade,
+                                           0.0, 1.0)
+                              : 1.0;
     const double opacity = comboClosing_ ? 1 - t : t;
     cairo_save(cr);
     if (opacity < 1) cairo_push_group(cr);
@@ -1632,7 +1633,7 @@ bool FormPage::tick(Clock::time_point now) {
     custom(items_);
     if (combo_) {
         const double ms = std::chrono::duration<double, std::milli>(now - comboChanged_).count();
-        if (ms < env_.theme.animation.elementMoveFast.duration) {
+        if (ms < animationMs(env_.theme.animation.elementMoveFast.duration)) {
             redraw = true;
         } else if (comboClosing_) {
             combo_ = nullptr;

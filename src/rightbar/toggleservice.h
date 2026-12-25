@@ -93,7 +93,9 @@ private:
     using Options = std::vector<std::pair<std::string, std::string>>;
 
     std::string shaderPath(bool weak) const;
-    void configureHyprland(const Options& set, const std::vector<std::string>& reset);
+    void configureHyprland(const Options& set, const std::vector<std::string>& reset,
+                           const std::vector<std::string>& addLines = {},
+                           const std::vector<std::string>& removeLines = {});
     void fetchOption(const std::string& key);
     void notify(const char* title, const char* body);
     void warpRegister();

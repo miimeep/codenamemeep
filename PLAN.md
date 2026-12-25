@@ -2703,6 +2703,17 @@ periodic table. Each can become a module on request.
     - Settings → About → Updates runs `data/scripts/update.sh` in the
       terminal; `codenamemeep restart` re-executes the installed binary.
 
+37. **Game mode for real games.** Done. Beyond the QML's game mode:
+    - It also sets `general:gaps_workspaces = 0`, drops the special workspace's
+      `gaps_out`, and unbinds Super+Q, so a slip while switching cannot close
+      the game. Super+Shift+Alt+Q (force kill) stays. These go into
+      `shellOverrides.lua` as whole lines (`hyprconfigurator.py --add-line` /
+      `--remove-line`), and leave with game mode.
+    - The daemon's own animations follow Hyprland's `animations:enabled`, read
+      on connect and on `configreloaded`: Tweens, hover fades and ripples, page
+      and popup fades, the media wave and the recording border's breathing.
+      Spinners and progress bars keep moving.
+
 ## Super key and the launcher (diagnosis, before Module 20)
 
 Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:

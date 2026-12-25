@@ -27,7 +27,7 @@ def generate_config_line(key, value):
     nested_structure = build_nested_structure(key_parts, value)
     return f'hl.config({{{nested_structure}}})\n'
 
-def edit_hyprland_config(file_path, set_args, reset_args):
+def edit_hyprland_config(file_path, set_args, reset_args, add_lines=(), remove_lines=()):
     if os.path.exists(file_path):
         with open(file_path, 'r') as file:
             lines = file.readlines()
@@ -47,7 +47,7 @@ def edit_hyprland_config(file_path, set_args, reset_args):
         if len(key_parts) > 1:
             # Build pattern to match nested structure
             pattern_parts = [rf'\s*{re.escape(part)}\s*=' for part in key_parts]
-            nested_pattern = '\{'.join(pattern_parts)
+            nested_pattern = r'\{'.join(pattern_parts)
             patterns[k] = re.compile(rf'^\s*hl\.config\(\{{\s*{nested_pattern}')
         else:
             patterns[k] = re.compile(rf'^\s*hl\.config\(\{{\s*{re.escape(main_key)}\s*=')
@@ -85,6 +85,13 @@ def edit_hyprland_config(file_path, set_args, reset_args):
                     new_lines[-1] += '\n'
                 new_lines.append(generate_config_line(key, value))
                 
+    # Whole lines that are not hl.config options (hl.unbind, ...).
+    dropped = set(remove_lines) | set(add_lines)
+    new_lines = [line for line in new_lines if line.rstrip('\n') not in dropped]
+    if add_lines and new_lines and not new_lines[-1].endswith('\n'):
+        new_lines[-1] += '\n'
+    new_lines.extend(line + '\n' for line in add_lines)
+
     dir_name = os.path.dirname(os.path.abspath(file_path))
     os.makedirs(dir_name, exist_ok=True)
     temp_path = None
@@ -116,6 +123,8 @@ if __name__ == "__main__":
     
     parser.add_argument("--set", nargs=2, action="append", metavar=("KEY", "VALUE"), help="Set a configuration key to a value.")
     parser.add_argument("--reset", action="append", metavar="KEY", help="Remove a configuration key.")
+    parser.add_argument("--add-line", action="append", metavar="LINE", help="Add a line, once.")
+    parser.add_argument("--remove-line", action="append", metavar="LINE", help="Remove a line.")
     
     args = parser.parse_args()
     
@@ -131,8 +140,11 @@ if __name__ == "__main__":
         else:
             set_args.append((key, value))
     
-    if not set_args and not reset_args:
+    add_lines = args.add_line or []
+    remove_lines = args.remove_line or []
+
+    if not set_args and not reset_args and not add_lines and not remove_lines:
         print("Error: Must specify at least one key to set or reset.")
     else:
-        edit_hyprland_config(file_path, set_args, reset_args)
+        edit_hyprland_config(file_path, set_args, reset_args, add_lines, remove_lines)
         

@@ -121,7 +121,9 @@ void ToggleService::fetchOption(const std::string& key) {
     });
 }
 
-void ToggleService::configureHyprland(const Options& set, const std::vector<std::string>& reset) {
+void ToggleService::configureHyprland(const Options& set, const std::vector<std::string>& reset,
+                                      const std::vector<std::string>& addLines,
+                                      const std::vector<std::string>& removeLines) {
     // The ii config's shell overrides file when that config is in use, else
     // the one the standalone codenamemeep config loads last.
     std::filesystem::path file = env_.configHome / "hypr/hyprland/shellOverrides/main.lua";
@@ -131,6 +133,8 @@ void ToggleService::configureHyprland(const Options& set, const std::vector<std:
                                   file.string()};
     for (const auto& [key, value] : set) argv.insert(argv.end(), {"--set", key, value});
     for (const std::string& key : reset) argv.insert(argv.end(), {"--reset", key});
+    for (const std::string& line : addLines) argv.insert(argv.end(), {"--add-line", line});
+    for (const std::string& line : removeLines) argv.insert(argv.end(), {"--remove-line", line});
     env_.spawn(argv);
 }
 
@@ -184,14 +188,21 @@ void ToggleService::toggleGameMode() {
     static const Options kGame = {{"animations:enabled", "0"},  {"decoration:shadow:enabled", "0"},
                                   {"decoration:blur:enabled", "0"}, {"general:gaps_in", "0"},
                                   {"general:gaps_out", "0"},    {"general:border_size", "1"},
-                                  {"decoration:rounding", "0"}, {"general:allow_tearing", "1"}};
+                                  {"decoration:rounding", "0"}, {"general:allow_tearing", "1"},
+                                  {"general:gaps_workspaces", "0"}};
+    // What is not an option: no Super+Q, so a slip cannot close the game, and
+    // no gaps on the special workspace, whose rule overrides general:gaps_out.
+    static const std::vector<std::string> kLines = {
+        "hl.unbind(\"SUPER + Q\")",
+        "hl.workspace_rule({ workspace = \"special:special\", gaps_out = 0 })",
+    };
     gameMode_ = !gameMode_;
     if (gameMode_) {
-        configureHyprland(kGame, {});
+        configureHyprland(kGame, {}, kLines);
     } else {
         std::vector<std::string> keys;
         for (const auto& [key, value] : kGame) keys.push_back(key);
-        configureHyprland({}, keys);
+        configureHyprland({}, keys, {}, kLines);
     }
     env_.changed();
 }

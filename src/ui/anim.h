@@ -11,6 +11,14 @@
 
 namespace codenamemeep {
 
+// Off while Hyprland's animations are off (game mode): the shell's own
+// Behaviors then take their target at once. Spinners and progress bars, which
+// show that something is happening, keep moving.
+void setAnimationsEnabled(bool on);
+bool animationsEnabled();
+// `duration`, or 0 while animations are off.
+int animationMs(int duration);
+
 // QEasingCurve::BezierSpline for an `easing.bezierCurve` list. QML ignores
 // a list whose length is not a multiple of 6 (emphasizedFirstHalf has 8
 // numbers), which leaves the curve empty: linear.

@@ -49,7 +49,7 @@ Rect qtLine(Rect box) {
 
 // WavyLine.qml from `x`, `width` wide, around `cy`.
 void drawWave(cairo_t* cr, double x, double cy, double width, double fullLength, const Color& color) {
-    const double phase = std::fmod(wallClockMs() / 400.0, 2 * kPi);
+    const double phase = animationsEnabled() ? std::fmod(wallClockMs() / 400.0, 2 * kPi) : 0;
     cairo_new_path(cr);
     for (double at = kTrack / 2; at <= width - kTrack / 2; at += 1) {
         cairo_line_to(cr, x + at, cy + kTrack * 0.5 * std::sin(6 * 2 * kPi * at / fullLength + phase));
@@ -164,6 +164,11 @@ void TextSwap::set(const std::string& text, Clock::time_point now) {
     }
     if (text == target_) return;
     target_ = text;
+    if (!animationsEnabled()) {
+        shown_ = target_;
+        running_ = false;
+        return;
+    }
     if (running_) return;  // alwaysRunToEnd
     running_ = true;
     swapped_ = false;
@@ -798,7 +803,7 @@ void MediaControls::draw(cairo_t* cr, Clock::time_point now) {
         const Card& card = *cards_[i];
         // The slider's wave never rests (as in the QML); the progress bar's
         // is there only while playing.
-        const bool wave = card.player.canSeek() ? card.value > 0 : card.player.isPlaying();
+        const bool wave = animationsEnabled() && (card.player.canSeek() ? card.value > 0 : card.player.isPlaying());
         dirty_ = dirty_ || wave || card.title.running() || card.artist.running() || card.artOpacity.running(now)
               || (!card.player.canSeek() && card.progress.running(now));
     }

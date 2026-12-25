@@ -8,12 +8,18 @@ namespace codenamemeep {
 
 namespace {
 
+bool animationsOn = true;
+
 double cubic(double a, double b, double c, double d, double u) {
     const double v = 1 - u;
     return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d;
 }
 
 }  // namespace
+
+void setAnimationsEnabled(bool on) { animationsOn = on; }
+bool animationsEnabled() { return animationsOn; }
+int animationMs(int duration) { return animationsOn ? duration : 0; }
 
 double splineEase(const std::vector<double>& curve, double t) {
     if (t <= 0) return 0;
@@ -52,7 +58,7 @@ bool Tween::retarget(double target, int duration, Clock::time_point now) {
     from = value(now);
     to = target;
     start = now;
-    durationMs = std::max(0, duration);
+    durationMs = std::max(0, animationMs(duration));
     return true;
 }
 

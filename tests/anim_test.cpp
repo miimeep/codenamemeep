@@ -261,10 +261,32 @@ void testBar() {
 
 }  // namespace
 
+// Game mode: nothing eases, the target is taken at once.
+void testAnimationsOff() {
+    const Tween::Clock::time_point t0{};
+    setAnimationsEnabled(false);
+    Tween tween;
+    tween.jump(0);
+    tween.animateTo(10, 200, Easing::OutSine, t0);
+    assert(!tween.running(t0) && tween.value(t0) == 10);
+    AnimationSpec spec;
+    spec.duration = 200;
+    Effects fx;
+    fx.begin(t0);
+    assert(fx.value(fxKey(1), 0, spec) == 0);
+    assert(fx.value(fxKey(1), 1, spec) == 1);
+    assert(!fx.running());
+    fx.end();
+    setAnimationsEnabled(true);
+    tween.animateTo(0, 200, Easing::OutSine, t0);
+    assert(tween.running(t0));
+}
+
 int main() {
     testTheme();
     testEasings();
     testEffects();
+    testAnimationsOff();
     testSidebarMotion();
     testBar();
     if (failures == 0) std::cout << "anim: all checks passed\n";

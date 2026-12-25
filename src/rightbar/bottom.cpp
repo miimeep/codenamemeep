@@ -259,7 +259,7 @@ void BottomGroup::applyCollapse(Clock::time_point now) {
     pendingCollapse_ = false;
     const AnimationSpec& move = ui_.theme.animation.elementMove;
     height_.animateTo(collapsed_ ? kCollapsedHeight : kExpandedHeight, move, now);
-    const int half = move.duration / 2;
+    const int half = animationMs(move.duration) / 2;
     if (!sFadeBindingsBroken) {
         // The first toggle in the shell's life: both opacity bindings still
         // hold, so the rows cross-fade; setCollapsed() then breaks them.
@@ -431,7 +431,7 @@ void BottomGroup::drawExpanded(const Rect& box, double opacity) {
     if (switchAt_) {
         const AnimationSpec& fast = theme.animation.elementMoveFast;
         const double t = ms(ui_.now - *switchAt_);
-        const double d = static_cast<double>(fast.duration);
+        const double d = static_cast<double>(animationMs(fast.duration));
         if (t < d) {
             const double q = splineEase(fast.bezier, t / d);
             shift = -kSwitchShift * q;
@@ -441,7 +441,7 @@ void BottomGroup::drawExpanded(const Rect& box, double opacity) {
                 shownTab_ = tab_;
                 content_ = makeTab(shownTab_);
             }
-            const double u = std::min(1.0, (t - d) / d);
+            const double u = d > 0 ? std::min(1.0, (t - d) / d) : 1.0;
             const double q = splineEase(theme.animation.elementMoveEnter.bezier, u);
             shift = kSwitchShift * (1 - q);
             alpha = q;

@@ -504,6 +504,7 @@ int RegionView::timeoutMs(Clock::time_point now) const {
 }
 
 double RegionView::postOpacity(Clock::time_point now) const {
+    if (!animationsEnabled()) return 0.9;
     const double ms = std::chrono::duration<double, std::milli>(now - postAt_).count();
     const double phase = std::fmod(std::max(0.0, ms), 2400.0);
     const double t = phase < 1200 ? phase / 1200 : (phase - 1200) / 1200;

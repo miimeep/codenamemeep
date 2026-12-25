@@ -397,12 +397,12 @@ void SettingsWindow::setCurrentPage(int index) {
 }
 
 void SettingsWindow::syncPage(Clock::time_point now) {
-    if (switch_ == Switch::FadeOut && now - switchStart_ >= std::chrono::milliseconds(100)) {
+    if (switch_ == Switch::FadeOut && now - switchStart_ >= std::chrono::milliseconds(animationMs(100))) {
         showPage(currentPage_);  // PropertyAction source + topMargin 20
         switch_ = Switch::FadeIn;
-        switchStart_ += std::chrono::milliseconds(100);
+        switchStart_ += std::chrono::milliseconds(animationMs(100));
     }
-    if (switch_ == Switch::FadeIn && now - switchStart_ >= std::chrono::milliseconds(200)) switch_ = Switch::Idle;
+    if (switch_ == Switch::FadeIn && now - switchStart_ >= std::chrono::milliseconds(animationMs(200))) switch_ = Switch::Idle;
 }
 
 SettingsLayout SettingsWindow::layout(Clock::time_point now) const {
@@ -491,10 +491,10 @@ SettingsLayout SettingsWindow::layout(Clock::time_point now) const {
     l.content = {contentX, rowY, std::max(0.0, W - kPad - contentX), rowH};
     double topMargin = 0;
     l.pageOpacity = 1;
-    if (switch_ == Switch::FadeOut) {
+    if (switch_ == Switch::FadeOut && animationsEnabled()) {
         const double t = std::chrono::duration<double, std::milli>(now - switchStart_).count() / 100;
         l.pageOpacity = 1 - splineEase(theme.animationCurves.emphasizedFirstHalf, std::clamp(t, 0.0, 1.0));
-    } else if (switch_ == Switch::FadeIn) {
+    } else if (switch_ == Switch::FadeIn && animationsEnabled()) {
         const double t = std::chrono::duration<double, std::milli>(now - switchStart_).count() / 200;
         const double eased = splineEase(theme.animationCurves.emphasizedLastHalf, std::clamp(t, 0.0, 1.0));
         l.pageOpacity = eased;

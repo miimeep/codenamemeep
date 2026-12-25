@@ -194,11 +194,15 @@ void testToggleService() {
     ToggleService& t = f.toggles;
     t.toggleGameMode();
     assert(t.gameMode());
-    const auto& on = f.spawned.back();
-    assert(on[1] == "--file" && on[3] == "--set" && on[4] == "animations:enabled" && on[5] == "0" && on.size() == 3 + 8 * 3);
+    const auto on = f.spawned.back();
+    assert(on[1] == "--file" && on[3] == "--set" && on[4] == "animations:enabled" && on[5] == "0");
+    assert(on.size() == 3 + 9 * 3 + 2 * 2);
+    assert(std::find(on.begin(), on.end(), "general:gaps_workspaces") != on.end());
+    assert(on[on.size() - 4] == "--add-line" && on[on.size() - 3] == "hl.unbind(\"SUPER + Q\")");
     t.toggleGameMode();
     const auto& off = f.spawned.back();
-    assert(!t.gameMode() && off[3] == "--reset" && off.size() == 3 + 8 * 2);
+    assert(!t.gameMode() && off[3] == "--reset" && off.size() == 3 + 9 * 2 + 2 * 2);
+    assert(off[off.size() - 4] == "--remove-line" && off[off.size() - 3] == "hl.unbind(\"SUPER + Q\")");
     // Off -> weak.
     t.cycleAntiFlashbang();
     assert(f.spawned.back()[5].find("anti-flashbang-weak.glsl") != std::string::npos);
