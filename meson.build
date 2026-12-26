@@ -31,7 +31,8 @@ generated = []
 viewporter_xml = wayland_protocols_dir / 'stable/viewporter/viewporter.xml'
 alpha_modifier_xml = wayland_protocols_dir / 'staging/alpha-modifier/alpha-modifier-v1.xml'
 idle_inhibit_xml = wayland_protocols_dir / 'unstable/idle-inhibit/idle-inhibit-unstable-v1.xml'
-foreach xml : [xdg_xml, layer_xml, virtual_keyboard_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, cursor_shape_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml]
+session_lock_xml = wayland_protocols_dir / 'staging/ext-session-lock/ext-session-lock-v1.xml'
+foreach xml : [xdg_xml, layer_xml, virtual_keyboard_xml, focus_grab_xml, global_shortcuts_xml, toplevel_export_xml, cursor_shape_xml, viewporter_xml, idle_inhibit_xml, alpha_modifier_xml, session_lock_xml]
   name = fs.stem(xml)
   generated += custom_target(name + '-header',
     input: xml,
@@ -286,13 +287,29 @@ panels_dep = declare_dependency(
   dependencies: [ui_dep, services_dep, bar_dep, overview_dep, rightbar_dep, notifications_dep, nlohmann_json, xkbcommon],
 )
 
+# The lock screen's drawing (LockSurface.qml); no Wayland, no PAM.
+lock_lib = static_library('lock',
+  files('src/lock/view.cpp'),
+  dependencies: [ui_dep, panels_dep, xkbcommon],
+  include_directories: include_directories('src'),
+  override_options: ['optimization=2'],
+)
+lock_dep = declare_dependency(
+  link_with: lock_lib,
+  include_directories: include_directories('src'),
+  dependencies: [ui_dep, panels_dep, xkbcommon],
+)
+pam = meson.get_compiler('cpp').find_library('pam')
+
 executable('codenamemeep',
   'src/main.cpp',
   'src/ui/keyboard.cpp',
   'src/ui/shm.cpp',
+  'src/lock/locker.cpp',
+  'src/lock/auth.cpp',
   generated,
   cpp_args: foundation_args,
-  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep, osk_dep, panels_dep, xkbcommon],
+  dependencies: [wayland_client, pangoft2, region_dep, bar_dep, sidebar_dep, services_dep, overlay_dep, settings_dep, media_dep, osd_dep, notifications_dep, rightbar_dep, overview_dep, osk_dep, panels_dep, lock_dep, pam, xkbcommon],
   install: true,
 )
 
@@ -301,6 +318,12 @@ foundation_test = executable('foundation-test',
   dependencies: [foundation_dep],
 )
 test('foundation', foundation_test)
+
+lock_test = executable('lock-test',
+  'tests/lock_test.cpp',
+  dependencies: [lock_dep],
+)
+test('lock', lock_test)
 
 bar_test = executable('bar-test',
   'tests/bar_test.cpp',
@@ -350,6 +373,9 @@ install_data('data/cava/raw_output_config.txt',
 
 install_subdir('assets/icons',
   install_dir: join_paths(get_option('datadir'), 'codenamemeep'),
+)
+install_data('data/lock/pam/fprintd.conf',
+  install_dir: join_paths(get_option('datadir'), 'codenamemeep', 'lock', 'pam'),
 )
 # What a fresh system needs without the ii rice: helper scripts, the matugen
 # config, the default wallpaper and colours, and the standalone Hyprland config.

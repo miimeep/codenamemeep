@@ -272,6 +272,7 @@ double BackgroundWidgetView::contentY() const {
 }
 
 Color BackgroundWidgetView::colText() const {
+    if (plainBackground_) return theme().color("colOnLayer0");
     const Color primary = theme().color("colPrimary");
     const Color dominant = dominant_.value_or(primary);
     return colorWithLightness(primary, dominant.hslLightness() < 0.5 ? 0.8 : 0.12);
@@ -453,8 +454,47 @@ TextSize ClockWidgetView::contentSize() const {
             s.height += kColumnSpacing + q.height;
         }
     }
-    s.height += kColumnSpacing + kStatusRowHeight;
+    const TextSize status = statusSize();
+    s.width = std::max(s.width, status.width);
+    s.height += kColumnSpacing + status.height;
     return s;
+}
+
+void ClockWidgetView::setLocked(bool showText, bool overBlur) {
+    lockedText_ = showText;
+    plainBackground_ = overBlur;
+    needsDraw = true;
+}
+
+TextSize ClockWidgetView::statusSize() const {
+    if (!lockedText_) return {0, kStatusRowHeight};
+    const Theme& t = theme();
+    const TextSize text = measurer().measure(tr().tr("Locked"), weighted(t.fontFamily.main, t.pixelSize.large, 400));
+    const double icon = t.pixelSize.huge;
+    // Two fillers of implicitWidth 1 and the 14 px spacing around the text.
+    return {std::ceil(icon + 4 + text.width) + 2 + 14 * 2 + 10, std::ceil(std::max(icon, text.height)) + 10};
+}
+
+void ClockWidgetView::drawStatus(cairo_t* cr, double x, double y, double width) {
+    if (!lockedText_) return;
+    const Theme& t = theme();
+    const TextSize row = statusSize();
+    const Rect box{x + (width - row.width) / 2, y, row.width, row.height};
+    const bool cookie = config_.style != "digital";
+    Color color = colText();
+    if (cookie) {
+        drawShadow(cr, box, t.rounding.small, t.color("colShadow"), 9);
+        fillRounded(cr, box, t.rounding.small, t.color("colSecondaryContainer"));
+        color = t.color("colOnSecondaryContainer");
+    }
+    const std::string label = tr().tr("Locked");
+    const TextStyle style = weighted(t.fontFamily.main, t.pixelSize.large, 400);
+    const TextSize text = measurer().measure(label, style);
+    const double icon = t.pixelSize.huge;
+    const double left = box.cx() - (icon + 4 + text.width) / 2;
+    drawSymbol(cr, "lock", t, icon, {left, box.cy() - icon / 2, icon, icon}, color);
+    drawRaised(cr, label, style, {left + icon + 4, box.cy() - text.height / 2, text.width + 2, text.height}, color,
+               t.color("colShadow"), HAlign::Left);
 }
 
 int ClockWidgetView::contentTimeoutMs(Clock::time_point) const {
@@ -469,6 +509,7 @@ int ClockWidgetView::contentTimeoutMs(Clock::time_point) const {
 
 void ClockWidgetView::drawContent(cairo_t* cr, double x, double y, Clock::time_point now) {
     const TextSize size = contentSize();
+    drawStatus(cr, x, y + size.height - statusSize().height, size.width);
     if (config_.style == "digital") {
         drawDigital(cr, x, y, size.width);
         return;

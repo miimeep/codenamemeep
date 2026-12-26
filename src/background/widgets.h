@@ -138,6 +138,7 @@ protected:
     const Translation& tr() const { return env_.tr; }
     // colText: the primary colour, light on a dark wallpaper region, dark on a light one.
     Color colText() const;
+    bool plainBackground_ = false;  // the locked, blurred wallpaper: colOnLayer0
     double screenWidth() const { return screenW_; }
 
     static constexpr double kPad = 32;  // room for the shadow and the 1.05 press scale
@@ -172,6 +173,10 @@ public:
     bool needsRegion() const override { return config_.needsRegion(); }
     TextSize contentSize() const override;
 
+    // The clock on the lock screen: colOnLayer0 over the blurred wallpaper,
+    // and ClockWidget.qml's StatusRow saying "Locked" (lock.showLockedText).
+    void setLocked(bool showText, bool overBlur);
+
     // Tests: what the cookie clock shows for a time.
     struct Hands {
         double hourDegrees = 0;    // HourHand.rotation
@@ -188,6 +193,8 @@ protected:
     int contentTimeoutMs(Clock::time_point now) const override;
 
 private:
+    TextSize statusSize() const;  // the "Locked" row
+    void drawStatus(cairo_t* cr, double x, double y, double width);
     TextSize digitalSize() const;
     TextSize quoteSize() const;
     void drawCookie(cairo_t* cr, double x, double y, Clock::time_point now);
@@ -197,6 +204,7 @@ private:
     TextStyle digitalStyle() const;
 
     ClockWidgetConfig config_;
+    bool lockedText_ = false;
     cairo_surface_t* shadow_ = nullptr;  // the cookie's blurred shadow
     int shadowSides_ = -1;
     bool shadowSine_ = false;

@@ -21,7 +21,7 @@
 --   * Fallbacks: every `qsIsAlive || fallback` bind now runs its fallback only
 --     when no client has registered the matching quickshell:NAME shortcut
 --     (asked via `hyprctl -j globalshortcuts`). So the fallback still works for
---     features codenamemeep has not ported (lock, wallpaper selector, ...), and stops
+--     features codenamemeep has not ported (wallpaper selector, ...), and stops
 --     on its own once a later module registers the shortcut.
 --   * Super+I opens the codenamemeep Settings window; brightness keys use
 --     `codenamemeep brightness ...`; Ctrl+Super+R restarts codenamemeep.
@@ -36,8 +36,9 @@
 --     `qs ... ipc call cliphistService update`. `cliphist store` has already run
 --     by then, so with qs gone that call just fails; history keeps working.
 --   * hypridle's lock_cmd tries `quickshell:lock`, then hyprlock if no qs runs.
---     codenamemeep does not register `lock` (no lock screen ported), so
---     hyprlock keeps locking.
+--     codenamemeep registers `lock`, so that reaches its lock screen. The same
+--     lock_cmd still starts hyprlock beside it if installed; whichever locks
+--     first wins. `codenamemeep lock` as lock_cmd avoids the race.
 
 local CNM = "codenamemeep" -- or the full path, e.g. ~/Documents/codenamemeep/build/codenamemeep
 
@@ -163,7 +164,7 @@ hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, su
 --   sessionToggle                 ported   Ctrl+Alt+Del (wlogout while codenamemeep is not running)
 --   sessionOpen                   ported
 --   sessionClose                  ported
---   lock                          not planned  hypridle and Super+L fall back to hyprlock
+--   lock                          ported   the lock screen (`codenamemeep lock`)
 --   lockFocus                     not planned
 --   cheatsheetToggle              ported   Super+/ (keybinds page; no periodic table)
 --   cheatsheetOpen                ported

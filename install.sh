@@ -14,7 +14,7 @@
 #   ./install.sh --download      also yes to downloads (fonts, matugen binary,
 #                                Python venv, Real-ESRGAN); sudo still asks
 #   ./install.sh --skip=LIST     skip steps: packages,network,fonts,cursor,venv,
-#                                esrgan,build,colors,theming,hypr,eza (comma
+#                                esrgan,build,colors,theming,hypr,lock,eza (comma
 #                                separated)
 #   ./install.sh --prefix DIR    install somewhere else than ~/.local
 set -euo pipefail
@@ -171,6 +171,7 @@ DEPS=(
     "hyprsunset|cmd:hyprsunset|gui-apps/hyprsunset|hyprsunset"
     "hyprpicker|cmd:hyprpicker|gui-apps/hyprpicker|hyprpicker"
     "hypridle|cmd:hypridle|gui-apps/hypridle|hypridle"
+    "pam (the lock screen)|file:/usr/include/security/pam_appl.h|sys-libs/pam|pam"
     "grim|cmd:grim|gui-apps/grim|grim"
     "slurp|cmd:slurp|gui-apps/slurp|slurp"
     "imagemagick|cmd:magick|media-gfx/imagemagick|imagemagick"
@@ -817,6 +818,28 @@ else
         install_own_config
         backup "$MAIN"
         [ "$DRY" = 1 ] || printf '\nrequire("codenamemeep")  -- added by codenamemeep install.sh\n' >>"$MAIN"
+    fi
+fi
+
+# ------------------------------------------------------------ lock screen
+# The lock screen is `codenamemeep lock`. hypridle runs it after 5 idle minutes,
+# before suspending and for `loginctl lock-session`.
+bold "Lock screen (idle and suspend)"
+IDLE="$HYPR/hypridle.conf"
+if skipped lock; then
+    info "skipped (--skip=lock)"
+elif grep -q 'require("hyprland.lib")' "$MAIN" 2>/dev/null; then
+    info "the ii rice's hypridle.conf is in use: its lock shortcut now reaches codenamemeep"
+elif [ -f "$IDLE" ] && grep -q 'codenamemeep lock' "$IDLE"; then
+    info "ok: $IDLE"
+elif [ ! -e "$IDLE" ] || ask "Replace $IDLE with codenamemeep's (backup kept)?"; then
+    backup "$IDLE"
+    run mkdir -p "$HYPR"
+    run cp -- "$SRC/data/hypr/hypridle.conf" "$IDLE"
+    info "wrote $IDLE"
+    if [ "$DRY" = 0 ] && command -v hypridle >/dev/null && [ -n "${WAYLAND_DISPLAY:-}" ] &&
+       ! pgrep -x hypridle >/dev/null && ask "Start hypridle now?"; then
+        setsid -f hypridle >/dev/null 2>&1
     fi
 fi
 

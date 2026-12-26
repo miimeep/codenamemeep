@@ -45,7 +45,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 42);
+    CHECK(table.size() == 43);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -83,13 +83,15 @@ void testTable() {
     CHECK(findShortcut("overviewClipboardToggle")->action == ShortcutAction::ClipboardToggle);
     CHECK(findShortcut("overviewEmojiToggle")->action == ShortcutAction::EmojiToggle);
 
+    CHECK(command("lock", true) == "lock");
+
     // Never registered: features not ported, or kept on their fallback.
     CHECK(command("regionScreenshot", true) == "region screenshot");
     CHECK(command("regionSearch", true) == "region search");
     CHECK(command("regionOcr", true) == "region ocr");
     CHECK(command("regionRecord", true) == "region record");
     CHECK(command("regionRecordWithSound", true) == "region recordWithSound");
-    for (const char* name : {"lock", "lockFocus", "screenTranslate", "osdTrigger"}) {
+    for (const char* name : {"lockFocus", "screenTranslate", "osdTrigger"}) {
         CHECK(findShortcut(name) == nullptr);
     }
 }
@@ -98,7 +100,7 @@ void testParseAndPlan() {
     const std::string reply = R"([
 { "name": "quickshell:barToggle", "description": "Toggles bar on press" },
 { "name": "com.discord.libdiscord:toggleMute", "description": "" },
-{ "name": "quickshell:lock", "description": "Locks the screen" }
+{ "name": "quickshell:lockFocus", "description": "Re-focuses the lock screen" }
 ])";
     const auto taken = parseGlobalShortcutsJson(reply);
     CHECK(taken.has_value());

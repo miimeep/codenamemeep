@@ -451,6 +451,19 @@ Polygon build(MaterialShapeKind kind) {
             return fromVertices({{0.5, 0.5}, {-0.5, 0.5}, {-0.5, -0.5}, {0.5, -0.5}}, std::vector<Rounding>(4, r30), {0, 0})
                 .normalized();
         }
+        case MaterialShapeKind::Arrow:
+            return customPolygon({{{1.225, 1.060}, {0.211, 0}},
+                                  {{0.500, 0.892}, {0.313, 0}},
+                                  {{-0.216, 1.050}, {0.207, 0}},
+                                  {{0.499, -0.160}, {0.215, 1.0}}},
+                                 1)
+                .normalized();
+        case MaterialShapeKind::Diamond:
+            return customPolygon({{{0.500, 1.096}, {0.151, 0.524}}, {{0.040, 0.500}, {0.159, 0}}}, 2).normalized();
+        case MaterialShapeKind::ClamShell:
+            return customPolygon({{{0.829, 0.841}, {0.159, 0}}, {{0.171, 0.841}, {0.159, 0}}, {{-0.020, 0.500}, {0.140, 0}}},
+                                 2)
+                .normalized();
         case MaterialShapeKind::Circle:
             return circle(10).transformed(rotation(45)).normalized();
     }

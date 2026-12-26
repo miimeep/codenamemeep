@@ -40,6 +40,7 @@ const std::vector<ShortcutSpec>& portedShortcuts() {
         {"cheatsheetToggle", "Toggles cheatsheet on press", A::Command, "cheatsheet toggle", nullptr},
         {"cheatsheetOpen", "Opens cheatsheet on press", A::Command, "cheatsheet open", nullptr},
         {"cheatsheetClose", "Closes cheatsheet on press", A::Command, "cheatsheet close", nullptr},
+        {"lock", "Locks the screen", A::Command, "lock", nullptr},
         {"sessionToggle", "Toggles session screen on press", A::Command, "session toggle", nullptr},
         {"sessionOpen", "Opens session screen on press", A::Command, "session open", nullptr},
         {"sessionClose", "Closes session screen on press", A::Command, "session close", nullptr},

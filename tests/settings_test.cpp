@@ -489,8 +489,8 @@ void testInterfacePage() {
         page->release(zoom->control.right() - 5, zoom->control.cy(), kSettingsLeftButton);
         CHECK(near(e.config.getDouble("overview.scale"), 0.19));
     }
-    // No option of the rice's Quickshell lock screen is left (codenamemeep locks with Hyprlock).
-    CHECK(!findItem(items, "lock.useHyprlock") && !findItem(items, "lock.blur.extraZoom"));
+    // InterfaceConfig's Lock screen section.
+    CHECK(findItem(items, "lock.useHyprlock") && findItem(items, "lock.blur.extraZoom"));
     const FormItem* osd = findItem(items, "osd.timeout");
     for (int i = 0; i < 3; ++i) {
         page->press(osd->control.x + 5, osd->control.cy(), kSettingsLeftButton);

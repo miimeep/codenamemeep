@@ -2714,6 +2714,16 @@ periodic table. Each can become a module on request.
       and popup fades, the media wave and the recording border's breathing.
       Spinners and progress bars keep moving.
 
+38. **Lock screen.** Done. end-4's `modules/ii/lock` (LockSurface, PasswordChars,
+    LockContext) with Background.qml's locked wallpaper and clock, on
+    ext-session-lock-v1. `codenamemeep lock` is a process of its own (src/lock/):
+    a shell crash or update cannot touch a locked session, a parent restarts
+    the screen if it dies, and PAM runs in a helper that gets the password over
+    a pipe; only its exit 0 unlocks. PAM service: /etc/pam.d/codenamemeep,
+    else hyprlock's, else `login`. Not ported: the windows sliding away before
+    locking (locking is immediate), button ripples, the Fcitx tray icon.
+    Unlike the QML, the 10 s password clear leaves the fingerprint reader on.
+
 ## Super key and the launcher (diagnosis, before Module 20)
 
 Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:

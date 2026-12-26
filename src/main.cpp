@@ -77,6 +77,8 @@
 #include "bar/hoverpopup.h"
 #include "osk/osk.h"
 #include "session/session.h"
+#include "lock/auth.h"
+#include "lock/locker.h"
 #include "cheatsheet/cheatsheet.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "rightbar/toggleservice.h"
@@ -2897,7 +2899,7 @@ void closeAllWindows(App& app) {
 
 void runSessionAction(App& app, SessionAction action) {
     switch (action) {
-    case SessionAction::Lock: spawnDetached({"loginctl", "lock-session"}); break;
+    case SessionAction::Lock: spawnDetached({selfExecutable(), kLockArg}); break;
     case SessionAction::Sleep: spawnDetached({"bash", "-c", "systemctl suspend || loginctl suspend"}); break;
     case SessionAction::Logout:
         closeAllWindows(app);
@@ -7679,7 +7681,7 @@ std::unique_ptr<StartMenuView> makeStartMenu(App& app, const Output& output) {
         configChanged(app);
     };
     env.close = [&app] { app.searchOpen = false; ++app.redrawSerial; };
-    env.lock = [] { spawnDetached({"loginctl", "lock-session"}); };
+    env.lock = [] { spawnDetached({selfExecutable(), kLockArg}); };
     env.suspend = [] { spawnDetached({"bash", "-c", "systemctl suspend || loginctl suspend"}); };
     env.poweroff = [] { spawnDetached({"bash", "-c", "systemctl poweroff || loginctl poweroff"}); };
     env.reboot = [] { spawnDetached({"bash", "-c", "systemctl reboot || loginctl reboot"}); };
@@ -8625,6 +8627,11 @@ std::string handleCommand(App& app, const std::string& command) {
         app.cheatsheetOpen = command == "cheatsheet toggle" ? !app.cheatsheetOpen : command == "cheatsheet open";
         return "ok\n";
     }
+    // LockScreen.qml IpcHandler { target: "lock" }; the `lock` shortcut.
+    if (command == "lock") {
+        spawnDetached({selfExecutable(), kLockArg});
+        return "ok\n";
+    }
     // SessionScreen.qml IpcHandler { target: "session" }.
     if (command == "session toggle" || command == "session open" || command == "session close") {
         app.sessionOpen = command == "session toggle" ? !app.sessionOpen : command == "session open";
@@ -9092,6 +9099,7 @@ void printUsage() {
         "  codenamemeep version            print the version\n"
         "  codenamemeep quit               stop the running daemon\n"
         "  codenamemeep restart            stop it and start the installed binary again\n"
+        "  codenamemeep lock               lock the screen\n"
         "  codenamemeep foundation-check   load config/state/theme/i18n and report\n"
         "  codenamemeep help               this help\n"
         "\n"
@@ -9202,6 +9210,9 @@ int msUntil(Clock::time_point now, Clock::time_point when) {
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], kDecodeWallpaperArg) == 0) return decodeWallpaperMain(argc, argv);
     if (argc > 1 && std::strcmp(argv[1], kDecodeCoverArg) == 0) return decodeCoverMain(argc, argv);
+    if (argc > 1 && std::strcmp(argv[1], kLockAuthArg) == 0) return lockAuthMain(argc, argv);
+    // Not an IPC command: the lock screen works with the daemon down.
+    if (argc > 1 && std::strcmp(argv[1], kLockArg) == 0) return lockMain();
     if (argc > 1) return clientMain(argc, argv);
     if (alreadyRunning()) {
         std::puts("codenamemeep is already running");
@@ -9288,6 +9299,10 @@ int main(int argc, char** argv) {
     startNotifications(app);
     startTray(app);
     syncBars(app);
+    // LockScreen.qml launchOnStartup: with the session, not on a restart.
+    if (app.config.getBool("lock.launchOnStartup", false) && app.persistent.isNewHyprlandInstance()) {
+        spawnDetached({selfExecutable(), kLockArg});
+    }
 
     watchFiles(app);
 
