@@ -10,6 +10,7 @@
 #include <regex>
 #include <sstream>
 
+#include "services/http.h"
 #include "services/previews.h"
 #include "ui/paint.h"
 
@@ -254,11 +255,6 @@ std::string animeUrlDomain(const std::string& url) {
     if (std::regex_search(url, match, kDomain)) return match[1].str();
     return "null";  // `${null}`
 }
-
-namespace {
-// A booru reply is untrusted: no options, file:// or custom schemes.
-bool isWebUrl(const std::string& url) { return url.starts_with("https://") || url.starts_with("http://"); }
-}  // namespace
 
 std::string animeFileLink(const std::string& fileUrl) {
     if (fileUrl.find("gelbooru.com") == std::string::npos) return fileUrl;
@@ -1401,7 +1397,7 @@ void AnimeTab::openLink(size_t response, double x, double y) {
     if (!inside) return;
     for (const AnimeMarkdownLink& link : hit->block.links) {
         if (index >= link.start && index < link.end) {
-            host_.spawn({"xdg-open", link.url});  // Qt.openUrlExternally
+            if (isWebUrl(link.url)) host_.spawn({"xdg-open", link.url});  // Qt.openUrlExternally
             host_.closeSidebar();
             return;
         }

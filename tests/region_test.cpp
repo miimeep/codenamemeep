@@ -85,8 +85,11 @@ void testCommands() {
     CHECK(ocr == "magick /tmp/x/image-DP-1 -crop 3x4+1+2 +repage '/tmp/x/image-DP-1' && tesseract '/tmp/x/image-DP-1' "
                  "stdout -l $(tesseract --list-langs | awk 'NR>1{print $1}' | tr '\\n' '+' | sed 's/\\+$/\\n/') | "
                  "wl-copy && rm '/tmp/x/image-DP-1'");
-    const std::string search = snipCommand(1, 2, 3, 4, p, SnipAction::Search, c, "")[2];
-    CHECK(search.find("xdg-open \"https://lens.google.com/uploadbyurl?url=$url\"") != std::string::npos);
+    const auto searchCmd = snipCommand(1, 2, 3, 4, p, SnipAction::Search, c, "");
+    const std::string search = searchCmd[2];
+    CHECK(search.find("xdg-open \"$1$url\"") != std::string::npos);
+    // The configured engine is an argument, never script text.
+    CHECK(searchCmd.size() == 5 && searchCmd[4] == c.imageSearchBase && search.find("lens.google") == std::string::npos);
     CHECK(search.find("litterbox.catbox.moe") != std::string::npos);
     c.savePath = "/home/u/Pictures";
     const std::string saved = snipCommand(0, 0, 5, 5, p, SnipAction::Copy, c, "")[2];

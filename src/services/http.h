@@ -28,6 +28,10 @@ HttpResult parseCurlOutput(std::string output);
 // (spaces, quotes, non-ASCII, ...) and stray '%' signs, keep everything else.
 std::string tolerantUrl(const std::string& url);
 
+// Starts with http:// or https://. For links from outside before xdg-open and
+// friends; spaces are fine, curl and the browser take them.
+bool isWebUrl(const std::string& url);
+
 class HttpFetch {
 public:
     // Upper bound on a response body; larger responses fail.

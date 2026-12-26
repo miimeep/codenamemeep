@@ -38,7 +38,7 @@ case "${ext,,}" in jpg|jpeg|png|webp|gif|avif) ;; *) echo "unexpected file type"
 downloadPath="$PICTURES_DIR/Wallpapers/random_wallpaper.$ext"
 illogicalImpulseConfigPath="${XDG_CONFIG_HOME:-$HOME/.config}/codenamemeep/config.json"
 [ -f "$illogicalImpulseConfigPath" ] || illogicalImpulseConfigPath="$HOME/.config/illogical-impulse/config.json"
-currentWallpaperPath=$(jq -r '.background.wallpaperPath' $illogicalImpulseConfigPath)
+currentWallpaperPath=$(jq -r '.background.wallpaperPath' "$illogicalImpulseConfigPath")
 if [ "$downloadPath" == "$currentWallpaperPath" ]; then
     downloadPath="$PICTURES_DIR/Wallpapers/random_wallpaper-1.$ext"
 fi

@@ -297,10 +297,10 @@ std::vector<std::string> snipCommand(double x, double y, double width, double he
         case SnipAction::Edit: return {"bash", "-c", cropToStdout + " | " + annotate + " && " + cleanup};
         case SnipAction::Search:
             return {"bash", "-c",
-                    cropInPlace + " && url=$(" + upload + ") && [ -n \"$url\" ] && xdg-open \"" +
-                        config.imageSearchBase +
-                        "$url\" || notify-send -a 'Google Lens' 'Image search' 'Upload failed, no image URL "
-                        "returned'; " + cleanup};
+                    cropInPlace + " && url=$(" + upload + ") && [ -n \"$url\" ] && xdg-open \"$1$url\""
+                        " || notify-send -a 'Google Lens' 'Image search' 'Upload failed, no image URL returned'; " +
+                        cleanup,
+                    "bash", config.imageSearchBase};  // $1: config text is never part of the script
         case SnipAction::CharRecognition:
             return {"bash", "-c",
                     cropInPlace + " && tesseract " + file +

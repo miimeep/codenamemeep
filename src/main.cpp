@@ -84,6 +84,7 @@
 #include "rightbar/toggleservice.h"
 #include "osd/osd.h"
 #include "services/dbus.h"
+#include "services/http.h"
 #include "services/idle.h"
 #include "services/mpris.h"
 #include "services/notifications.h"
@@ -4022,7 +4023,10 @@ NotificationPopup::Env notificationPopupEnv(App& app) {
     env.iconStyle = [&app] { return app.notificationIcons ? app.notificationIcons->svgStyle() : std::string{}; };
     env.iconCache = app.paths.cacheHome / "codenamemeep" / "icons";
     env.imageDir = app.paths.notificationImagesDir();
-    env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
+    // Any app can post a notification: web pages and local files only.
+    env.openUrl = [](const std::string& url) {
+        if (isWebUrl(url) || url.starts_with("file://")) spawnDetached({"xdg-open", url});
+    };
     env.copyText = [](const std::string& text) { spawnDetached({"wl-copy", "--", text}); };
     return env;
 }
@@ -5488,7 +5492,9 @@ SongRec& songRec(App& app) {
     if (!app.songRec) {
         SongRec::Env env;
         env.spawn = [](const std::vector<std::string>& argv) { spawnDetached(argv); };
-        env.openUrl = [](const std::string& url) { spawnDetached({"xdg-open", url}); };
+        env.openUrl = [](const std::string& url) {  // the URL is the recognition reply's
+            if (isWebUrl(url)) spawnDetached({"xdg-open", url});
+        };
         env.tr = [&app](const char* text) { return app.translation.tr(text); };
         app.songRec = std::make_unique<SongRec>(riceShellDir(app) / "scripts", std::move(env));
     }

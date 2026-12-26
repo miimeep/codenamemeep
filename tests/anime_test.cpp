@@ -12,6 +12,7 @@
 #include <string>
 
 #include "services/booru.h"
+#include "services/http.h"
 #include "services/previews.h"
 #include "sidebar/anime.h"
 #include "ui/image.h"
@@ -224,6 +225,8 @@ void testShapesAndImages() {
     store.dropDecoded();
     CHECK(store.decodedCount() == 0 && store.decodedBytes() == 0);
     CHECK(store.bitmap("missing.png", 20, 20) == nullptr);
+    CHECK(isWebUrl("https://e.org/a b.png") && isWebUrl("http://e.org/a"));
+    CHECK(!isWebUrl("file:///etc/passwd") && !isWebUrl("-K/tmp/x") && !isWebUrl("javascript:alert(1)"));
     const auto argv = previewCurlArgv("https://img3.gelbooru.com/a b.jpg", "https://gelbooru.com", "", "/tmp/x");
     CHECK(argv.back() == "https://img3.gelbooru.com/a%20b.jpg");
     CHECK(std::find(argv.begin(), argv.end(), "Referer: https://gelbooru.com") != argv.end());

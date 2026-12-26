@@ -47,6 +47,8 @@ std::string tolerantUrl(const std::string& url) {
     return out;
 }
 
+bool isWebUrl(const std::string& url) { return url.starts_with("https://") || url.starts_with("http://"); }
+
 bool HttpFetch::start(const std::string& url, const std::string& userAgent) {
     abort();
     output_.clear();
