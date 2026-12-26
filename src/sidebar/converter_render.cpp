@@ -33,11 +33,21 @@ void ConverterTab::draw(cairo_t* cr, Clock::time_point now) {
     const Color line = env_.theme.color("colOutlineVariant");
     for (const Rect& r : l.lines) fillRounded(cr, r, 0, line);
     fx_.begin(now);
-    drawAudio(cr, l);
+    const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
+    for (size_t i = 0; i < 2; ++i) {
+        drawGroupButton(cr, env_.theme, fx_, fxKey(2, i), l.subTabs[i], static_cast<size_t>(subTab_) == i,
+                        hover.kind == HitKind::SubTab && hover.index == i,
+                        pressed_.kind == HitKind::SubTab && pressed_.index == i);
+    }
+    if (subTab_ == SubTab::Audio) drawAudio(cr, l);
     fx_.end();
-    image_->draw(cr, now);
+    if (subTab_ == SubTab::Images) {
+        image_->draw(cr, now);
+        image_->drawPopup(cr);  // ends the view's effects frame
+    }
+    editor_->draw(cr, now);
     video_->draw(cr, now);
-    image_->drawPopup(cr);
+    editor_->drawPopup(cr);
     cairo_restore(cr);
 }
 

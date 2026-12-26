@@ -2733,6 +2733,12 @@ periodic table. Each can become a module on request.
     click only closes while nothing is drawn. Its OCR, Lens and QR buttons are
     not ported.
 
+40. **Converter page rearranged.** Done. Top: Convert, with Images (default)
+    and Audio sub-tabs; middle: Upscale and Resize; bottom: video. Differs
+    from the QML's audio / image / video slots. Upscale/Resize have their own
+    ImageConverterService, so their mode and queue are apart from the
+    converter's. The sub-tab is remembered while the daemon runs.
+
 ## Super key and the launcher (diagnosis, before Module 20)
 
 Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:

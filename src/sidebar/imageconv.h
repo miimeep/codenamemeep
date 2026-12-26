@@ -46,7 +46,7 @@ struct ImageConvLayout {
     double contentHeight = 0;
     Rect column;             // the ColumnLayout
     Rect formatLabel;
-    GroupButtonGeometry modes[3];  // Convert, Upscale, Resize
+    GroupButtonGeometry modes[3];  // by Mode; only the editor lays out Upscale and Resize
 
     // Convert mode.
     bool convert = false;
@@ -94,6 +94,9 @@ public:
         const Theme& theme;
         const TextMeasurer& measurer;
         ImageConverterService& service;
+        // Upscale and Resize, with their mode buttons; otherwise the plain
+        // converter (no buttons).
+        bool editor = false;
     };
 
     enum class HitKind {

@@ -155,8 +155,19 @@ void testLayout() {
     AudioConverterService audio;
     ImageConverterService image("/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models");
     VideoCompressorService video;
-    ConverterTab tab({theme, measurer, audio, image, video}, {});
+    ImageConverterService editor("/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models");
+    ConverterTab tab({theme, measurer, audio, image, video, editor}, {});
     tab.setPage({15, 67, 425, 958}, 1);
+    // Convert is on top, on its Images sub-tab; audio is one click away.
+    CHECK(tab.subTab() == ConverterTab::SubTab::Images);
+    const ConverterLayout first = tab.layout();
+    CHECK(tab.hitTest(first.buttons[0].rect.cx(), first.buttons[0].rect.cy()).kind == ConverterTab::HitKind::None);
+    CHECK(same(first.subTabs[0].rect, 27, 75, 200, 33));
+    CHECK(same(first.subTabs[1].rect, 229, 75, 199, 33));
+    CHECK(same(first.convert, 19, 108, 417, 274));
+    tab.pointerButton(first.subTabs[1].rect.cx(), first.subTabs[1].rect.cy(), BTN_LEFT, true);
+    tab.pointerButton(first.subTabs[1].rect.cx(), first.subTabs[1].rect.cy(), BTN_LEFT, false);
+    CHECK(tab.subTab() == ConverterTab::SubTab::Audio);
     const ConverterLayout l = tab.layout();
     // Page-relative numbers from the QML item tree, shifted by the page origin.
     CHECK(same(l.slots[0], 19, 71, 417, 311));
@@ -164,22 +175,22 @@ void testLayout() {
     CHECK(same(l.slots[1], 19, 391, 417, 310));
     CHECK(same(l.lines[1], 19, 705, 417, 1));
     CHECK(same(l.slots[2], 19, 710, 417, 311));
-    CHECK(same(l.formatLabel, 23, 78, 409, 15));
-    CHECK(same(l.dropZone, 23, 123, 409, 100));
-    CHECK(same(l.convertLabel, 23, 254, 77, 19));
-    CHECK(same(l.flow, 23, 297, 409, 68));
+    CHECK(same(l.formatLabel, 23, 114, 409, 15));
+    CHECK(same(l.dropZone, 23, 148, 409, 100));
+    CHECK(same(l.convertLabel, 23, 268, 77, 19));
+    CHECK(same(l.flow, 23, 304, 409, 68));
     const double widths[] = {78, 83, 84, 79, 78, 87};
     CHECK(l.buttons.size() == 6);
     for (size_t i = 0; i < l.buttons.size() && i < 6; ++i) CHECK(l.buttons[i].rect.w == widths[i]);
-    CHECK(same(l.buttons[0].rect, 23, 297, 78, 33));
-    CHECK(same(l.buttons[1].rect, 103, 297, 83, 33));
-    CHECK(same(l.buttons[4].rect, 23, 332, 78, 33));
+    CHECK(same(l.buttons[0].rect, 23, 304, 78, 33));
+    CHECK(same(l.buttons[1].rect, 103, 304, 83, 33));
+    CHECK(same(l.buttons[4].rect, 23, 339, 78, 33));
     CHECK(l.buttons[0].leftmost && !l.buttons[0].rightmost);
     CHECK(l.buttons[3].rightmost && l.buttons[4].leftmost && l.buttons[5].rightmost);
     CHECK(!l.buttons[1].leftmost && !l.buttons[1].rightmost);
     CHECK(l.buttons[0].iconBox.x == 23 + 13);  // QML: symbol at 21 for a button at 8
     CHECK(l.buttons[0].textBox.x == 23 + 36);  // QML: text at 44
-    CHECK(same(l.dropIcon, 23 + 189, 123 + 16, l.dropIcon.w, l.dropIcon.h));
+    CHECK(same(l.dropIcon, 23 + 189, 148 + 16, l.dropIcon.w, l.dropIcon.h));
 
     // Clicking the OGG button selects it; a press that leaves does not.
     const Rect ogg = l.buttons[1].rect;
@@ -215,7 +226,7 @@ void testLayout() {
     tab.setPage({15, 67, 425, 957}, 1);
     CHECK(tab.layout().slots[0].h == 310);
     tab.setPage({15, 67, 425, 1000}, 1);
-    CHECK(tab.layout().slots[0].h == 325 && tab.layout().formatLabel.y == 67 + 12);
+    CHECK(tab.layout().slots[0].h == 325 && tab.layout().formatLabel.y == 67 + 47);
 }
 
 // Drives a ChildProcess through poll() until it finishes (or 5 s pass).

@@ -795,6 +795,8 @@ struct App {
     // The tabs' scroll positions while the sidebar is closed (the tabs are not).
     std::optional<AnimeScroll> animeScroll;
     double converterScroll = 0;
+    double editorScroll = 0;
+    ConverterTab::SubTab converterSubTab = ConverterTab::SubTab::Images;
     bool cursorRestorePending = false;
     Clock::time_point cursorRestoreAt{};
     int cursorRestoreX = 0;
@@ -841,6 +843,8 @@ struct App {
     // exists only while the window does and the tab has been shown.
     std::unique_ptr<AudioConverterService> audioConverter;
     std::unique_ptr<ImageConverterService> imageConverter;  // Module 7, same lifetime rule
+    std::unique_ptr<ImageConverterService> imageEditor;     // Upscale/Resize, with its own queue
+    bool imageIpcEditor = false;                            // `imgconv mode` picked Upscale/Resize
     std::unique_ptr<VideoCompressorService> videoCompressor;  // Module 8, same lifetime rule
     std::unique_ptr<ConverterTab> converter;
 
@@ -1742,6 +1746,16 @@ ImageConverterService& imageConverterService(App& app) {
     return *app.imageConverter;
 }
 
+ImageConverterService& imageEditorService(App& app) {
+    if (!app.imageEditor) {
+        const Paths::RealEsrgan esrgan = app.paths.findRealEsrgan();
+        app.imageEditor = std::make_unique<ImageConverterService>(esrgan.binary.string(), esrgan.models.string());
+        app.imageEditor->onChanged = [&app] { markSidebarRedraw(app); };
+        app.imageEditor->setMode(ImageConverterService::Mode::Upscale);
+    }
+    return *app.imageEditor;
+}
+
 // VideoCompressor.qml: no probes until a file is dropped.
 VideoCompressorService& videoCompressorService(App& app) {
     if (!app.videoCompressor) {
@@ -1764,11 +1778,13 @@ void syncEditingCustomSize(App& app) {
 ConverterTab& ensureConverterTab(App& app) {
     if (!app.converter) {
         ConverterTab::Env env{app.theme, app.renderer->textMeasurer(), audioConverterService(app),
-                              imageConverterService(app), videoCompressorService(app)};
+                              imageConverterService(app), videoCompressorService(app), imageEditorService(app)};
         ConverterTab::Host host;
         host.redraw = [&app] { markSidebarRedraw(app); };
         app.converter = std::make_unique<ConverterTab>(env, std::move(host));
+        app.converter->setSubTab(app.converterSubTab);
         app.converter->image().restoreContentY(app.converterScroll);
+        app.converter->editor().restoreContentY(app.editorScroll);
     }
     return *app.converter;
 }
@@ -1822,7 +1838,11 @@ void createSidebarLeft(App& app) {
 void destroySidebarLeft(App& app) {
     if (!app.sidebarLeft) return;
     if (app.anime) app.animeScroll = app.anime->scrollState();
-    if (app.converter) app.converterScroll = app.converter->image().contentY();
+    if (app.converter) {
+        app.converterSubTab = app.converter->subTab();
+        app.converterScroll = app.converter->image().contentY();
+        app.editorScroll = app.converter->editor().contentY();
+    }
     // Page first: it drops its decoded previews; the store then stops downloads.
     app.anime.reset();
     app.converter.reset();  // conversions keep running in app.audioConverter
@@ -7051,7 +7071,10 @@ void finishDrop(Seat& seat, bool deliver) {
         App& app = *seat.app;
         const std::vector<std::string> urls = parseUriList(seat.dropBuffer);
         if (app.converter) app.converter->drop(urls);
-        else if (urls.empty()) audioConverterService(app).dropFailed();
+        else if (app.converterSubTab == ConverterTab::SubTab::Images) {
+            if (urls.empty()) imageConverterService(app).dropFailed();
+            else imageConverterService(app).enqueueUrls(urls);
+        } else if (urls.empty()) audioConverterService(app).dropFailed();
         else audioConverterService(app).enqueueUrls(urls);
     }
     seat.dropBuffer.clear();
@@ -8351,15 +8374,24 @@ void watchFiles(App& app) {
 // cancel | upscale | upscale-cancel | lock | x N | y N | commit x|y | model V |
 // scale N | uformat V | tta 0|1 | delay N | popup N | focus x|y|-
 std::string imageConverterCommand(App& app, const std::string& args) {
-    ImageConverterService& s = imageConverterService(app);
     std::istringstream in(args);
     std::string verb;
     in >> verb;
     std::string arg;
     std::getline(in >> std::ws, arg);
+    // The Images converter, or the Upscale/Resize editor: by the verb, and for
+    // the shared ones (state, drop, dialog) by the last `mode`.
+    if (verb == "mode") app.imageIpcEditor = arg == "upscale" || arg == "resize";
+    bool editor = app.imageIpcEditor;
+    for (const char* v : {"resize", "cancel", "upscale", "upscale-cancel", "lock", "x", "y", "commit", "model", "scale",
+                          "uformat", "tta", "popup", "focus"}) {
+        if (verb == v) editor = true;
+    }
+    if (verb == "format" || verb == "delay") editor = false;
+    ImageConverterService& s = editor ? imageEditorService(app) : imageConverterService(app);
     using Mode = ImageConverterService::Mode;
     if (verb.empty() || verb == "state") {
-        if (app.converter) return app.converter->image().summary();
+        if (app.converter) return (editor ? app.converter->editor() : app.converter->image()).summary();
         return "page=closed\n";
     }
     if (verb == "mode") s.setMode(arg == "upscale" ? Mode::Upscale : arg == "resize" ? Mode::Resize : Mode::Convert);
@@ -8382,8 +8414,8 @@ std::string imageConverterCommand(App& app, const std::string& args) {
     else if (verb == "uformat") s.setUpscaleFormat(arg);
     else if (verb == "tta") s.setUpscaleTta(arg == "1");
     else if (verb == "delay") s.moveDelaySlider(std::atof(arg.c_str()));
-    else if (verb == "popup" && app.converter) app.converter->image().openPopup(std::atoi(arg.c_str()));
-    else if (verb == "focus" && app.converter) app.converter->image().focusField(arg == "x" ? 'x' : arg == "y" ? 'y' : 0);
+    else if (verb == "popup" && app.converter) app.converter->editor().openPopup(std::atoi(arg.c_str()));
+    else if (verb == "focus" && app.converter) app.converter->editor().focusField(arg == "x" ? 'x' : arg == "y" ? 'y' : 0);
     else return "error: unknown imgconv command\n";
     markSidebarRedraw(app);
     return "ok\n";
@@ -9028,6 +9060,12 @@ std::string handleCommand(App& app, const std::string& command) {
         audioConverterService(app).enqueueUrls(urls);
         return "ok\n";
     }
+    if (command == "converter tab images" || command == "converter tab audio") {
+        app.converterSubTab = command.back() == 'o' ? ConverterTab::SubTab::Audio : ConverterTab::SubTab::Images;
+        if (app.converter) app.converter->setSubTab(app.converterSubTab);
+        markSidebarRedraw(app);
+        return "ok\n";
+    }
     if (command == "converter dialog") {
         audioConverterService(app).openFileDialog();
         return "ok\n";
@@ -9145,7 +9183,7 @@ void printUsage() {
         "  bar state | bar toggle | bar open | bar close | bar superdown | bar superup\n"
         "  sidebarLeft state | sidebarLeft toggle | sidebarLeft open | sidebarLeft close | sidebarLeft detach\n"
         "  booru state | booru input TEXT | booru tags QUERY | booru suggestions\n"
-        "  converter state | converter format F | converter drop URL... | converter dialog\n"
+        "  converter state | converter format F | converter drop URL... | converter dialog | converter tab images|audio\n"
         "  imgconv state | imgconv mode M | imgconv drop URL... | imgconv ... (see source)\n"
         "  vidconv state | vidconv drop URL... | vidconv dialog | vidconv preset P | vidconv slider POS\n"
         "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n"
@@ -9401,13 +9439,15 @@ int main(int argc, char** argv) {
         }
         if (app.audioConverter) app.audioConverter->tick(now);
         if (app.imageConverter) app.imageConverter->tick(now);
+        if (app.imageEditor) app.imageEditor->tick(now);
         if (app.videoCompressor) app.videoCompressor->tick(now);
         if (app.converter) app.converter->tick(now);
         syncEditingCustomSize(app);
-        if (app.audioConverter || app.imageConverter || app.videoCompressor) {
+        if (app.audioConverter || app.imageConverter || app.imageEditor || app.videoCompressor) {
             // Converter.fileDialogActive: the focus grab is released while it is open.
             const bool dialog = (app.audioConverter && app.audioConverter->fileDialogActive()) ||
                                 (app.imageConverter && app.imageConverter->fileDialogActive()) ||
+                                (app.imageEditor && app.imageEditor->fileDialogActive()) ||
                                 (app.videoCompressor && app.videoCompressor->fileDialogActive());
             if (dialog != app.sidebarLeftState.fileDialogActive) {
                 app.sidebarLeftState.fileDialogActive = dialog;
@@ -9586,6 +9626,7 @@ int main(int argc, char** argv) {
         if (app.anime) consider(app.anime->timeoutMs(now));
         if (app.audioConverter) consider(app.audioConverter->timeoutMs(now));
         if (app.imageConverter) consider(app.imageConverter->timeoutMs(now));
+        if (app.imageEditor) consider(app.imageEditor->timeoutMs(now));
         if (app.videoCompressor) consider(app.videoCompressor->timeoutMs(now));
         if (app.converter) consider(app.converter->timeoutMs(now));
         consider(app.overlay->timeoutMs(now));
@@ -9617,6 +9658,8 @@ int main(int argc, char** argv) {
         if (app.imageConverter) app.imageConverter->appendPollFds(fds);
         const size_t videoFds = fds.size();
         if (app.videoCompressor) app.videoCompressor->appendPollFds(fds);
+        const size_t editorFds = fds.size();
+        if (app.imageEditor) app.imageEditor->appendPollFds(fds);
         const size_t pageFds = fds.size();
         if (app.converter) app.converter->appendPollFds(fds);
         const size_t overlayFds = fds.size();
@@ -9775,6 +9818,7 @@ int main(int argc, char** argv) {
         }
         if (app.audioConverter) app.audioConverter->dispatch(fds, converterFds);
         if (app.imageConverter) app.imageConverter->dispatch(fds, imageFds);
+        if (app.imageEditor) app.imageEditor->dispatch(fds, editorFds);
         if (app.videoCompressor) app.videoCompressor->dispatch(fds, videoFds);
         if (app.converter) app.converter->dispatch(fds, pageFds);
         app.overlay->dispatch(fds, overlayFds);
@@ -9832,6 +9876,7 @@ int main(int argc, char** argv) {
     app.converter.reset();
     app.audioConverter.reset();  // terminates a running conversion's process group
     app.imageConverter.reset();
+    app.imageEditor.reset();
     app.videoCompressor.reset();  // ends a running encode's process group
     app.pactlSubscribe.stop();
 

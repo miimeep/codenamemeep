@@ -1,6 +1,7 @@
-// Converter.qml (the second sidebarLeft page): the AudioConverter.qml slot,
-// the ImageConverter.qml slot (sidebar/imageconv) and the
-// VideoCompressor.qml slot (sidebar/videocomp).
+// The second sidebarLeft page, rearranged from Converter.qml. Top: "Convert",
+// with Images (sidebar/imageconv) and Audio (AudioConverter.qml) sub-tabs.
+// Middle: Upscale and Resize (sidebar/imageconv). Bottom: VideoCompressor.qml
+// (sidebar/videocomp).
 //
 // Geometry follows the QtQuick layouts exactly (checked against the QML item
 // tree): three fillHeight slots with zero implicit height split the page
@@ -47,7 +48,9 @@ using ConverterFormatButton = GroupButtonGeometry;
 
 struct ConverterLayout {
     Rect page;
-    Rect slots[3];  // Audio, Image, Video
+    Rect slots[3];  // Convert, Upscale/Resize, Video
+    ConverterFormatButton subTabs[2];  // Images, Audio
+    Rect convert;                      // the sub-tab's content, under the buttons
     Rect lines[2];  // the 1 px colOutlineVariant separators
     // AudioConverter
     Rect formatLabel;
@@ -69,6 +72,7 @@ public:
         AudioConverterService& audio;
         ImageConverterService& image;
         VideoCompressorService& video;
+        ImageConverterService& editor;  // Upscale/Resize, apart from `image`'s queue
     };
     struct Host {
         std::function<void()> redraw;
@@ -118,10 +122,14 @@ public:
     // The ImageConverter preview decoder.
     void appendPollFds(std::vector<pollfd>& fds) const;
     void dispatch(const std::vector<pollfd>& fds, size_t index);
-    ImageConverterView& image() { return *image_; }
+    ImageConverterView& image() { return *image_; }    // the Images sub-tab
+    ImageConverterView& editor() { return *editor_; }  // Upscale and Resize
+    enum class SubTab { Images, Audio };
+    SubTab subTab() const { return subTab_; }
+    void setSubTab(SubTab tab);
     VideoCompressorView& video() { return *video_; }
 
-    enum class HitKind { None, DropZone, FormatButton };
+    enum class HitKind { None, DropZone, FormatButton, SubTab };
     struct Hit {
         HitKind kind = HitKind::None;
         size_t index = 0;
@@ -144,11 +152,13 @@ private:
     double pointerY_ = -1;
     Hit pressed_;   // GroupButton.down / the MouseArea's press
     bool dragInside_ = false;
-    enum class DropTarget { None, Audio, Image, Video };
+    enum class DropTarget { None, Audio, Image, Editor, Video };
     DropTarget dropTarget_ = DropTarget::None;
-    enum class PressOwner { Page, Image, Video };
+    enum class PressOwner { Page, Image, Editor, Video };
     PressOwner pressOwner_ = PressOwner::Page;  // who gets the release
+    SubTab subTab_ = SubTab::Images;
     std::unique_ptr<ImageConverterView> image_;
+    std::unique_ptr<ImageConverterView> editor_;
     std::unique_ptr<VideoCompressorView> video_;
 };
 

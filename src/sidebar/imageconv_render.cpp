@@ -58,7 +58,7 @@ void ImageConverterView::draw(cairo_t* cr, Clock::time_point now) {
              HAlign::Center, false);
 
     const Hit hover = pointerInside_ ? hitTest(pointerX_, pointerY_) : Hit{};
-    for (size_t i = 0; i < 3; ++i) {
+    for (size_t i = 1; env_.editor && i < 3; ++i) {
         const bool toggled = static_cast<size_t>(s.mode()) == i;
         codenamemeep::drawGroupButton(cr, env_.theme, fx_, fxKey(kFxMode, i), l.modes[i], toggled, hover.kind == HitKind::Mode && hover.index == i,
                         pressed_.kind == HitKind::Mode && pressed_.index == i && hover == pressed_);

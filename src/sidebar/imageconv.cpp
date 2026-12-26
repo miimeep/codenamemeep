@@ -147,7 +147,7 @@ ImageConvLayout ImageConverterView::layout() const {
     const double upscaleStatusH = l.upscaleLoaded ? statusRowHeight(m, theme, s, upscaleLeftW) : 0;
 
     // Implicit height of the ColumnLayout.
-    double implicit = labelH + kColumnSpacing + kButtonHeight + kColumnSpacing;
+    double implicit = labelH + kColumnSpacing + (env_.editor ? kButtonHeight + kColumnSpacing : 0);
     if (l.convert) implicit += kDropZoneHeight + kColumnSpacing + convertColH;
     else if (l.dropArea) implicit += kDropZoneHeight;  // Layout.minimumHeight
     else if (l.resizeLoaded) implicit += kResizeColumnFixed + resizeStatusH;
@@ -164,23 +164,23 @@ ImageConvLayout ImageConverterView::layout() const {
     // proportion to their implicit widths.
     static const char* const kModeText[] = {"Convert", "Upscale", "Resize"};
     static const char* const kModeIcon[] = {"image", "zoom_in", "aspect_ratio"};
+    // Upscale and Resize share the editor's row; index 0 (Convert) stays empty.
     double implicitTotal = 0;
-    double implicitW[3];
-    for (int i = 0; i < 3; ++i) {
+    double implicitW[3] = {};
+    for (int i = 1; i < 3; ++i) {
         implicitW[i] = groupButtonImplicitWidth(m, theme, kModeIcon[i], kModeText[i]);
         implicitTotal += implicitW[i];
     }
-    const double modeFactor = std::max(1.0, (colW - 16) / implicitTotal);
+    const double modeFactor = std::max(1.0, (colW - 8) / implicitTotal);
 
     double rowY = 0;
     double contentTop = 0;
     if (l.convert) {
         const std::vector<double> ys =
-            distributeColumn({labelH, kButtonHeight, kDropZoneHeight, convertColH}, top, colH, kColumnSpacing);
+            distributeColumn({labelH, kDropZoneHeight, convertColH}, top, colH, kColumnSpacing);
         l.formatLabel = {x0, ys[0], colW, labelH};
-        rowY = ys[1];
-        l.dropZone = {x0, ys[2], colW, kDropZoneHeight};
-        const double ctop = ys[3];
+        l.dropZone = {x0, ys[1], colW, kDropZoneHeight};
+        const double ctop = ys[2];
         l.convertLabel = {x0, ctop, ceilWidth(m.naturalWidth("Convert to:", small)), smallH};
         l.flow = {x0, ctop + smallH + 8, colW, flowH};
         for (GroupButtonGeometry& b : l.formats) {
@@ -203,13 +203,13 @@ ImageConvLayout ImageConverterView::layout() const {
         contentTop = rowY + kButtonHeight + kColumnSpacing;
     }
     double cellStart = 0;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 1; env_.editor && i < 3; ++i) {
         const double cellEnd = cellStart + implicitW[i] * modeFactor;
         GroupButtonGeometry& b = l.modes[i];
         b.rect = {x0 + roundEdge(cellStart), rowY, roundEdge(cellEnd) - roundEdge(cellStart), kButtonHeight};
         b.text = kModeText[i];
         b.icon = kModeIcon[i];
-        b.leftmost = i == 0;
+        b.leftmost = i == 1;
         b.rightmost = i == 2;
         layoutGroupButton(m, theme, b);
         cellStart = cellEnd + 8;
@@ -848,7 +848,9 @@ std::string ImageConverterView::summary() const {
         out << "image " << name << "=" << r.x << "," << r.y << " " << r.w << "x" << r.h << "\n";
     };
     rect("label", l.formatLabel);
-    for (const GroupButtonGeometry& b : l.modes) rect(b.text.c_str(), b.rect);
+    for (const GroupButtonGeometry& b : l.modes) {
+        if (!b.text.empty() && b.rect.w > 0) rect(b.text.c_str(), b.rect);
+    }
     if (l.convert || l.dropArea) rect("dropZone", l.dropZone);
     if (l.convert) {
         rect("convertLabel", l.convertLabel);

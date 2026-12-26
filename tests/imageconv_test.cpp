@@ -310,13 +310,16 @@ struct View {
     AudioConverterService audio;
     ImageConverterService image{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     VideoCompressorService video;
+    ImageConverterService editor{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     std::vector<Spawned> spawned;
-    ConverterTab tab{{theme, measurer, audio, image, video}, {}};
+    ConverterTab tab{{theme, measurer, audio, image, video, editor}, {}};
     View() {
         image.testSpawn = [this](Job job, const std::vector<std::string>& argv) { spawned.push_back({job, argv}); };
+        editor.testSpawn = image.testSpawn;
         tab.setPage({15, 67, 425, 958}, 1);
     }
     ImageConvLayout layout() { return tab.image().layout(); }
+    ImageConvLayout editorLayout() { return tab.editor().layout(); }
     void click(const Rect& r) {
         tab.pointerButton(r.cx(), r.cy(), BTN_LEFT, true);
         tab.pointerButton(r.cx(), r.cy(), BTN_LEFT, false);
@@ -326,23 +329,18 @@ struct View {
 void testLayoutConvert() {
     View v;
     ImageConvLayout l = v.layout();
-    CHECK_RECT(l.slot, 19, 391, 417, 310);
-    CHECK(near(l.contentHeight, 310) && !l.scrollable);
-    CHECK_RECT(l.formatLabel, 27, 400, 401, 15);
-    CHECK_RECT(l.modes[0].rect, 27, 427, 134, 33);
-    CHECK_RECT(l.modes[1].rect, 169, 427, 133, 33);
-    CHECK_RECT(l.modes[2].rect, 310, 427, 118, 33);
-    CHECK(near(l.modes[0].iconBox.x, 40) && near(l.modes[0].iconBox.y, 432) && near(l.modes[0].textBox.x, 70) &&
-          near(l.modes[0].textBox.y, 434));
-    CHECK(near(l.modes[1].iconBox.x, 182) && near(l.modes[1].textBox.x, 213));
-    CHECK(near(l.modes[2].iconBox.x, 323) && near(l.modes[2].textBox.x, 353));
-    CHECK_RECT(l.dropZone, 27, 476, 401, 100);
-    CHECK_RECT(l.convertLabel, 27, 594, 77, 19);
-    CHECK_RECT(l.flow, 27, 621, 401, 68);
+    // Under the Images | Audio buttons, without mode buttons of its own.
+    CHECK_RECT(l.slot, 19, 108, 417, 274);
+    CHECK(near(l.contentHeight, 274) && !l.scrollable);
+    CHECK_RECT(l.formatLabel, 27, 117, 401, 15);
+    for (const GroupButtonGeometry& mode : l.modes) CHECK(mode.rect.w == 0);
+    CHECK_RECT(l.dropZone, 27, 150, 401, 100);
+    CHECK_RECT(l.convertLabel, 27, 273, 77, 19);
+    CHECK_RECT(l.flow, 27, 300, 401, 68);
     const double xs[] = {27, 108, 186, 276, 27, 108, 181, 259};
     const double ws[] = {79, 76, 88, 78, 79, 71, 76, 75};
     for (size_t i = 0; i < 8 && i < l.formats.size(); ++i) {
-        CHECK_RECT(l.formats[i].rect, xs[i], i < 4 ? 621 : 656, ws[i], 33);
+        CHECK_RECT(l.formats[i].rect, xs[i], i < 4 ? 300 : 335, ws[i], 33);
     }
     CHECK(l.formats[3].rightmost && l.formats[4].leftmost && !l.formats[5].leftmost);
     CHECK(near(l.formats[0].iconBox.x, 40) && near(l.formats[0].textBox.x, 62));
@@ -350,14 +348,13 @@ void testLayoutConvert() {
     // GIF: the delay row makes the column taller than the slot; it scrolls.
     v.image.selectFormat("gif");
     l = v.layout();
-    CHECK(near(l.contentHeight, 342) && l.scrollable);
-    CHECK_RECT(l.formatLabel, 27, 399, 401, 15);
-    CHECK_RECT(l.modes[0].rect, 27, 424, 134, 33);
-    CHECK_RECT(l.dropZone, 27, 467, 401, 100);
-    CHECK_RECT(l.convertLabel, 27, 577, 77, 19);
-    CHECK_RECT(l.slider, 77, 680, 303, 45);
-    CHECK_RECT(l.delayLabel, 27, 693, 42, 19);
-    CHECK_RECT(l.delayValue, 388, 693, 40, 19);
+    CHECK(near(l.contentHeight, 299) && l.scrollable);
+    CHECK_RECT(l.formatLabel, 27, 116, 401, 15);
+    CHECK_RECT(l.dropZone, 27, 141, 401, 100);
+    CHECK_RECT(l.convertLabel, 27, 251, 77, 19);
+    CHECK_RECT(l.slider, 77, 354, 303, 45);
+    CHECK_RECT(l.delayLabel, 27, 367, 42, 19);
+    CHECK_RECT(l.delayValue, 388, 367, 40, 19);
     // The slider takes a press as a move.
     // (Its lower part is below the viewport until scrolled: press at y + 10.)
     const Rect slider = l.slider;
@@ -370,13 +367,13 @@ void testLayoutConvert() {
     v.tab.pointerMotion(l.slot.cx(), l.slot.cy());
     v.tab.scroll(0, 1, true);
     l = v.layout();
-    CHECK(near(l.contentY, 32) && near(l.formatLabel.y, 399 - 32));
+    CHECK(near(l.contentY, 25) && near(l.formatLabel.y, 116 - 25));
     {
         // A reopened sidebar: a new view takes the old one's scroll.
         View again;
         again.image.selectFormat("gif");
         again.tab.image().restoreContentY(v.tab.image().contentY());
-        CHECK(near(again.layout().contentY, 32));
+        CHECK(near(again.layout().contentY, 25));
     }
 
     // Format click; the drop zone opens the dialog (kdialog is not run here:
@@ -385,27 +382,39 @@ void testLayoutConvert() {
     l = v.layout();
     v.click(l.formats[1].rect);
     CHECK(v.image.selectedFormat() == "jpg");
-    v.click(l.modes[2].rect);
-    CHECK(v.image.mode() == Mode::Resize);
+    // The editor below has only Upscale and Resize, and its own state.
+    const ImageConvLayout e = v.editorLayout();
+    CHECK(v.editor.mode() == Mode::Upscale && e.modes[0].rect.w == 0);
+    CHECK_RECT(e.modes[1].rect, 27, 424, 208, 33);
+    CHECK_RECT(e.modes[2].rect, 243, 424, 185, 33);
+    v.click(e.modes[2].rect);
+    CHECK(v.editor.mode() == Mode::Resize && v.image.mode() == Mode::Convert);
+    // Audio takes the converter's place; the editor stays.
+    v.tab.setSubTab(ConverterTab::SubTab::Audio);
+    CHECK(v.tab.dragMotion(v.layout().dropZone.cx(), v.layout().dropZone.y + 10, true));
+    CHECK(v.audio.status() == AudioConverterService::Status::Hover && v.image.status() == Status::Idle);
+    v.tab.dragLeave();
+    v.click(e.modes[1].rect);
+    CHECK(v.editor.mode() == Mode::Upscale);
 }
 
 void testLayoutResize() {
     View v;
-    v.image.setMode(Mode::Resize);
-    ImageConvLayout l = v.layout();
+    v.editor.setMode(Mode::Resize);
+    ImageConvLayout l = v.editorLayout();
     CHECK(l.dropArea);
     CHECK_RECT(l.formatLabel, 27, 399, 401, 15);
-    CHECK_RECT(l.modes[0].rect, 27, 424, 134, 33);
+    CHECK_RECT(l.modes[1].rect, 27, 424, 208, 33);
     CHECK_RECT(l.dropZone, 27, 467, 401, 226);
 
     // DropArea: hover and drop.
     CHECK(v.tab.dragMotion(l.dropZone.cx(), l.dropZone.cy(), true));
-    CHECK(v.image.status() == Status::Hover);
+    CHECK(v.editor.status() == Status::Hover);
     v.tab.dropBegin();
     v.tab.drop({"file:///r/wide.png"});
     CHECK(v.spawned.size() == 1 && v.spawned.back().job == Job::DimProbe);
-    v.image.finishJob(Job::DimProbe, 0, "1920x1080");
-    l = v.layout();
+    v.editor.finishJob(Job::DimProbe, 0, "1920x1080");
+    l = v.editorLayout();
     CHECK(l.resizeLoaded);
     CHECK_RECT(l.xField, 43, 485, 52, 24);
     CHECK_RECT(l.yField, 43, 519, 52, 24);
@@ -420,35 +429,35 @@ void testLayoutResize() {
 
     // Field focus, typing and commit on losing focus to a Button.
     v.click(l.xField);
-    CHECK(v.tab.image().focusedField() == 'x');
+    CHECK(v.tab.editor().focusedField() == 'x');
     KeyModifiers none;
     v.tab.key(XKB_KEY_End, "", none);
     v.tab.key(XKB_KEY_BackSpace, "", none);
     v.tab.key(XKB_KEY_BackSpace, "", none);
-    CHECK(v.image.fieldText('x') == "19" && v.image.tmpX() == 19 && v.image.targetX() == 1920);
+    CHECK(v.editor.fieldText('x') == "19" && v.editor.tmpX() == 19 && v.editor.targetX() == 1920);
     v.tab.key(XKB_KEY_0, "0", none);
-    CHECK(v.image.tmpX() == 190);
+    CHECK(v.editor.tmpX() == 190);
     CHECK(!v.tab.key(XKB_KEY_Escape, "", none));  // left to the sidebar
     v.click(l.lockItem);  // a MouseArea: focus stays
-    CHECK(v.image.lockAspect() && v.tab.image().focusedField() == 'x' && v.image.targetX() == 1920);
+    CHECK(v.editor.lockAspect() && v.tab.editor().focusedField() == 'x' && v.editor.targetX() == 1920);
     v.click(l.resizeButton);  // a Button takes focus: commitDim("x"), then startResize
-    CHECK(v.tab.image().focusedField() == 0 && v.image.targetX() == 190 && v.image.targetY() == 107);
-    CHECK(v.image.status() == Status::Converting && v.image.resizeActive());
+    CHECK(v.tab.editor().focusedField() == 0 && v.editor.targetX() == 190 && v.editor.targetY() == 107);
+    CHECK(v.editor.status() == Status::Converting && v.editor.resizeActive());
 
     // A done message: the status row (19) joins the centred column.
-    v.image.finishJob(Job::DimProbe, 0, "800x1200");
-    v.image.cancelResize();
-    v.image.finishJob(Job::Resize, 143);
-    v.image.tick(std::chrono::steady_clock::now() + std::chrono::seconds(4));
+    v.editor.finishJob(Job::DimProbe, 0, "800x1200");
+    v.editor.cancelResize();
+    v.editor.finishJob(Job::Resize, 143);
+    v.editor.tick(std::chrono::steady_clock::now() + std::chrono::seconds(4));
     v.tab.drop({});
-    v.image.tick(std::chrono::steady_clock::now() + std::chrono::seconds(4));
-    v.image.enqueuePaths({"/r/tall.jpg"});
-    v.image.finishJob(Job::DimProbe, 0, "800x1200");
-    v.image.startResize();
-    v.image.finishJob(Job::DimProbe, 0, "800x1200");
-    v.image.finishJob(Job::Resize, 0);
-    CHECK(v.image.statusMessage() == "Saved: tall_resized.jpg");
-    l = v.layout();
+    v.editor.tick(std::chrono::steady_clock::now() + std::chrono::seconds(4));
+    v.editor.enqueuePaths({"/r/tall.jpg"});
+    v.editor.finishJob(Job::DimProbe, 0, "800x1200");
+    v.editor.startResize();
+    v.editor.finishJob(Job::DimProbe, 0, "800x1200");
+    v.editor.finishJob(Job::Resize, 0);
+    CHECK(v.editor.statusMessage() == "Saved: tall_resized.jpg");
+    l = v.editorLayout();
     CHECK(near(l.contentHeight, 310));
     CHECK_RECT(l.xField, 43, 476, 52, 24);
     CHECK_RECT(l.statusRow, 27, 666, 180, 19);
@@ -457,15 +466,15 @@ void testLayoutResize() {
 
 void testLayoutUpscale() {
     View v;
-    v.image.setUpscaleProbeForTest(true);
-    v.image.setMode(Mode::Upscale);
-    v.image.setUpscaleProbeForTest(true);
-    ImageConvLayout l = v.layout();
+    v.editor.setUpscaleProbeForTest(true);
+    v.editor.setMode(Mode::Upscale);
+    v.editor.setUpscaleProbeForTest(true);
+    ImageConvLayout l = v.editorLayout();
     CHECK(l.dropArea);
     CHECK_RECT(l.dropZone, 27, 467, 401, 226);
-    v.image.enqueuePaths({"/u/tall.jpg", "/u/wide.png"});
-    v.image.finishJob(Job::DimProbe, 0, "800x1200");
-    l = v.layout();
+    v.editor.enqueuePaths({"/u/tall.jpg", "/u/wide.png"});
+    v.editor.finishJob(Job::DimProbe, 0, "800x1200");
+    l = v.editorLayout();
     CHECK(l.upscaleLoaded);
     CHECK_RECT(l.combos[0], 81, 467, 156, 34);
     CHECK_RECT(l.combos[1], 81, 507, 156, 34);
@@ -481,31 +490,31 @@ void testLayoutUpscale() {
 
     // Popup of the Model combo: 3 items of 40 + 2 spacing + 8 padding.
     v.click(l.combos[0]);
-    CHECK(v.tab.image().popupOpen());
-    const std::string summary = v.tab.image().summary();
+    CHECK(v.tab.editor().popupOpen());
+    const std::string summary = v.tab.editor().summary();
     CHECK(summary.find("popup=81,505 156x140") != std::string::npos);
     // Pick "x4plus" (the second item).
     v.click({81 + 8, 505 + 8 + 42, 140, 40});
-    CHECK(!v.tab.image().popupOpen() && v.image.upscaleModel() == "realesrgan-x4plus");
+    CHECK(!v.tab.editor().popupOpen() && v.editor.upscaleModel() == "realesrgan-x4plus");
     // A press outside closes the popup; it still reaches what is under it.
     v.click(l.combos[0]);
     v.click(l.frame);
-    CHECK(!v.tab.image().popupOpen());
+    CHECK(!v.tab.editor().popupOpen());
     v.click(l.combos[2]);
     v.click(l.combos[0]);  // above the Format popup: closes it and opens Model's
-    CHECK(v.tab.image().summary().find("popup=0") != std::string::npos);
+    CHECK(v.tab.editor().summary().find("popup=0") != std::string::npos);
     v.click(l.combos[0]);  // its own ComboBox closes it
-    CHECK(!v.tab.image().popupOpen());
+    CHECK(!v.tab.editor().popupOpen());
     v.click(l.ttaSwitch);
-    CHECK(v.image.upscaleTta());
+    CHECK(v.editor.upscaleTta());
 
     v.click(l.upscaleButton);
-    CHECK(v.image.upscaleActive() && v.spawned.back().job == Job::Upscale);
-    l = v.layout();
+    CHECK(v.editor.upscaleActive() && v.spawned.back().job == Job::Upscale);
+    l = v.editorLayout();
     CHECK_RECT(l.upscaleButton, 27, 632, 166, 36);
     CHECK_RECT(l.statusRow, 27, 674, 210, 19);
     v.click(l.upscaleCancel);
-    CHECK(!v.image.upscaleActive());
+    CHECK(!v.editor.upscaleActive());
 }
 
 }  // namespace

@@ -289,11 +289,12 @@ struct View {
     AudioConverterService audio;
     ImageConverterService image{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     VideoCompressorService video;
+    ImageConverterService editor{"/nonexistent/realesrgan-ncnn-vulkan", "/nonexistent/models"};
     std::vector<std::vector<std::string>> spawned;
     std::unique_ptr<ConverterTab> tab;
     View() {
         video.testSpawn = [this](const std::vector<std::string>& argv) { spawned.push_back(argv); };
-        tab = std::make_unique<ConverterTab>(ConverterTab::Env{theme, measurer, audio, image, video},
+        tab = std::make_unique<ConverterTab>(ConverterTab::Env{theme, measurer, audio, image, video, editor},
                                              ConverterTab::Host{});
         tab->setPage({15, 67, 425, 958}, 1);
     }
