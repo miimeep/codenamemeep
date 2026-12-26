@@ -1,5 +1,6 @@
 // Region selector: Hyprland parsing, RegionFunctions, ScreenshotAction
 // commands and RegionSelection's mouse handling.
+#include <filesystem>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -103,18 +104,18 @@ struct Rig {
     RegionView::Clock::time_point t0 = RegionView::Clock::now();
     RegionView view;
 
-    Rig(SnipAction action, SelectionMode mode, double scale = 1)
-        : view(ui, RegionConfig{}, action, mode, 800, 600, scale, "/s/image-X", "/r.sh",
+    Rig(SnipAction action, SelectionMode mode, double scale = 1, const std::string& shot = "/s/image-X")
+        : view(ui, RegionConfig{}, action, mode, 800, 600, scale, shot, "/r.sh",
                RegionView::Env{[this] { ++dismissed; }, [this](std::vector<std::string> c) { ran.push_back(c); },
-                               {}, {}},
+                               {}, {}, {}},
                t0) {
         draw();
     }
     ~Rig() { cairo_surface_destroy(surface); }
-    void draw() {
+    void draw(cairo_surface_t* frame = nullptr) {
         cairo_t* cr = cairo_create(surface);
         ui.begin(cr, {0, 0, 800, 600}, RegionView::Clock::now());
-        view.draw(nullptr, RegionView::Clock::now());
+        view.draw(frame, RegionView::Clock::now());
         ui.end();
         cairo_destroy(cr);
     }
@@ -225,10 +226,107 @@ void testView() {
 
 }  // namespace
 
+// The right button's drawing tool, over a white 800 x 600 frame at scale 2.
+void testAnnotate() {
+    const std::string shot = (std::filesystem::temp_directory_path() / "cnm-region-test-shot").string();
+    const std::string png = shot + "-annotated.png";
+    cairo_surface_t* frame = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1600, 1200);
+    {
+        cairo_t* cr = cairo_create(frame);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+    }
+    Rig r(SnipAction::Copy, SelectionMode::RectCorners, 2, shot);
+    r.draw(frame);
+    r.view.press(100, 100, BTN_RIGHT);
+    r.view.motion(300, 250);
+    r.view.release(300, 250, BTN_RIGHT);
+    const Annotator* a = r.view.annotator();
+    CHECK(a && r.ran.empty() && r.dismissed == 0);
+    if (!a) return;
+    CHECK(a->selection() == (Rect{100, 100, 200, 150}) && a->tool() == Annotator::Tool::Arrow);
+    const auto drag = [&](double x0, double y0, double x1, double y1) {
+        r.view.press(x0, y0, BTN_LEFT);
+        r.view.motion(x1, y1);
+        r.view.release(x1, y1, BTN_LEFT);
+    };
+    const auto button = [&](int index) {
+        const Rect b = a->layout().buttons[index];
+        drag(b.cx(), b.cy(), b.cx(), b.cy());
+    };
+    drag(120, 120, 200, 120);
+    CHECK(a->items().size() == 1);
+    // A right click keeps a drawing.
+    r.view.press(150, 150, BTN_RIGHT);
+    CHECK(r.dismissed == 0);
+    drag(150, 150, 151, 150);  // too small: nothing
+    CHECK(a->items().size() == 1);
+    KeyModifiers ctrl;
+    ctrl.ctrl = true;
+    r.view.key(XKB_KEY_z, "\x1a", ctrl);
+    CHECK(a->items().empty());
+    r.view.key(XKB_KEY_y, "\x19", ctrl);
+    CHECK(a->items().size() == 1);
+
+    // Text: typed, Backspace takes a whole character, Escape only ends it.
+    button(static_cast<int>(Annotator::Tool::Text));
+    drag(120, 180, 120, 180);
+    CHECK(a->editingText());
+    r.view.key(XKB_KEY_h, "h", {});
+    r.view.key(XKB_KEY_eacute, "\xc3\xa9", {});
+    r.view.key(XKB_KEY_BackSpace, "\b", {});
+    r.view.key(XKB_KEY_Escape, "\x1b", {});
+    CHECK(!a->editingText() && a->items().size() == 2 && a->items()[1].text == "h" && r.dismissed == 0);
+
+    // Numbered markers count up; pixelate makes a mosaic.
+    button(static_cast<int>(Annotator::Tool::Number));
+    drag(130, 140, 130, 140);
+    drag(170, 140, 170, 140);
+    CHECK(a->items().size() == 4 && a->items()[3].number == 2);
+    button(static_cast<int>(Annotator::Tool::Pixelate));
+    drag(220, 200, 280, 240);
+    CHECK(a->items().size() == 5 && a->items()[4].mosaic);
+
+    // Moving the area leaves the drawing on the picture.
+    button(static_cast<int>(Annotator::Tool::Select));
+    drag(250, 150, 260, 160);
+    CHECK(a->selection() == (Rect{110, 110, 200, 150}) && a->items()[0].x0 == 120);
+
+    r.draw(frame);
+    r.view.key(XKB_KEY_Return, "\r", {});
+    CHECK(r.dismissed == 1 && r.ran.size() == 1);
+    CHECK(!r.ran.empty() && r.ran[0][2].find("wl-copy --type image/png < '") == 0);
+    cairo_surface_t* out = cairo_image_surface_create_from_png(png.c_str());
+    CHECK(cairo_image_surface_get_width(out) == 400 && cairo_image_surface_get_height(out) == 300);
+    cairo_surface_flush(out);
+    const unsigned char* data = cairo_image_surface_get_data(out);
+    if (data) {
+        // The arrow, at (150, 120) on the screen: red in the picture.
+        const auto* row = reinterpret_cast<const uint32_t*>(data + 20 * cairo_image_surface_get_stride(out));
+        CHECK((row[80] >> 16 & 0xff) > 200 && (row[80] >> 8 & 0xff) < 100);
+    }
+    cairo_surface_destroy(out);
+    std::filesystem::remove(png);
+    cairo_surface_destroy(frame);
+
+    // Nothing drawn: a right click closes.
+    cairo_surface_t* blank = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 600);
+    Rig q(SnipAction::Copy, SelectionMode::RectCorners);
+    q.draw(blank);
+    q.view.press(100, 100, BTN_RIGHT);
+    q.view.motion(200, 200);
+    q.view.release(200, 200, BTN_RIGHT);
+    q.view.press(150, 150, BTN_RIGHT);
+    CHECK(q.dismissed == 1 && q.ran.empty());
+    cairo_surface_destroy(blank);
+}
+
 int main() {
     testParse();
     testCommands();
     testView();
+    testAnnotate();
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;

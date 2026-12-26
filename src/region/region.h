@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "region/annotate.h"
 #include "rightbar/panelui.h"
 #include "ui/anim.h"
 
@@ -87,6 +88,8 @@ public:
         std::function<void(std::vector<std::string>)> run;  // Quickshell.execDetached
         std::function<std::string(const std::string&)> guessIcon;
         std::function<cairo_surface_t*(const std::string& icon, int px)> icon;
+        // Drawing on the snip starts here: the other screens' selectors close.
+        std::function<void()> annotating;
     };
 
     // `openedAt` starts the cursor guide's description timer (the QML
@@ -118,7 +121,9 @@ public:
     void press(double x, double y, uint32_t button);
     void release(double x, double y, uint32_t button);
     void wheel(double steps, bool detents);
-    bool key(uint32_t keysym);  // Escape dismisses
+    bool key(uint32_t keysym, const std::string& utf8 = {}, const KeyModifiers& mods = {});  // Escape dismisses
+    // The right button's drawing tool, once a region is taken.
+    const Annotator* annotator() const { return annotator_ ? &*annotator_ : nullptr; }
 
     // The selection's state, for tests.
     Rect region() const { return {regionX_, regionY_, regionW_, regionH_}; }
@@ -128,6 +133,7 @@ public:
 private:
     void updateTargeted(double x, double y);
     void snip();
+    void finishAnnotation(Annotator::Result result);
     void setMode(SelectionMode mode);
     void syncRegionToDrag();
     void drawRect(Clock::time_point now);
@@ -168,6 +174,8 @@ private:
     double mouseX_ = 0, mouseY_ = 0;
     bool selectionPressed_ = false;  // the press went to the selection, not a control
     bool controlPressed_ = false;
+    std::optional<Annotator> annotator_;
+    cairo_surface_t* frame_ = nullptr;  // the last one drawn (the host's)
     TabIndexPair tabLow_, tabHigh_;
     Tween toolbarSlide_, toolbarFade_;
     bool toolbarStarted_ = false;

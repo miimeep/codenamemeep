@@ -2724,6 +2724,15 @@ periodic table. Each can become a module on request.
     locking (locking is immediate), button ripples, the Fcitx tray icon.
     Unlike the QML, the 10 s password clear leaves the fingerprint reader on.
 
+39. **Drawing on a snip.** Done. Right button in the region selector opens a
+    drawing tool over the frozen frame (src/region/annotate.cpp), ported from
+    end4pC's capture editor (GPL-3.0): arrow, line, rectangle, ellipse, brush,
+    text, numbered marker, pixelate, undo/redo, copy, save. It replaces swappy
+    (satty is still used with regionSelector.annotation.useSatty). Unlike
+    end4pC, moving the area leaves the drawing on the picture, and a right
+    click only closes while nothing is drawn. Its OCR, Lens and QR buttons are
+    not ported.
+
 ## Super key and the launcher (diagnosis, before Module 20)
 
 Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:

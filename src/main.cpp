@@ -678,6 +678,7 @@ struct Seat {
     uint32_t capabilities = 0;
     wl_pointer* pointer = nullptr;
     wp_cursor_shape_device_v1* cursorDevice = nullptr;
+    uint32_t enterSerial = 0;
     Surface* focus = nullptr;
     // Bound only while a keyboard-interactive surface exists.
     wl_keyboard* keyboard = nullptr;
@@ -724,6 +725,7 @@ struct App {
     std::unique_ptr<RegionPrep> regionPrep;
     std::vector<std::unique_ptr<RegionWindow>> regions;
     bool regionDismiss = false;   // RegionSelection.dismiss(): closed after the event
+    const RegionView* regionSolo = nullptr;  // drawing on a snip: the only selector left
     std::unique_ptr<PreviewCapture> previewCapture;  // the overview's one capture in flight
     unsigned previewCaptures = 0;   // started, for `search state`
     unsigned overviewRefreshes = 0;
@@ -5940,22 +5942,25 @@ std::string recordScript(const App& app) {
     return (riceShellDir(app) / "scripts" / "videos" / "record.sh").string();  // Directories.recordScriptPath
 }
 
+void destroyRegionWindow(App& app, RegionWindow& win) {
+    for (auto& seat : app.seats) {
+        if (seat->focus == &win) seat->focus = nullptr;
+        if (seat->keyboardFocus == &win) seat->keyboardFocus = nullptr;
+    }
+    if (win.frame) wl_callback_destroy(win.frame);
+    if (win.alpha) wp_alpha_modifier_surface_v1_destroy(win.alpha);
+    if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
+    win.buffers.clear();
+    if (win.surface) wl_surface_destroy(win.surface);
+}
+
 void closeRegion(App& app) {
     const bool had = app.regionPrep || !app.regions.empty();
     app.regionPrep.reset();  // running grims are terminated with their group
-    for (auto& win : app.regions) {
-        for (auto& seat : app.seats) {
-            if (seat->focus == win.get()) seat->focus = nullptr;
-            if (seat->keyboardFocus == win.get()) seat->keyboardFocus = nullptr;
-        }
-        if (win->frame) wl_callback_destroy(win->frame);
-        if (win->alpha) wp_alpha_modifier_surface_v1_destroy(win->alpha);
-        if (win->layer) zwlr_layer_surface_v1_destroy(win->layer);
-        win->buffers.clear();
-        if (win->surface) wl_surface_destroy(win->surface);
-    }
+    for (auto& win : app.regions) destroyRegionWindow(app, *win);
     app.regions.clear();
     app.regionDismiss = false;
+    app.regionSolo = nullptr;
     if (!had) return;
     syncKeyboards(app);
     dropIconResolver(app);
@@ -6032,6 +6037,7 @@ void createRegionWindows(App& app, RegionPrep& prep) {
         win->logicalHeight = static_cast<double>(rotated ? output->modeWidth : output->modeHeight) / scale;
         RegionView::Env env;
         env.dismiss = [&app] { app.regionDismiss = true; };
+        env.annotating = [&app, target = win.get()] { app.regionSolo = target->view.get(); };
         env.run = [](std::vector<std::string> argv) { spawnDetached(argv); };
         env.guessIcon = [&app](const std::string& c) { return iconResolver(app).guessIcon(c); };
         win->view = std::make_unique<RegionView>(win->ui, config, prep.action, prep.mode, win->logicalWidth,
@@ -6068,6 +6074,14 @@ void createRegionWindows(App& app, RegionPrep& prep) {
 
 void syncRegion(App& app, Clock::time_point now) {
     if (app.regionDismiss) closeRegion(app);
+    if (app.regionSolo) {
+        std::erase_if(app.regions, [&](const std::unique_ptr<RegionWindow>& win) {
+            if (win->view.get() == app.regionSolo) return false;
+            destroyRegionWindow(app, *win);
+            return true;
+        });
+        app.regionSolo = nullptr;
+    }
     for (const auto& win : app.regions) {
         if (win->closed) {
             closeRegion(app);
@@ -6475,10 +6489,30 @@ void pointerMoved(App& app, Surface& target) {
     }
 }
 
+void regionCursor(Seat& seat) {
+    if (!seat.cursorDevice || !seat.focus || seat.focus->kind != SurfaceKind::Region) return;
+    const Annotator* tool = static_cast<RegionWindow&>(*seat.focus).view->annotator();
+    if (!tool) return;
+    uint32_t shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    switch (tool->cursor()) {
+    case Annotator::Cursor::Default: break;
+    case Annotator::Cursor::Pointer: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER; break;
+    case Annotator::Cursor::Crosshair: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR; break;
+    case Annotator::Cursor::Text: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT; break;
+    case Annotator::Cursor::Move: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE; break;
+    case Annotator::Cursor::ResizeNs: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE; break;
+    case Annotator::Cursor::ResizeEw: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE; break;
+    case Annotator::Cursor::ResizeNwse: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE; break;
+    case Annotator::Cursor::ResizeNesw: shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE; break;
+    }
+    wp_cursor_shape_device_v1_set_shape(seat.cursorDevice, seat.enterSerial, shape);
+}
+
 void pointerEnter(void* data, wl_pointer* pointer, uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
     auto& seat = *static_cast<Seat*>(data);
     seat.focus = surfaceFor(*seat.app, surface);
     if (!seat.focus) return;
+    seat.enterSerial = serial;
     // Qt's arrow, or the region selector's Qt.CrossCursor.
     if (seat.app->cursorShape) {
         if (!seat.cursorDevice) seat.cursorDevice = wp_cursor_shape_manager_v1_get_pointer(seat.app->cursorShape, pointer);
@@ -6519,6 +6553,7 @@ void pointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y
     seat.focus->pointerX = wl_fixed_to_double(x) + seat.focus->inputOffsetX;
     seat.focus->pointerY = wl_fixed_to_double(y) + seat.focus->inputOffsetY;
     pointerMoved(*seat.app, *seat.focus);
+    regionCursor(seat);
 }
 
 void pointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
@@ -6812,7 +6847,7 @@ void sidebarKey(Seat& seat, uint32_t key) {
     }
     if (seat.xkb && seat.keyboardFocus && seat.keyboardFocus->kind == SurfaceKind::Region) {
         auto& win = static_cast<RegionWindow&>(*seat.keyboardFocus);
-        win.view->key(seat.xkb->keysym(key));
+        win.view->key(seat.xkb->keysym(key), seat.xkb->utf8(key), seat.xkb->modifiers());
         win.needsDraw = true;
         return;
     }

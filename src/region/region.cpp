@@ -375,6 +375,11 @@ void RegionView::setMode(SelectionMode mode) {
 }
 
 void RegionView::motion(double x, double y) {
+    if (annotator_) {
+        annotator_->motion(x, y);
+        ui_.dirty = true;
+        return;
+    }
     ui_.motion(x, y);
     // A button holding the press has the mouse: the MouseArea (the guide,
     // the aim lines, the targets) does not see it move.
@@ -395,11 +400,18 @@ void RegionView::motion(double x, double y) {
 }
 
 void RegionView::leave() {
+    if (annotator_) annotator_->leave();
     ui_.leave();
 }
 
 void RegionView::press(double x, double y, uint32_t button) {
     if (post_) return;
+    if (annotator_) {
+        if (button == BTN_LEFT) annotator_->press(x, y);
+        else if (button == BTN_RIGHT) finishAnnotation(annotator_->rightClick());
+        ui_.dirty = true;
+        return;
+    }
     mouseX_ = x;
     mouseY_ = y;
     // A button takes the press; anything else (the toolbar's background
@@ -423,6 +435,12 @@ void RegionView::press(double x, double y, uint32_t button) {
 
 void RegionView::release(double x, double y, uint32_t button) {
     if (post_) return;
+    if (annotator_) {
+        // The right button's own release, after it opened the tool, lands here too.
+        if (button == BTN_LEFT) finishAnnotation(annotator_->release(x, y));
+        ui_.dirty = true;
+        return;
+    }
     if (!selectionPressed_) {
         controlPressed_ = false;
         ui_.release(x, y, button);
@@ -458,11 +476,17 @@ void RegionView::release(double x, double y, uint32_t button) {
 }
 
 void RegionView::wheel(double steps, bool detents) {
-    if (!post_) ui_.wheel(steps, detents);
+    if (!post_ && !annotator_) ui_.wheel(steps, detents);
 }
 
-bool RegionView::key(uint32_t keysym) {
-    if (post_ || keysym != XKB_KEY_Escape) return false;
+bool RegionView::key(uint32_t keysym, const std::string& utf8, const KeyModifiers& mods) {
+    if (post_) return false;
+    if (annotator_) {
+        finishAnnotation(annotator_->key(keysym, utf8, mods));
+        ui_.dirty = true;
+        return true;
+    }
+    if (keysym != XKB_KEY_Escape) return false;
     env_.dismiss();
     return true;
 }
@@ -478,6 +502,15 @@ void RegionView::snip() {
     if (action_ == SnipAction::Copy || action_ == SnipAction::Edit) {
         action_ = button_ == BTN_RIGHT ? SnipAction::Edit : SnipAction::Copy;
     }
+    // The right button: draw on it here, unless Satty is asked for.
+    if (action_ == SnipAction::Edit && !config_.useSatty && frame_ && regionW_ > 0 && regionH_ > 0) {
+        dragging_ = false;
+        annotator_.emplace(frame_, width_, height_, Rect{regionX_, regionY_, regionW_, regionH_});
+        annotator_->motion(mouseX_, mouseY_);
+        if (env_.annotating) env_.annotating();
+        ui_.dirty = true;
+        return;
+    }
     env_.run(snipCommand(regionX_ * scale_, regionY_ * scale_, regionW_ * scale_, regionH_ * scale_, screenshotPath_,
                          action_, config_, recordScript_));
     dragging_ = false;
@@ -489,6 +522,33 @@ void RegionView::snip() {
         env_.dismiss();
     }
     ui_.dirty = true;
+}
+
+// Copy: as the left button's snip (also kept in screenSnip.savePath when set).
+// Save: a file there, or in Pictures/Screenshots, with a notification.
+void RegionView::finishAnnotation(Annotator::Result result) {
+    if (result == Annotator::Result::None) return;
+    if (result != Annotator::Result::Close) {
+        const std::string png = screenshotPath_ + "-annotated.png";
+        if (!annotator_->writePng(png)) return;  // nothing lost: the tool stays open
+        const std::string file = "'" + shellSingleQuoteEscape(png) + "'";
+        const std::string cleanup = "; rm -f " + file + " '" + shellSingleQuoteEscape(screenshotPath_) + "'";
+        const bool save = result == Annotator::Result::Save;
+        std::string command;
+        if (save || !config_.savePath.empty()) {
+            const std::string dir = config_.savePath.empty()
+                                        ? "\"$(xdg-user-dir PICTURES 2>/dev/null || echo \"$HOME/Pictures\")/Screenshots\""
+                                        : "'" + shellSingleQuoteEscape(config_.savePath) + "'";
+            command = "dir=" + dir + "; out=\"$dir/screenshot-$(date '+%Y-%m-%d_%H.%M.%S').png\"; mkdir -p \"$dir\" && cp "
+                      + file + " \"$out\"";
+            if (save) command += " && notify-send -a 'codenamemeep' -i \"$out\" 'Screenshot saved' \"$out\"";
+            if (!save) command += " && wl-copy --type image/png < " + file;
+        } else {
+            command = "wl-copy --type image/png < " + file;
+        }
+        env_.run({"bash", "-c", command + cleanup});
+    }
+    env_.dismiss();
 }
 
 bool RegionView::animating(Clock::time_point) const {
@@ -530,11 +590,16 @@ double RegionView::tabWidth(int index) const {
 void RegionView::draw(cairo_surface_t* frame, Clock::time_point now) {
     cairo_t* cr = ui_.cr;
     if (!shownAt_) shownAt_ = now;
+    frame_ = frame;
     cairo_save(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
     cairo_paint(cr);
     cairo_restore(cr);
+    if (annotator_) {
+        annotator_->draw(cr, ui_.theme, ui_.translation, ui_.measurer);
+        return;
+    }
     // ScreencopyView (live: false), only while selecting.
     if (frame && !post_) {
         const int fw = cairo_image_surface_get_width(frame);

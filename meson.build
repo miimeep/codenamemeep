@@ -251,7 +251,7 @@ overview_dep = declare_dependency(
 )
 
 region_lib = static_library('region',
-  files('src/region/region.cpp'),
+  files('src/region/region.cpp', 'src/region/annotate.cpp'),
   dependencies: [ui_dep, sidebar_dep, overlay_dep, rightbar_dep, xkbcommon],
   include_directories: include_directories('src'),
 )
