@@ -290,17 +290,18 @@ std::vector<std::string> snipCommand(double x, double y, double width, double he
         case SnipAction::Copy:
             if (config.savePath.empty()) return {"bash", "-c", cropToStdout + " | wl-copy && " + cleanup};
             return {"bash", "-c",
-                    "mkdir -p '" + shellSingleQuoteEscape(config.savePath) +
-                        "' && saveFileName=\"screenshot-$(date '+%Y-%m-%d_%H.%M.%S').png\" && savePath=\"" +
-                        config.savePath + "/$saveFileName\" && " + cropToStdout +
-                        " | tee >(wl-copy) > \"$savePath\" && " + cleanup};
+                    "mkdir -p -- \"$1\" && saveFileName=\"screenshot-$(date '+%Y-%m-%d_%H.%M.%S').png\" && "
+                    "savePath=\"$1/$saveFileName\" && " +
+                        cropToStdout + " | tee >(wl-copy) > \"$savePath\" && " + cleanup,
+                    "bash", config.savePath};
         case SnipAction::Edit: return {"bash", "-c", cropToStdout + " | " + annotate + " && " + cleanup};
         case SnipAction::Search:
             return {"bash", "-c",
-                    cropInPlace + " && url=$(" + upload + ") && [ -n \"$url\" ] && xdg-open \"" +
-                        config.imageSearchBase +
-                        "$url\" || notify-send -a 'Google Lens' 'Image search' 'Upload failed, no image URL "
-                        "returned'; " + cleanup};
+                    cropInPlace + " && url=$(" + upload +
+                        ") && [ -n \"$url\" ] && xdg-open \"$1$url\" || notify-send -a 'Google Lens' 'Image search' "
+                        "'Upload failed, no image URL returned'; " +
+                        cleanup,
+                    "bash", config.imageSearchBase};
         case SnipAction::CharRecognition:
             return {"bash", "-c",
                     cropInPlace + " && tesseract " + file +

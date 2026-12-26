@@ -85,12 +85,18 @@ void testCommands() {
     CHECK(ocr == "magick /tmp/x/image-DP-1 -crop 3x4+1+2 +repage '/tmp/x/image-DP-1' && tesseract '/tmp/x/image-DP-1' "
                  "stdout -l $(tesseract --list-langs | awk 'NR>1{print $1}' | tr '\\n' '+' | sed 's/\\+$/\\n/') | "
                  "wl-copy && rm '/tmp/x/image-DP-1'");
-    const std::string search = snipCommand(1, 2, 3, 4, p, SnipAction::Search, c, "")[2];
-    CHECK(search.find("xdg-open \"https://lens.google.com/uploadbyurl?url=$url\"") != std::string::npos);
+    const auto searchCmd = snipCommand(1, 2, 3, 4, p, SnipAction::Search, c, "");
+    const std::string& search = searchCmd[2];
+    CHECK(searchCmd.size() == 5 && searchCmd[3] == "bash" && searchCmd[4] == c.imageSearchBase);
+    CHECK(search.find("xdg-open \"$1$url\"") != std::string::npos);
+    CHECK(search.find("lens.google.com") == std::string::npos);
     CHECK(search.find("litterbox.catbox.moe") != std::string::npos);
     c.savePath = "/home/u/Pictures";
-    const std::string saved = snipCommand(0, 0, 5, 5, p, SnipAction::Copy, c, "")[2];
-    CHECK(saved.find("mkdir -p '/home/u/Pictures' && saveFileName=") == 0);
+    const auto savedCmd = snipCommand(0, 0, 5, 5, p, SnipAction::Copy, c, "");
+    const std::string& saved = savedCmd[2];
+    CHECK(savedCmd.size() == 5 && savedCmd[3] == "bash" && savedCmd[4] == "/home/u/Pictures");
+    CHECK(saved.find("mkdir -p -- \"$1\" && saveFileName=") == 0);
+    CHECK(saved.find("savePath=\"$1/$saveFileName\"") != std::string::npos);
     CHECK(saved.find("| tee >(wl-copy) > \"$savePath\" && rm '") != std::string::npos);
 }
 
