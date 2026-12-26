@@ -148,7 +148,7 @@ ImageConvLayout ImageConverterView::layout() const {
 
     // Implicit height of the ColumnLayout.
     double implicit = labelH + kColumnSpacing + (env_.editor ? kButtonHeight + kColumnSpacing : 0);
-    if (l.convert) implicit += kDropZoneHeight + kColumnSpacing + convertColH;
+    if (l.convert) implicit += kDropZoneHeight + kConvertSpacing + convertColH;
     else if (l.dropArea) implicit += kDropZoneHeight;  // Layout.minimumHeight
     else if (l.resizeLoaded) implicit += kResizeColumnFixed + resizeStatusH;
     else if (l.upscaleLoaded) implicit += std::max(kUpscaleColumnFixed + upscaleStatusH, labelH + 6);
@@ -176,13 +176,11 @@ ImageConvLayout ImageConverterView::layout() const {
     double rowY = 0;
     double contentTop = 0;
     if (l.convert) {
-        const std::vector<double> ys =
-            distributeColumn({labelH, kDropZoneHeight, convertColH}, top, colH, kColumnSpacing);
-        l.formatLabel = {x0, ys[0], colW, labelH};
-        l.dropZone = {x0, ys[1], colW, kDropZoneHeight};
-        const double ctop = ys[2];
-        l.convertLabel = {x0, ctop, ceilWidth(m.naturalWidth("Convert to:", small)), smallH};
-        l.flow = {x0, ctop + smallH + 8, colW, flowH};
+        const ConvertSection section = layoutConvertSection(m, theme, slot_, flowH, l.contentY);
+        l.formatLabel = section.formatLabel;
+        l.dropZone = section.dropZone;
+        l.convertLabel = section.convertLabel;
+        l.flow = section.flow;
         for (GroupButtonGeometry& b : l.formats) {
             for (Rect* r : {&b.rect, &b.iconBox, &b.textBox}) {
                 r->x += l.flow.x;
@@ -190,7 +188,7 @@ ImageConvLayout ImageConverterView::layout() const {
             }
         }
         if (l.delayRow) {
-            const double dy = l.flow.bottom() + 8;
+            const double dy = l.flow.bottom() + kConvertFlowGap;
             const double textY = dy + roundEdge((kSliderHeight - smallH) / 2);
             const double labelW = ceilWidth(m.naturalWidth("Delay:", small));
             l.delayLabel = {x0, textY, labelW, smallH};

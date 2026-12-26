@@ -55,6 +55,23 @@ void drawGroupButton(cairo_t* cr, const Theme& theme, Effects& fx, FxKey key, co
 // Rectangle { border.width: w }: the border is drawn inside the item.
 void strokeInside(cairo_t* cr, const Rect& r, double radius, double width, const Color& c);
 
+// The Convert section's column, the same for its Images and Audio sub-tabs so
+// that nothing moves between them: the formats line, the drop zone,
+// "Convert to:" and the format buttons, stacked from the top of `slot`.
+inline constexpr double kConvertMargin = 8;
+inline constexpr double kConvertSpacing = 10;
+inline constexpr double kConvertFlowGap = 8;  // under "Convert to:"
+
+struct ConvertSection {
+    Rect formatLabel;
+    Rect dropZone;
+    Rect convertLabel;
+    Rect flow;
+};
+// `scroll` moves the column up (the Images sub-tab's Flickable).
+ConvertSection layoutConvertSection(const TextMeasurer& m, const Theme& theme, const Rect& slot, double flowHeight,
+                                    double scroll = 0);
+
 // StyledSlider { configuration: XS } (Basic style: 45 px tall, 4 px handle
 // margins). `position` is visualPosition, `stops` the stop indicators'
 // normalized positions.

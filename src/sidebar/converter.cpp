@@ -136,66 +136,20 @@ ConverterLayout ConverterTab::layout() const {
     const double contentY = l.subTabs[0].rect.bottom();
     l.convert = {first.x, contentY, first.w, std::max(0.0, first.bottom() - contentY)};
 
-    // AudioConverter.qml: ColumnLayout { margins: 4; spacing: 8 }.
-    const Rect& audio = l.convert;
-    const Rect column{audio.x + 4, audio.y + 4, audio.w - 8, audio.h - 8};
-    const TextStyle labelStyle = styledText(theme, "", theme.pixelSize.smaller);
-    const TextStyle smallStyle = styledText(theme, "", theme.pixelSize.small);
-    const double labelH = m.lineHeight(labelStyle);
-    const double convertH = m.lineHeight(smallStyle);
-
-    // Flow { spacing: 2 } of SelectionGroupButtons.
-    const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, 0);
-    const double iconH = m.lineHeight(iconStyle);
-    const double textH = m.lineHeight(smallStyle);
-    const std::vector<AudioFormat>& formats = env_.audio.formatOptions();
-    double fx = 0;
-    double fy = 0;
-    double flowH = 0;
-    const double buttonH = kButtonContentHeight + 2 * kButtonVPadding;
-    for (size_t i = 0; i < formats.size(); ++i) {
-        const AudioFormat& f = formats[i];
-        const double iconW = qtSymbolWidth(m, f.icon, iconStyle);
-        const double textW = m.naturalWidth(f.displayName, smallStyle);
-        const double iconCell = std::ceil(iconW - 1e-6);
-        const double textCell = std::ceil(textW - 1e-6);
-        const double w = kButtonHPadding * 2 + iconCell + 4 + textCell;
-        if (fx > 0 && fx + w > column.w) {
-            fx = 0;
-            fy += buttonH + kFlowSpacing;
-        }
+    // AudioConverter.qml's items, in the column the Images sub-tab uses.
+    for (const AudioFormat& f : env_.audio.formatOptions()) {
         ConverterFormatButton b;
-        b.rect = {fx, fy, w, buttonH};
-        // RowLayout at the padding: the Loader's zero-height item sits on the
-        // row's centre line and the symbol centres on it; the text item is
-        // the full row height with the StyledText centred in it.
-        const double rowX = fx + kButtonHPadding;
-        const double rowY = fy + kButtonVPadding;
-        const double iconItemY = rowY + std::floor(kButtonContentHeight / 2 + 0.5);
-        b.iconBox = {rowX + qtCenterOffset(iconCell, iconW), iconItemY + qtCenterOffset(0, iconH), iconW, iconH};
-        const double textItemX = rowX + iconCell + 4;
-        b.textBox = {textItemX + qtCenterOffset(textCell, textW), rowY + qtCenterOffset(kButtonContentHeight, textH),
-                     textW, textH};
         b.value = f.value;
         b.text = f.displayName;
         b.icon = f.icon;
         l.buttons.push_back(b);
-        fx += w + kFlowSpacing;
-        flowH = fy + buttonH;
     }
-    // onYChanged: leftmost/rightmost follow the Flow's rows.
-    for (size_t i = 0; i < l.buttons.size(); ++i) {
-        l.buttons[i].leftmost = i == 0 || l.buttons[i - 1].rect.y != l.buttons[i].rect.y;
-        l.buttons[i].rightmost = i + 1 == l.buttons.size() || l.buttons[i + 1].rect.y != l.buttons[i].rect.y;
-    }
-
-    const std::vector<double> ys =
-        distributeColumn({labelH, kDropZoneHeight, convertH, flowH}, column.y, column.h, 8);
-    l.formatLabel = {column.x, ys[0], column.w, labelH};
-    l.dropZone = {column.x, ys[1], column.w, kDropZoneHeight};
-    const double convertW = std::ceil(m.naturalWidth("Convert to:", smallStyle) - 1e-6);
-    l.convertLabel = {column.x, ys[2], convertW, convertH};
-    l.flow = {column.x, ys[3], column.w, flowH};
+    const double flowH = layoutGroupFlow(m, theme, l.buttons, l.convert.w - 2 * kConvertMargin);
+    const ConvertSection section = layoutConvertSection(m, theme, l.convert, flowH);
+    l.formatLabel = section.formatLabel;
+    l.dropZone = section.dropZone;
+    l.convertLabel = section.convertLabel;
+    l.flow = section.flow;
     for (ConverterFormatButton& b : l.buttons) {
         for (Rect* r : {&b.rect, &b.iconBox, &b.textBox}) {
             r->x += l.flow.x;

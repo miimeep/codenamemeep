@@ -81,6 +81,21 @@ double layoutGroupFlow(const TextMeasurer& m, const Theme& theme, std::vector<Gr
     return height;
 }
 
+ConvertSection layoutConvertSection(const TextMeasurer& m, const Theme& theme, const Rect& slot, double flowHeight,
+                                    double scroll) {
+    const TextStyle small = styledText(theme, "", theme.pixelSize.small);
+    const double labelH = m.lineHeight(styledText(theme, "", theme.pixelSize.smaller));
+    const double x = slot.x + kConvertMargin;
+    const double w = slot.w - 2 * kConvertMargin;
+    ConvertSection s;
+    s.formatLabel = {x, slot.y + kConvertMargin - scroll, w, labelH};
+    s.dropZone = {x, s.formatLabel.bottom() + kConvertSpacing, w, 100};
+    s.convertLabel = {x, s.dropZone.bottom() + kConvertSpacing, ceilWidth(m.naturalWidth("Convert to:", small)),
+                      m.lineHeight(small)};
+    s.flow = {x, s.convertLabel.bottom() + kConvertFlowGap, w, flowHeight};
+    return s;
+}
+
 void drawGroupButton(cairo_t* cr, const Theme& theme, Effects& fx, FxKey key, const GroupButtonGeometry& b,
                      bool toggled, bool hovered, bool down, double opacity) {
     const auto col = [&theme](const char* name) { return theme.color(name); };

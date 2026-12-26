@@ -332,15 +332,15 @@ void testLayoutConvert() {
     // Under the Images | Audio buttons, without mode buttons of its own.
     CHECK_RECT(l.slot, 19, 108, 417, 274);
     CHECK(near(l.contentHeight, 274) && !l.scrollable);
-    CHECK_RECT(l.formatLabel, 27, 117, 401, 15);
+    CHECK_RECT(l.formatLabel, 27, 116, 401, 15);
     for (const GroupButtonGeometry& mode : l.modes) CHECK(mode.rect.w == 0);
-    CHECK_RECT(l.dropZone, 27, 150, 401, 100);
-    CHECK_RECT(l.convertLabel, 27, 273, 77, 19);
-    CHECK_RECT(l.flow, 27, 300, 401, 68);
+    CHECK_RECT(l.dropZone, 27, 141, 401, 100);
+    CHECK_RECT(l.convertLabel, 27, 251, 77, 19);
+    CHECK_RECT(l.flow, 27, 278, 401, 68);
     const double xs[] = {27, 108, 186, 276, 27, 108, 181, 259};
     const double ws[] = {79, 76, 88, 78, 79, 71, 76, 75};
     for (size_t i = 0; i < 8 && i < l.formats.size(); ++i) {
-        CHECK_RECT(l.formats[i].rect, xs[i], i < 4 ? 300 : 335, ws[i], 33);
+        CHECK_RECT(l.formats[i].rect, xs[i], i < 4 ? 278 : 313, ws[i], 33);
     }
     CHECK(l.formats[3].rightmost && l.formats[4].leftmost && !l.formats[5].leftmost);
     CHECK(near(l.formats[0].iconBox.x, 40) && near(l.formats[0].textBox.x, 62));
