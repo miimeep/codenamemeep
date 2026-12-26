@@ -415,6 +415,7 @@ struct SidebarLeftWindow : Surface {
     Tween sidebarWidth;  // sidebarLeftBackground `Behavior on width`
     bool placed = false;
     Effects fx;
+    ShadowCache shadow;
 };
 
 // MediaControls.qml's PanelWindow: exists only while mediaControlsOpen.
@@ -1861,6 +1862,7 @@ void destroySidebarLeft(App& app) {
     win.buffers.clear();
     if (win.surface) wl_surface_destroy(win.surface);
     app.sidebarLeft.reset();  // nothing of the window stays allocated while closed
+    app.renderer->textMeasurer().forget();
 #ifdef __GLIBC__
     // Hand the page's freed heap (layouts, decoded previews) back to the system.
     malloc_trim(0);
@@ -1989,7 +1991,7 @@ void drawSidebarLeft(App& app, SidebarLeftWindow& win) {
     renderSidebarLeft(cr, layout, state, app.sidebarLeftTabList,
                       SidebarLeftPointer{win.pointerInside, win.pointerX, win.pointerY, win.pressedTab, win.pressX,
                                          win.pressY},
-                      app.theme, win.fx);
+                      app.theme, win.fx, &win.shadow);
     win.fx.end();
     drawSidebarPages(app, win, cr, layout.page, scale, now);
     cairo_destroy(cr);

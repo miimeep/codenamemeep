@@ -14,14 +14,19 @@ enum SidebarFx : unsigned { kFxTabBackground, kFxTabContent, kFxTabFill };  // a
 
 void renderSidebarLeft(cairo_t* cr, const SidebarLeftLayout& l, const SidebarLeftState& state,
                        const std::vector<SidebarLeftTab>& tabs, const SidebarLeftPointer& pointer, const Theme& theme,
-                       Effects& fx) {
+                       Effects& fx, ShadowCache* shadow) {
     cairo_save(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
     cairo_paint(cr);
     cairo_restore(cr);
 
     // StyledRectangularShadow + sidebarLeftBackground (or the detached window).
-    if (l.shadow) drawShadow(cr, l.background, l.radius, theme.color("colShadow"), 0.9 * theme.sizes.elevationMargin);
+    if (l.shadow) {
+        const Color color = theme.color("colShadow");
+        const double blur = 0.9 * theme.sizes.elevationMargin;
+        if (shadow) shadow->draw(cr, l.background, l.radius, color, blur);
+        else drawShadow(cr, l.background, l.radius, color, blur);
+    }
     fillRounded(cr, l.background, l.radius, theme.color("colLayer0"));
     if (l.border) strokeRoundedBorder(cr, l.background, l.radius, theme.color("colLayer0Border"));
 

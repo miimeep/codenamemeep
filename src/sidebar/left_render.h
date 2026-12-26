@@ -9,6 +9,7 @@
 #include "foundation/theme.h"
 #include "sidebar/left.h"
 #include "ui/effects.h"
+#include "ui/paint.h"
 
 namespace codenamemeep {
 
@@ -24,6 +25,6 @@ struct SidebarLeftPointer {
 // Between fx.begin() and fx.end().
 void renderSidebarLeft(cairo_t* cr, const SidebarLeftLayout& layout, const SidebarLeftState& state,
                        const std::vector<SidebarLeftTab>& tabs, const SidebarLeftPointer& pointer, const Theme& theme,
-                       Effects& fx);
+                       Effects& fx, ShadowCache* shadow = nullptr);
 
 }  // namespace codenamemeep

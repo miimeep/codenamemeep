@@ -249,6 +249,64 @@ void drawShadow(cairo_t* cr, const Rect& r, double radius, const Color& shadow, 
     }
 }
 
+void ShadowCache::clear() {
+    for (cairo_surface_t*& strip : strips_) {
+        if (strip) cairo_surface_destroy(strip);
+        strip = nullptr;
+    }
+    scale_ = 0;
+}
+
+void ShadowCache::draw(cairo_t* cr, const Rect& r, double radius, const Color& shadow, double blur) {
+    cairo_matrix_t m;
+    cairo_get_matrix(cr, &m);
+    const double inset = std::max(0.0, radius) + 4;
+    const double left = std::ceil(r.x + inset), top = std::ceil(r.y + inset);
+    const double right = std::floor(r.right() - inset), bottom = std::floor(r.bottom() - inset);
+    if (right <= left || bottom <= top) {
+        drawShadow(cr, r, radius, shadow, blur);  // too small to have a core
+        return;
+    }
+    const bool same = scale_ == m.xx && rect_.x == r.x && rect_.y == r.y && rect_.w == r.w && rect_.h == r.h &&
+                      radius_ == radius && blur_ == blur && color_.r == shadow.r && color_.g == shadow.g &&
+                      color_.b == shadow.b && color_.a == shadow.a;
+    if (!same) {
+        clear();
+        rect_ = r;
+        radius_ = radius;
+        blur_ = blur;
+        color_ = shadow;
+        scale_ = m.xx;
+        const double grow = std::ceil(blur) + 3;
+        const double x0 = std::floor(r.x - grow), y0 = std::floor(r.y - grow);
+        const double x1 = std::ceil(r.right() + grow), y1 = std::ceil(r.bottom() + grow);
+        core_ = {left, top, right - left, bottom - top};
+        parts_[0] = {x0, y0, x1 - x0, top - y0};
+        parts_[1] = {x0, bottom, x1 - x0, y1 - bottom};
+        parts_[2] = {x0, top, left - x0, bottom - top};
+        parts_[3] = {right, top, x1 - right, bottom - top};
+        for (int i = 0; i < 4; ++i) {
+            const Rect& p = parts_[i];
+            strips_[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, static_cast<int>(std::ceil(p.w * scale_)),
+                                                    static_cast<int>(std::ceil(p.h * scale_)));
+            cairo_surface_set_device_scale(strips_[i], scale_, scale_);
+            cairo_t* on = cairo_create(strips_[i]);
+            cairo_translate(on, -p.x, -p.y);
+            drawShadow(on, r, radius, shadow, blur);
+            cairo_destroy(on);
+        }
+    }
+    fillRounded(cr, core_, 0, shadow);
+    for (int i = 0; i < 4; ++i) {
+        const Rect& p = parts_[i];
+        cairo_save(cr);
+        cairo_set_source_surface(cr, strips_[i], p.x, p.y);
+        cairo_rectangle(cr, p.x, p.y, p.w, p.h);
+        cairo_fill(cr);
+        cairo_restore(cr);
+    }
+}
+
 namespace {
 
 // Unhinted, unrounded font metrics for a measuring layout.
@@ -275,7 +333,52 @@ TextMeasurer::~TextMeasurer() {
     cairo_surface_destroy(surface_);
 }
 
+namespace {
+
+// Text worth remembering: labels, not paragraphs.
+constexpr size_t kCachedTextBytes = 96;
+constexpr size_t kCachedTexts = 512;
+
+std::string measureKey(char kind, const std::string& text, const TextStyle& style) {
+    std::string key;
+    key.reserve(text.size() + style.family.size() + style.variations.size() + 32);
+    key += kind;
+    key += style.family;
+    key += '\n';
+    key += style.variations;
+    key += '\n';
+    key += std::to_string(style.pixelSize);
+    key += '\n';
+    key += std::to_string(style.weight);
+    key += '\n';
+    key += text;
+    return key;
+}
+
+}  // namespace
+
+// Shaping is by far the dearest part of a layout pass, and views lay
+// themselves out for every frame and hit test.
+template <class F>
+TextSize TextMeasurer::cached(char kind, const std::string& text, const TextStyle& style, F compute) const {
+    if (text.size() > kCachedTextBytes) return compute();
+    std::string key = measureKey(kind, text, style);
+    if (const auto it = sizes_.find(key); it != sizes_.end()) return it->second;
+    const TextSize size = compute();
+    if (sizes_.size() >= kCachedTexts) sizes_.clear();
+    sizes_.emplace(std::move(key), size);
+    return size;
+}
+
 TextSize TextMeasurer::measure(const std::string& text, const TextStyle& style) const {
+    return cached('m', text, style, [&] { return shape(text, style); });
+}
+
+double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& style) const {
+    return cached('n', text, style, [&] { return TextSize{shapeNaturalWidth(text, style), 0}; }).width;
+}
+
+TextSize TextMeasurer::shape(const std::string& text, const TextStyle& style) const {
     PangoLayout* layout = makeLayout(cr_, text, style);
     PangoRectangle logical;
     pango_layout_get_pixel_extents(layout, nullptr, &logical);
@@ -292,7 +395,7 @@ TextSize TextMeasurer::measureWrapped(const std::string& text, const TextStyle& 
     return {static_cast<double>(logical.width), static_cast<double>(logical.height)};
 }
 
-double TextMeasurer::naturalWidth(const std::string& text, const TextStyle& style) const {
+double TextMeasurer::shapeNaturalWidth(const std::string& text, const TextStyle& style) const {
     // QtQuick Text's implicitWidth sums unhinted (26.6) advances: hinted
     // Pango metrics round each glyph and come out up to a pixel off.
     PangoLayout* layout = makeLayout(cr_, std::string{}, style);

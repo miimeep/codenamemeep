@@ -26,9 +26,11 @@ std::string upper(std::string s) {
 void ConverterTab::draw(cairo_t* cr, Clock::time_point now) {
     const ConverterLayout l = layout();
     cairo_save(cr);
-    // SwipeView { clip: true } inside the rounded colLayer1 page.
+    // SwipeView { clip: true }. A plain rectangle: everything is inset far
+    // enough to stay off the page's round corners, and a rounded clip sends
+    // every drawing operation below it through a mask.
     cairo_new_path(cr);
-    roundedRect(cr, l.page, env_.theme.rounding.normal);
+    cairo_rectangle(cr, l.page.x, l.page.y, l.page.w, l.page.h);
     cairo_clip(cr);
     const Color line = env_.theme.color("colOutlineVariant");
     for (const Rect& r : l.lines) fillRounded(cr, r, 0, line);

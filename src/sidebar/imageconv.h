@@ -16,8 +16,8 @@
 //
 // Memory: the page owns at most one decoded preview, made at its on-screen
 // size and freed with the sidebar window or when the image goes away.
-// JPEG/PNG/WebP decode in process (scaled decodes); other formats (GIF,
-// BMP, TIFF, AVIF) and very large PNGs go through a short-lived ffmpeg
+// JPEG/PNG/WebP up to 1 MP decode in process; other formats (GIF, BMP, TIFF,
+// AVIF) and anything larger go through a short-lived ffmpeg
 // child that writes a preview-sized PNG to a pipe.
 #pragma once
 
@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -233,6 +234,10 @@ private:
     int previewW_ = 0;
     int previewH_ = 0;
     bool previewFailed_ = false;
+    std::optional<Clock::time_point> previewDue_;  // a new size waits to settle
+    bool previewTimer_ = false;                    // its wake-up is still to come
+    int dueW_ = 0;
+    int dueH_ = 0;
     ChildProcess decoder_;
 };
 

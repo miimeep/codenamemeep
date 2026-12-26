@@ -4,6 +4,7 @@
 #include <cairo/cairo.h>
 
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,6 +55,29 @@ PangoLayout* makeWrappedLayout(cairo_t* cr, const std::string& text, const TextS
 void drawText(cairo_t* cr, const std::string& text, const TextStyle& style, const Rect& box,
               const Color& color, HAlign align, bool elide);
 
+// drawShadow() for a panel that stays put: its edges are kept as four strips
+// (a few hundred kilobytes, gone with this object) instead of being drawn as a
+// dozen full-height paths in every frame.
+class ShadowCache {
+public:
+    ShadowCache() = default;
+    ~ShadowCache() { clear(); }
+    ShadowCache(const ShadowCache&) = delete;
+    ShadowCache& operator=(const ShadowCache&) = delete;
+
+    // `cr` may be scaled, but not rotated or shifted by part of a pixel.
+    void draw(cairo_t* cr, const Rect& r, double radius, const Color& shadow, double blur);
+    void clear();
+
+private:
+    Rect rect_;
+    double radius_ = 0, blur_ = 0, scale_ = 0;
+    Color color_;
+    Rect core_;  // under the panel: a plain fill
+    Rect parts_[4];
+    cairo_surface_t* strips_[4] = {};
+};
+
 class TextMeasurer;
 
 // Left-aligned text with its baseline where QtQuick Text puts it: the line
@@ -88,8 +112,16 @@ public:
     // Scratch context for layout queries (hit testing text).
     cairo_t* context() const { return cr_; }
     TextMeasure measurer() const;
+    // Forgets the remembered sizes (the sidebar closing).
+    void forget() const { std::unordered_map<std::string, TextSize>().swap(sizes_); }
 
 private:
+    template <class F>
+    TextSize cached(char kind, const std::string& text, const TextStyle& style, F compute) const;
+    TextSize shape(const std::string& text, const TextStyle& style) const;
+    double shapeNaturalWidth(const std::string& text, const TextStyle& style) const;
+    mutable std::unordered_map<std::string, TextSize> sizes_;  // bounded (kCachedTexts)
+
     cairo_surface_t* surface_ = nullptr;
     cairo_t* cr_ = nullptr;
     mutable std::vector<std::pair<std::string, double>> lineHeights_;  // a few styles; bounded

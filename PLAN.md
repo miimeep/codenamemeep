@@ -2739,6 +2739,15 @@ periodic table. Each can become a module on request.
     ImageConverterService, so their mode and queue are apart from the
     converter's. The sub-tab is remembered while the daemon runs.
 
+41. **Converter page speed.** Done. Release build, 470x1040 sidebar, ms
+    before -> after: page frame 4.7 -> 2.3 (Images), 4.3 -> 1.9 (Audio);
+    pointer move 1.6 -> 0.15; sidebar chrome 2.6 -> 0.6; sub-tab switch
+    5.0 -> 2.0. Causes: text re-measured on every layout() (now remembered in
+    TextMeasurer, 512 entries, dropped on sidebar close), a rounded clip over
+    the page (now a rectangle), the drop shadow redrawn each frame
+    (ShadowCache), and previews over 1 MP decoded inside draw() (now ffmpeg;
+    33 ms for a 12 MP JPEG). Idle: no continuous frames.
+
 ## Super key and the launcher (diagnosis, before Module 20)
 
 Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:

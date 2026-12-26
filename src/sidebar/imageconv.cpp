@@ -40,10 +40,12 @@ constexpr int kBlinkStopMs = 10000;
 constexpr int kScrollBarHideMs = 450 + 200;  // PauseAnimation + fade
 // Flickable wheel step (as the Anime list): v = maximumFlickVelocity / 4.
 constexpr double kWheelStep = 875.0 * 875.0 / (2 * 1500.0);
-// Above this many pixels a PNG preview goes through ffmpeg: cairo decodes a
-// PNG at full size, and a large transient bitmap would raise the heap's
-// high-water mark for as long as the sidebar stays open.
-constexpr long long kInProcessPngPixels = 1024LL * 1024;
+// Larger pictures are decoded by an ffmpeg child, not inside draw(): a 12 MP
+// JPEG takes over 30 ms here, and a large transient bitmap would raise the
+// heap's high-water mark for as long as the sidebar stays open.
+constexpr long long kInProcessPixels = 1024LL * 1024;
+// A preview box that is still changing size keeps its picture until then.
+constexpr std::chrono::milliseconds kPreviewSettle{150};
 
 // Return the decoder's freed transient buffers (the file read, a full-size
 // PNG) to the system right away.
@@ -730,10 +732,17 @@ int ImageConverterView::timeoutMs(Clock::time_point now) const {
         if (elapsed < kBlinkStopMs) consider(blinkStart_ + std::chrono::milliseconds((elapsed / kBlinkMs + 1) * kBlinkMs));
     }
     if (scrollShown_) consider(scrollShownAt_ + std::chrono::milliseconds(kScrollBarHideMs));
+    if (previewDue_ && previewTimer_) consider(*previewDue_);
     return timeout;
 }
 
 void ImageConverterView::tick(Clock::time_point now) {
+    // The settled size is decoded by the next draw. The timer fires once,
+    // also while the page is out of sight and no draw follows.
+    if (previewDue_ && previewTimer_ && now >= *previewDue_) {
+        previewTimer_ = false;
+        redraw();
+    }
     if (focusedField_ && windowFocused_) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - blinkStart_).count();
         const bool visible = elapsed >= kBlinkStopMs || (elapsed / kBlinkMs) % 2 == 0;
@@ -759,6 +768,7 @@ void ImageConverterView::tick(Clock::time_point now) {
 void ImageConverterView::dropPreview() {
     if (preview_) cairo_surface_destroy(preview_);
     preview_ = nullptr;
+    previewDue_.reset();
     previewPath_.clear();
     previewW_ = previewH_ = 0;
     previewFailed_ = false;
@@ -782,15 +792,28 @@ void ImageConverterView::ensurePreview(const ImageConvLayout& l) {
     fitImageSize(s.origX(), s.origY(), static_cast<int>(std::ceil(box.w * scale_)),
                  static_cast<int>(std::ceil(box.h * scale_)), w, h);
     if (path == previewPath_ && w == previewW_ && h == previewH_ && (preview_ || previewFailed_ || decoder_.running())) {
+        previewDue_.reset();
         return;
+    }
+    // Only the size changed (the sidebar widening, a status line appearing):
+    // the old picture is scaled meanwhile and decoded again once, at the end.
+    if (path == previewPath_ && preview_) {
+        const Clock::time_point now = Clock::now();
+        if (!previewDue_ || w != dueW_ || h != dueH_) {
+            previewDue_ = now + kPreviewSettle;
+            previewTimer_ = true;
+            dueW_ = w;
+            dueH_ = h;
+        }
+        if (now < *previewDue_) return;
     }
     dropPreview();
     previewPath_ = path;
     previewW_ = w;
     previewH_ = h;
     const std::string ext = lower(lastDotSuffix(path));
-    const bool inProcess = ext == "jpg" || ext == "jpeg" || ext == "webp" ||
-                           (ext == "png" && static_cast<long long>(s.origX()) * s.origY() <= kInProcessPngPixels);
+    const bool inProcess = (ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "png") &&
+                           static_cast<long long>(s.origX()) * s.origY() <= kInProcessPixels;
     if (inProcess) {
         preview_ = decodeImageFile(path, w, h);
         trimHeap();
