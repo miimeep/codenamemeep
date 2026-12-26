@@ -1472,7 +1472,8 @@ void AnimeTab::imageClicked(size_t response, size_t image) {
     const BooruProvider* provider = findBooruProvider(r.provider);
     const std::string referer = r.provider == "gelbooru" && provider ? provider->url : std::string{};
     // curl -sSL file_url [-H Referer] | swappy -f -   (arguments passed positionally, never spliced)
-    std::string script = "curl -sSL --max-time 120 --max-filesize 268435456 \"$1\"";
+    std::string script = "curl -sSL --proto '=http,https' --proto-redir '=http,https' "
+                         "--max-time 120 --max-filesize 268435456 \"$1\"";
     if (!referer.empty()) script += " -H \"Referer: $2\"";
     script += " | swappy -f -";
     host_.spawn({"bash", "-c", script, "bash", data.fileUrl, referer});
@@ -1498,7 +1499,8 @@ void AnimeTab::menuAction(size_t response, size_t image, int action) {
             // mkdir -p target && curl file_url -H Referer -o target/fileName && notify-send ...
             // (the QML's notification names downloadPath even for NSFW files; kept)
             host_.spawn({"bash", "-c",
-                         "mkdir -p \"$1\" && curl -sSL --max-time 120 --max-filesize 536870912 \"$2\" "
+                         "mkdir -p \"$1\" && curl -sSL --proto '=http,https' --proto-redir '=http,https' "
+                         "--max-time 120 --max-filesize 536870912 \"$2\" "
                          "-H \"Referer: $3\" -o \"$1/$4\" && notify-send \"$5\" \"$6/$4\" -a 'Shell'",
                          "bash", target, data.fileUrl, provider ? provider->url : std::string{}, fileName,
                          env_.translation.tr("Download complete"), env_.downloadDir});

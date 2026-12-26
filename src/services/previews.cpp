@@ -44,7 +44,8 @@ std::string booruPreviewFileName(const std::string& fileUrl) {
 std::vector<std::string> previewCurlArgv(const std::string& url, const std::string& referer,
                                          const std::string& userAgent, const std::string& tmp) {
     std::vector<std::string> argv = {
-        "curl", "--silent", "--location", "--globoff", "--max-time", "120",
+        "curl", "--silent", "--location", "--globoff", "--proto", "=http,https", "--proto-redir", "=http,https",
+        "--max-time", "120",
         "--max-filesize", std::to_string(PreviewStore::kMaxFileBytes),
         "--write-out", "%{http_code}", "--output", tmp,
     };

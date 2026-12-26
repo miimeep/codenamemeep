@@ -269,7 +269,8 @@ cairo_surface_t* OverviewView::favicon(const std::string& domain, int px) {
         std::filesystem::create_directories(env_.faviconDir, ec);
         auto proc = std::make_unique<ChildProcess>();
         const std::string url = "https://www.google.com/s2/favicons?domain=" + domain + "&sz=32";
-        if (proc->start({"curl", "-s", url, "-o", file.string(), "-L", "-H", "User-Agent: " + env_.userAgent}, false)) {
+        if (proc->start({"curl", "-s", "--proto", "=http,https", "--proto-redir", "=http,https", "--url", url, "-o", file.string(), "-L",
+                         "-H", "User-Agent: " + env_.userAgent}, false)) {
             faviconJobs_.push_back({domain, std::move(proc)});
         }
     }

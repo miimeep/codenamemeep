@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 mkdir -p "$PICTURES_DIR/Wallpapers"
 
-response=$(curl "https://osu.ppy.sh/api/v2/seasonal-backgrounds")
+response=$(curl --proto '=https' "https://osu.ppy.sh/api/v2/seasonal-backgrounds")
 images=$(echo "$response" | jq '.backgrounds | length' -r);
 randomIndex=$((RANDOM % images));
 link=$(echo "$response" | jq ".backgrounds[$randomIndex].url" -r)

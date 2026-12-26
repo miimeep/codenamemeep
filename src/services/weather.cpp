@@ -41,7 +41,8 @@ std::string weatherCityPath(const std::string& city) {
 }
 
 std::vector<std::string> weatherFetchArgv(const std::string& city) {
-    return {"curl", "-sf", "--max-time", "20", "--max-filesize", "2000000",
+    return {"curl", "-sf", "--proto", "=http,https", "--proto-redir", "=http,https",
+            "--max-time", "20", "--max-filesize", "2000000",
             "https://wttr.in/" + weatherCityPath(city) + "?format=j1"};
 }
 

@@ -199,10 +199,10 @@ void testHelpers() {
     CHECK(shellSingleQuoteEscape("a'b") == "a'\\''b");
     const auto argv = imageDownloaderArgv("/t/x y", "http://h/a'b", "UA'1");
     CHECK(argv.size() == 3 && argv[0] == "bash" && argv[1] == "-c");
-    CHECK(argv[2] == "mkdir -p $(dirname '/t/x y'); [ -f '/t/x y' ] || curl -sSL 'http://h/a'\\''b' -H 'User-Agent: "
+    CHECK(argv[2] == "mkdir -p $(dirname '/t/x y'); [ -f '/t/x y' ] || curl -sSL --proto '=http,https' --proto-redir '=http,https' 'http://h/a'\\''b' -H 'User-Agent: "
                      "UA'\\''1' -o '/t/x y' && file '/t/x y'");
     CHECK(imageDownloaderArgv("/f", "u", "")[2]
-          == "mkdir -p $(dirname '/f'); [ -f '/f' ] || curl -sSL 'u' -o '/f' && file '/f'");
+          == "mkdir -p $(dirname '/f'); [ -f '/f' ] || curl -sSL --proto '=http,https' --proto-redir '=http,https' 'u' -o '/f' && file '/f'");
 
     auto size = parseImageDimensions("/tmp/x: GIF image data, version 89a, 308 x 308\n");
     CHECK(size && size->first == 308 && size->second == 308);
@@ -523,7 +523,7 @@ void testFloatingImage(const std::string& gifPath) {
     f.config.set("overlay.floatingImage.localImagePath", "file://" + gifPath);
     o.configChanged();
     CHECK(f.spawned.size() == 2 && fi->filePath() == gifPath);
-    CHECK(f.spawned.back()[2].find("curl -sSL '" + gifPath + "'") != std::string::npos);
+    CHECK(f.spawned.back()[2].find("curl -sSL --proto '=http,https' --proto-redir '=http,https' '" + gifPath + "'") != std::string::npos);
     fi->finishDownload(gifPath + ": GIF image data, version 89a, 308 x 200\n");
     CHECK(fi->imageWidth() == 308 && fi->imageHeight() == 200);
     // initSizeIfUnset: image size x scale.

@@ -281,9 +281,9 @@ std::vector<std::string> snipCommand(double x, double y, double width, double he
         std::to_string(rx) + "," + std::to_string(ry) + " " + std::to_string(rw) + "x" + std::to_string(rh);
     const std::string file = "'" + escaped + "'";
     const std::string upload =
-        "u=$(curl -s --max-time 10 -F reqtype=fileupload -F time=1h -F fileToUpload=@" + file +
+        "u=$(curl -s --proto '=https' --max-time 10 -F reqtype=fileupload -F time=1h -F fileToUpload=@" + file +
         " https://litterbox.catbox.moe/resources/internals/api.php); case \"$u\" in https://litter.catbox.moe/*) "
-        "printf '%s' \"$u\";; *) curl -s --max-time 30 -F reqtype=fileupload -F fileToUpload=@" + file +
+        "printf '%s' \"$u\";; *) curl -s --proto '=https' --max-time 30 -F reqtype=fileupload -F fileToUpload=@" + file +
         " https://catbox.moe/user/api.php;; esac";
     const std::string annotate = std::string(config.useSatty ? "satty" : "swappy") + " -f -";
     switch (action) {

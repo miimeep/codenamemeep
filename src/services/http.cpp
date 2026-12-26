@@ -6,7 +6,7 @@ namespace codenamemeep {
 
 std::vector<std::string> curlArgv(const std::string& url, const std::string& userAgent) {
     return {
-        "curl", "--silent", "--location", "--proto-redir", "=https", "--compressed", "--globoff",
+        "curl", "--silent", "--location", "--proto", "=http,https", "--proto-redir", "=https", "--compressed", "--globoff",
         "--max-time", "120",  // XHR has no timeout; this only stops a stuck child from lingering
         "--user-agent", userAgent.empty() ? std::string("Mozilla/5.0") : userAgent,
         "--write-out", "%{http_code}", "--url", tolerantUrl(url),

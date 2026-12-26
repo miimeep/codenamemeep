@@ -28,7 +28,7 @@ std::vector<std::string> imageDownloaderArgv(const std::string& filePath, const 
     std::string ua;
     if (!userAgent.empty()) ua = " -H 'User-Agent: " + shellSingleQuoteEscape(userAgent) + "'";
     return {"bash", "-c",
-            "mkdir -p $(dirname '" + file + "'); [ -f '" + file + "' ] || curl -sSL '" + url + "'" + ua + " -o '" +
+            "mkdir -p $(dirname '" + file + "'); [ -f '" + file + "' ] || curl -sSL --proto '=http,https' --proto-redir '=http,https' '" + url + "'" + ua + " -o '" +
                 file + "' && file '" + file + "'"};
 }
 
