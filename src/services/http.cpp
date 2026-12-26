@@ -47,6 +47,15 @@ std::string tolerantUrl(const std::string& url) {
     return out;
 }
 
+bool isWebUrl(const std::string& url) {
+    const size_t prefix = url.rfind("https://", 0) == 0 ? 8 : url.rfind("http://", 0) == 0 ? 7 : 0;
+    if (prefix == 0 || url.size() == prefix) return false;
+    for (const unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7f) return false;
+    }
+    return true;
+}
+
 bool HttpFetch::start(const std::string& url, const std::string& userAgent) {
     abort();
     output_.clear();

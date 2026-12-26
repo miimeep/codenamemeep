@@ -28,6 +28,10 @@ HttpResult parseCurlOutput(std::string output);
 // (spaces, quotes, non-ASCII, ...) and stray '%' signs, keep everything else.
 std::string tolerantUrl(const std::string& url);
 
+// True for an absolute http:// or https:// URL with a host and no spaces or
+// control characters. Use before handing remote data to curl, mpv or xdg-open.
+bool isWebUrl(const std::string& url);
+
 class HttpFetch {
 public:
     // Upper bound on a response body; larger responses fail.

@@ -44,8 +44,8 @@ std::string booruPreviewFileName(const std::string& fileUrl) {
 std::vector<std::string> previewCurlArgv(const std::string& url, const std::string& referer,
                                          const std::string& userAgent, const std::string& tmp) {
     std::vector<std::string> argv = {
-        "curl", "--silent", "--location", "--globoff", "--max-time", "120",
-        "--max-filesize", std::to_string(PreviewStore::kMaxFileBytes),
+        "curl", "--silent", "--location", "--proto", "=http,https", "--proto-redir", "=https", "--globoff",
+        "--max-time", "120", "--max-filesize", std::to_string(PreviewStore::kMaxFileBytes),
         "--write-out", "%{http_code}", "--output", tmp,
     };
     if (!userAgent.empty()) {
@@ -104,7 +104,7 @@ bool PreviewStore::startJob(Job& job) {
     fs::create_directories(dir_, ec);
     while (job.urlIndex < job.source.urls.size()) {
         const std::string& url = job.source.urls[job.urlIndex];
-        if (!url.empty()) {
+        if (isWebUrl(url)) {
             job.process = std::make_unique<StreamProcess>();
             job.output.clear();
             if (job.process->start(previewCurlArgv(url, job.source.referer, job.source.userAgent,

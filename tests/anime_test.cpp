@@ -12,6 +12,7 @@
 #include <string>
 
 #include "services/booru.h"
+#include "services/http.h"
 #include "services/previews.h"
 #include "sidebar/anime.h"
 #include "ui/image.h"
@@ -224,10 +225,27 @@ void testShapesAndImages() {
     store.dropDecoded();
     CHECK(store.decodedCount() == 0 && store.decodedBytes() == 0);
     CHECK(store.bitmap("missing.png", 20, 20) == nullptr);
+    // Remote URLs are only ever fetched over http(s): no file:, gopher: or option-looking values.
+    PreviewStore guarded(dir / "guarded");
+    CHECK(guarded.request("a.png", {{"file:///etc/passwd"}, "", ""}) == PreviewStore::State::Failed);
+    CHECK(guarded.request("b.png", {{"-K/tmp/evil.conf"}, "", ""}) == PreviewStore::State::Failed);
+    CHECK(guarded.request("c.png", {{"gopher://127.0.0.1:6379/_x"}, "", ""}) == PreviewStore::State::Failed);
+    CHECK(guarded.activeDownloads() == 0);
     const auto argv = previewCurlArgv("https://img3.gelbooru.com/a b.jpg", "https://gelbooru.com", "", "/tmp/x");
     CHECK(argv.back() == "https://img3.gelbooru.com/a%20b.jpg");
     CHECK(std::find(argv.begin(), argv.end(), "Referer: https://gelbooru.com") != argv.end());
     CHECK(std::find(argv.begin(), argv.end(), "120") != argv.end());
+    CHECK(std::find(argv.begin(), argv.end(), "=http,https") != argv.end());
+    CHECK(std::find(argv.begin(), argv.end(), "=https") != argv.end());
+    // Web URLs only: no file: or option-looking values reach curl/mpv/xdg-open.
+    CHECK(isWebUrl("https://example.com/a.png"));
+    CHECK(isWebUrl("http://example.com/a.png"));
+    CHECK(!isWebUrl("file:///etc/passwd"));
+    CHECK(!isWebUrl("gopher://127.0.0.1:6379/_x"));
+    CHECK(!isWebUrl("-K/tmp/evil.conf"));
+    CHECK(!isWebUrl("https://"));
+    CHECK(!isWebUrl("https://example.com/a b.png"));
+    CHECK(!isWebUrl("javascript:alert(1)"));
     std::filesystem::remove_all(dir);
 }
 
@@ -369,7 +387,8 @@ void testTab() {
         }
     }
     CHECK(opened);
-    CHECK(!spawned.empty() && spawned.back().size() == 2 && spawned.back()[1] == "https://example.org/x");
+    CHECK(!spawned.empty() && spawned.back().size() == 3 && spawned.back()[1] == "--"
+          && spawned.back()[2] == "https://example.org/x");
     CHECK(redraws > 0);
     booru.clearResponses();
     std::filesystem::remove_all(std::filesystem::temp_directory_path() / "codenamemeep-anime-tab-test");

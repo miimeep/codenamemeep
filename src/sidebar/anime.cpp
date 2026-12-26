@@ -10,6 +10,7 @@
 #include <regex>
 #include <sstream>
 
+#include "services/http.h"
 #include "services/previews.h"
 #include "ui/paint.h"
 
@@ -1396,7 +1397,7 @@ void AnimeTab::openLink(size_t response, double x, double y) {
     if (!inside) return;
     for (const AnimeMarkdownLink& link : hit->block.links) {
         if (index >= link.start && index < link.end) {
-            host_.spawn({"xdg-open", link.url});  // Qt.openUrlExternally
+            if (isWebUrl(link.url)) host_.spawn({"xdg-open", "--", link.url});  // Qt.openUrlExternally
             host_.closeSidebar();
             return;
         }
@@ -1460,13 +1461,16 @@ void AnimeTab::imageClicked(size_t response, size_t image) {
         if (url.find("gelbooru.com") != std::string::npos) {
             url = "https://gelbooru.com/index.php?page=post&s=view&id=" + data.id;
         }
-        host_.spawn({"mpv", url});
+        if (!isWebUrl(url)) return;
+        host_.spawn({"mpv", "--", url});
         return;
     }
+    if (!isWebUrl(data.fileUrl)) return;
     const BooruProvider* provider = findBooruProvider(r.provider);
     const std::string referer = r.provider == "gelbooru" && provider ? provider->url : std::string{};
     // curl -sSL file_url [-H Referer] | swappy -f -   (arguments passed positionally, never spliced)
-    std::string script = "curl -sSL --max-time 120 --max-filesize 268435456 \"$1\"";
+    std::string script =
+        "curl -sSL --proto '=http,https' --proto-redir '=https' --max-time 120 --max-filesize 268435456 --url \"$1\"";
     if (!referer.empty()) script += " -H \"Referer: $2\"";
     script += " | swappy -f -";
     host_.spawn({"bash", "-c", script, "bash", data.fileUrl, referer});
@@ -1478,20 +1482,24 @@ void AnimeTab::menuAction(size_t response, size_t image, int action) {
     const BooruResponse& r = responses[response];
     const BooruImage& data = r.images[image];
     switch (action) {
-        case 0:
-            host_.spawn({"xdg-open", animeFileLink(data.fileUrl)});
+        case 0: {
+            const std::string link = animeFileLink(data.fileUrl);
+            if (isWebUrl(link)) host_.spawn({"xdg-open", "--", link});
             break;
+        }
         case 1:
-            if (!data.source.empty()) host_.spawn({"xdg-open", data.source});
+            if (isWebUrl(data.source)) host_.spawn({"xdg-open", "--", data.source});
             break;
         case 2: {
+            if (!isWebUrl(data.fileUrl)) break;
             const BooruProvider* provider = findBooruProvider(r.provider);
             const std::string target = data.isNsfw ? env_.nsfwDownloadDir : env_.downloadDir;
             const std::string fileName = booruPreviewFileName(data.fileUrl);
             // mkdir -p target && curl file_url -H Referer -o target/fileName && notify-send ...
             // (the QML's notification names downloadPath even for NSFW files; kept)
             host_.spawn({"bash", "-c",
-                         "mkdir -p \"$1\" && curl -sSL --max-time 120 --max-filesize 536870912 \"$2\" "
+                         "mkdir -p -- \"$1\" && curl -sSL --proto '=http,https' --proto-redir '=https' "
+                         "--max-time 120 --max-filesize 536870912 --url \"$2\" "
                          "-H \"Referer: $3\" -o \"$1/$4\" && notify-send \"$5\" \"$6/$4\" -a 'Shell'",
                          "bash", target, data.fileUrl, provider ? provider->url : std::string{}, fileName,
                          env_.translation.tr("Download complete"), env_.downloadDir});
