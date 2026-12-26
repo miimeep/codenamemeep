@@ -748,7 +748,7 @@ void testQuickPage() {
     const FormItem* palette = findItem(items, "appearance.palette.type");
     click(*form, palette->cells[5]);
     CHECK(e.config.getString("appearance.palette.type") == "scheme-monochrome");
-    CHECK(e.runs.size() == 5 && e.runs[4].back().find("switchwall.sh --noswitch") != std::string::npos);
+    CHECK(e.runs.size() == 5 && e.runs[4].back().find("switchwall.sh' --noswitch") != std::string::npos);
     // Without the weeb policy the random buttons go.
     e.config.set("policies.weeb", 0);
     form->setViewport({100, 50, 900, 20000});

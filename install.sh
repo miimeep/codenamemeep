@@ -280,18 +280,16 @@ fi
 if ! have matugen && ! [ -x "$PREFIX/bin/matugen" ] && ! skipped packages; then
     bold "matugen (wallpaper colours)"
     if [ "$(uname -m)" = x86_64 ] && have curl && ask_net "Download the matugen release binary into $PREFIX/bin?"; then
-        url=$(curl -fsSL https://api.github.com/repos/InioX/matugen/releases/latest |
-              grep -o '"browser_download_url": *"[^"]*x86_64[^"]*\.tar\.gz"' | head -n1 | sed 's/.*"\(https[^"]*\)"/\1/') || true
-        if [ -n "$url" ]; then
-            run curl -fL --proto '=https' -o "$TMP/matugen.tar.gz" "$url"
-            if [ "$DRY" = 0 ]; then
-                info "sha256: $(sha256sum "$TMP/matugen.tar.gz" | cut -d' ' -f1)"
+        url="https://github.com/InioX/matugen/releases/download/v4.2.0/matugen-4.2.0-x86_64.tar.gz"
+        run curl -fL --proto '=https' -o "$TMP/matugen.tar.gz" "$url" || warn "could not download matugen"
+        if [ "$DRY" = 0 ] && [ -f "$TMP/matugen.tar.gz" ]; then
+            if [ "$(sha256sum "$TMP/matugen.tar.gz" | cut -d' ' -f1)" = "a2e3b50e49ed6439999ba3c252ed04fabd98ee4e9d12e5e5dff2e66370569751" ]; then
                 tar -xzf "$TMP/matugen.tar.gz" -C "$TMP"
                 m=$(find "$TMP" -type f -name matugen -perm -u+x | head -n1)
                 if [ -n "$m" ]; then run install -Dm755 "$m" "$PREFIX/bin/matugen"; else warn "no matugen binary in the archive"; fi
+            else
+                warn "matugen download does not match its checksum; not installed"
             fi
-        else
-            warn "no matugen release found; colours stay at the bundled defaults until it is installed"
         fi
     fi
 fi
@@ -492,8 +490,8 @@ elif esrgan_complete "$RICE_ESRGAN" && ask "Copy the ii rice's Real-ESRGAN into 
 elif have curl && have unzip && ask_net "Download Real-ESRGAN (ncnn build with its models, ~45 MB) into $ESRGAN_DIR?"; then
     rm -rf "$TMP/x"
     if run curl -fL --proto '=https' -o "$TMP/esrgan.zip" "$ESRGAN_URL" && [ "$DRY" = 0 ]; then
-        info "sha256: $(sha256sum "$TMP/esrgan.zip" | cut -d' ' -f1)"
         mkdir -p "$TMP/x"
+        [ "$(sha256sum "$TMP/esrgan.zip" | cut -d' ' -f1)" = "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96" ] &&
         unzip -q "$TMP/esrgan.zip" -d "$TMP/x"
         bin=$(find "$TMP/x" -type f -name realesrgan-ncnn-vulkan | head -n1)
         models=$(find "$TMP/x" -type d -name models | head -n1)
@@ -503,7 +501,7 @@ elif have curl && have unzip && ask_net "Download Real-ESRGAN (ncnn build with i
             cp -- "$models"/* "$ESRGAN_DIR/models/"
             if esrgan_complete "$ESRGAN_DIR"; then info "installed into $ESRGAN_DIR"; else warn "the zip lacks some models"; fi
         else
-            warn "the zip has no realesrgan-ncnn-vulkan binary and models/; nothing installed"
+            warn "the zip failed its checksum or has no realesrgan-ncnn-vulkan and models/; nothing installed"
         fi
     fi
 elif ! have unzip; then

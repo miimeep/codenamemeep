@@ -63,6 +63,9 @@ public:
                const std::vector<std::string>& environment = {});
     // SIGTERM to the whole process group; the exit still arrives via dispatch().
     void terminate();
+    // Kills the group and reaps it now, dropping its output, so start() works
+    // at once. For output nobody wants any more.
+    void cancel();
     bool running() const { return pid_ > 0; }
     pid_t pid() const { return pid_; }
 

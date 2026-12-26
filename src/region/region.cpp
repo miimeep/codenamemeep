@@ -291,8 +291,8 @@ std::vector<std::string> snipCommand(double x, double y, double width, double he
             if (config.savePath.empty()) return {"bash", "-c", cropToStdout + " | wl-copy && " + cleanup};
             return {"bash", "-c",
                     "mkdir -p '" + shellSingleQuoteEscape(config.savePath) +
-                        "' && saveFileName=\"screenshot-$(date '+%Y-%m-%d_%H.%M.%S').png\" && savePath=\"" +
-                        config.savePath + "/$saveFileName\" && " + cropToStdout +
+                        "' && saveFileName=\"screenshot-$(date '+%Y-%m-%d_%H.%M.%S').png\" && savePath='" +
+                        shellSingleQuoteEscape(config.savePath) + "'\"/$saveFileName\" && " + cropToStdout +
                         " | tee >(wl-copy) > \"$savePath\" && " + cleanup};
         case SnipAction::Edit: return {"bash", "-c", cropToStdout + " | " + annotate + " && " + cleanup};
         case SnipAction::Search:
@@ -306,9 +306,9 @@ std::vector<std::string> snipCommand(double x, double y, double width, double he
                     cropInPlace + " && tesseract " + file +
                         " stdout -l $(tesseract --list-langs | awk 'NR>1{print $1}' | tr '\\n' '+' | sed "
                         "'s/\\+$/\\n/') | wl-copy && " + cleanup};
-        case SnipAction::Record: return {"bash", "-c", recordScript + " --region '" + slurpRegion + "'"};
+        case SnipAction::Record: return {"bash", "-c", "'" + shellSingleQuoteEscape(recordScript) + "' --region '" + slurpRegion + "'"};
         case SnipAction::RecordWithSound:
-            return {"bash", "-c", recordScript + " --region '" + slurpRegion + "' --sound"};
+            return {"bash", "-c", "'" + shellSingleQuoteEscape(recordScript) + "' --region '" + slurpRegion + "' --sound"};
     }
     return {};
 }

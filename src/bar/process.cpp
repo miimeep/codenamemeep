@@ -180,11 +180,23 @@ bool StreamProcess::readAvailable(std::string& out) {
 }
 
 ChildProcess::~ChildProcess() {
+    // Close first: a child blocked writing to an undrained pipe never exits,
+    // and the blocking reap would hang the whole shell.
+    closeFds();
     if (pid_ > 0) {
         terminate();
         reap(true);
     }
+}
+
+void ChildProcess::cancel() {
     closeFds();
+    if (pid_ > 0 && !exited_) {
+        kill(-pid_, SIGKILL);
+        reap(true);
+    }
+    pid_ = -1;
+    output_.clear();
 }
 
 bool ChildProcess::start(const std::vector<std::string>& argv, bool captureStdout,

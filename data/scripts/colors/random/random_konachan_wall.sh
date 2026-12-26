@@ -33,10 +33,13 @@ userAgent=$(jq -r '.networking.userAgent // empty' "$illogicalImpulseConfigPath"
 response=$(curl -A "$userAgent" "https://konachan.net/post.json?tags=rating%3Asafe&limit=1&page=$page")
 link=$(echo "$response" | jq '.[0].file_url' -r);
 ext=$(echo "$link" | awk -F. '{print $NF}')
+# The reply is the server's: an https image or nothing.
+case "${ext,,}" in jpg|jpeg|png|webp|gif|avif) ;; *) echo "unexpected file type" >&2; exit 1 ;; esac
+[[ $link == https://* ]] || { echo "unexpected URL" >&2; exit 1; }
 downloadPath="$PICTURES_DIR/Wallpapers/random_wallpaper.$ext"
 currentWallpaperPath=$(jq -r '.background.wallpaperPath' "$illogicalImpulseConfigPath")
 if [ "$downloadPath" == "$currentWallpaperPath" ]; then
     downloadPath="$PICTURES_DIR/Wallpapers/random_wallpaper-1.$ext"
 fi
-curl -A "$userAgent" "$link" -o "$downloadPath"
+curl -A "$userAgent" --proto '=https' -o "$downloadPath" -- "$link"
 "$SCRIPT_DIR/../switchwall.sh" --image "$downloadPath"

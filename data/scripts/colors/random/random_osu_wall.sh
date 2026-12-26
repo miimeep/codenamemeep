@@ -32,6 +32,9 @@ images=$(echo "$response" | jq '.backgrounds | length' -r);
 randomIndex=$((RANDOM % images));
 link=$(echo "$response" | jq ".backgrounds[$randomIndex].url" -r)
 ext=$(echo "$link" | awk -F. '{print $NF}')
+# The reply is the server's: an https image or nothing.
+case "${ext,,}" in jpg|jpeg|png|webp|gif|avif) ;; *) echo "unexpected file type" >&2; exit 1 ;; esac
+[[ $link == https://* ]] || { echo "unexpected URL" >&2; exit 1; }
 downloadPath="$PICTURES_DIR/Wallpapers/random_wallpaper.$ext"
 illogicalImpulseConfigPath="${XDG_CONFIG_HOME:-$HOME/.config}/codenamemeep/config.json"
 [ -f "$illogicalImpulseConfigPath" ] || illogicalImpulseConfigPath="$HOME/.config/illogical-impulse/config.json"
@@ -39,5 +42,5 @@ currentWallpaperPath=$(jq -r '.background.wallpaperPath' $illogicalImpulseConfig
 if [ "$downloadPath" == "$currentWallpaperPath" ]; then
     downloadPath="$PICTURES_DIR/Wallpapers/random_wallpaper-1.$ext"
 fi
-curl "$link" -o "$downloadPath"
+curl --proto '=https' -o "$downloadPath" -- "$link"
 "$SCRIPT_DIR/../switchwall.sh" --image "$downloadPath"

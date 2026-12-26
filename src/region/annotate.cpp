@@ -121,6 +121,7 @@ void Annotator::commitText() {
 
 void Annotator::undo() {
     commitText();
+    if (drag_ == Drag::Draw) drag_ = Drag::None;  // the item under the drag goes
     if (items_.empty()) return;
     redo_.push_back(std::move(items_.back()));
     items_.pop_back();
@@ -128,6 +129,7 @@ void Annotator::undo() {
 
 void Annotator::redo() {
     commitText();
+    if (drag_ == Drag::Draw) drag_ = Drag::None;
     if (redo_.empty()) return;
     items_.push_back(std::move(redo_.back()));
     redo_.pop_back();
@@ -552,7 +554,11 @@ bool Annotator::writePng(const std::string& path) {
     cairo_paint(cr);
     cairo_translate(cr, -x, -y);
     cairo_scale(cr, kx, ky);
-    for (const Item& a : items_) paintItem(cr, a, false);
+    for (Item& a : items_) {
+        // Copy or save mid-drag: the box has no mosaic yet and would leave the text readable.
+        if (a.type == Tool::Pixelate && !a.mosaic) pixelate(a);
+        paintItem(cr, a, false);
+    }
     cairo_destroy(cr);
     const bool ok = cairo_surface_write_to_png(out, path.c_str()) == CAIRO_STATUS_SUCCESS;
     cairo_surface_destroy(out);

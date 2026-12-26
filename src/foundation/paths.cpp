@@ -173,14 +173,15 @@ fs::path Paths::iconsDir() const {
     return fs::path(CODENAMEME_SOURCE_ROOT) / "assets" / "icons";
 }
 
-// Directories.tempImages ("/tmp/quickshell/media/images" in the rice).
+// Directories.tempImages ("/tmp/quickshell/media/images" in the rice). Both live in
+// $XDG_RUNTIME_DIR: a fixed /tmp name is readable and pre-creatable by other users.
 fs::path Paths::tempImagesDir() const {
-    return fs::path("/tmp") / "codenamemeep" / "media" / "images";
+    return runtimeDir / "codenamemeep" / "media" / "images";
 }
 
 // Directories.screenshotTemp ("/tmp/quickshell/media/screenshot").
 fs::path Paths::screenshotTempDir() const {
-    return fs::path("/tmp") / "codenamemeep" / "media" / "screenshot";
+    return runtimeDir / "codenamemeep" / "media" / "screenshot";
 }
 
 std::string selfExecutable() {

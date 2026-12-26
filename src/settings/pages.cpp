@@ -5,6 +5,7 @@
 // with Gemini" and AI policy, Services' system prompt, Background's "Auto
 // styling with Gemini" (and Interface's translator toggle).
 #include "settings/pages.h"
+#include "overlay/floatingimage.h"  // shellSingleQuoteEscape
 
 #include <cairo.h>
 
@@ -117,12 +118,12 @@ public:
         const std::string switchwall = scripts + "/colors/switchwall.sh";
         if (part == 0 || part == 1) {
             if (running_) return;  // enabled: !randomWallProc.running
-            host_.run({"bash", "-c", scripts + (part == 0 ? "/colors/random/random_konachan_wall.sh"
-                                                           : "/colors/random/random_osu_wall.sh")});
+            host_.run({"bash", "-c", "'" + shellSingleQuoteEscape(scripts + (part == 0 ? "/colors/random/random_konachan_wall.sh"
+                                                                 : "/colors/random/random_osu_wall.sh")) + "'"});
         } else if (part == 2) {
             host_.run({switchwall});
         } else if (part == 3 || part == 4) {
-            host_.run({"bash", "-c", switchwall + " --mode " + (part == 4 ? "dark" : "light") + " --noswitch"});
+            host_.run({"bash", "-c", "'" + shellSingleQuoteEscape(switchwall) + "' --mode " + (part == 4 ? "dark" : "light") + " --noswitch"});
         }
     }
 
@@ -279,7 +280,7 @@ private:
 std::vector<FormItem> quickItems(const SettingsEnv& env, SettingsHost& host, const Tr& tr) {
     std::vector<FormItem> page;
     const auto paletteRun = [&host, &env] {
-        if (host.run) host.run({"bash", "-c", (env.shellDir / "scripts/colors/switchwall.sh").string() + " --noswitch"});
+        if (host.run) host.run({"bash", "-c", "'" + shellSingleQuoteEscape((env.shellDir / "scripts/colors/switchwall.sh").string()) + "' --noswitch"});
     };
     FormItem palette = formSelection("appearance.palette.type", {{"", tr("Auto"), "auto"},
                                                                 {"", tr("Content"), "scheme-content"},

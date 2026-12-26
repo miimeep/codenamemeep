@@ -255,6 +255,11 @@ std::string animeUrlDomain(const std::string& url) {
     return "null";  // `${null}`
 }
 
+namespace {
+// A booru reply is untrusted: no options, file:// or custom schemes.
+bool isWebUrl(const std::string& url) { return url.starts_with("https://") || url.starts_with("http://"); }
+}  // namespace
+
 std::string animeFileLink(const std::string& fileUrl) {
     if (fileUrl.find("gelbooru.com") == std::string::npos) return fileUrl;
     static const std::regex kVideoCdn(R"(video-?cdn(\d+)\.gelbooru\.com)");
@@ -1455,6 +1460,7 @@ void AnimeTab::imageClicked(size_t response, size_t image) {
     if (response >= responses.size() || image >= responses[response].images.size()) return;
     const BooruResponse& r = responses[response];
     const BooruImage& data = r.images[image];
+    if (!isWebUrl(data.fileUrl)) return;
     if (animeIsVideo(data.fileExt)) {
         std::string url = data.fileUrl;
         if (url.find("gelbooru.com") != std::string::npos) {
@@ -1479,12 +1485,13 @@ void AnimeTab::menuAction(size_t response, size_t image, int action) {
     const BooruImage& data = r.images[image];
     switch (action) {
         case 0:
-            host_.spawn({"xdg-open", animeFileLink(data.fileUrl)});
+            if (isWebUrl(data.fileUrl)) host_.spawn({"xdg-open", animeFileLink(data.fileUrl)});
             break;
         case 1:
-            if (!data.source.empty()) host_.spawn({"xdg-open", data.source});
+            if (isWebUrl(data.source)) host_.spawn({"xdg-open", data.source});
             break;
         case 2: {
+            if (!isWebUrl(data.fileUrl)) break;
             const BooruProvider* provider = findBooruProvider(r.provider);
             const std::string target = data.isNsfw ? env_.nsfwDownloadDir : env_.downloadDir;
             const std::string fileName = booruPreviewFileName(data.fileUrl);

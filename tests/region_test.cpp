@@ -79,8 +79,8 @@ void testCommands() {
     CHECK(cmd[2] == "magick /a'\\''b -crop 5x5+0+0 +repage - | swappy -f - && rm '/a'\\''b'");
     c.useSatty = true;
     CHECK(snipCommand(0, 0, 5, 5, p, SnipAction::Edit, c, "")[2].find("| satty -f - &&") != std::string::npos);
-    CHECK(snipCommand(1, 2, 3, 4, p, SnipAction::Record, c, "/r.sh")[2] == "/r.sh --region '1,2 3x4'");
-    CHECK(snipCommand(1, 2, 3, 4, p, SnipAction::RecordWithSound, c, "/r.sh")[2] == "/r.sh --region '1,2 3x4' --sound");
+    CHECK(snipCommand(1, 2, 3, 4, p, SnipAction::Record, c, "/r.sh")[2] == "'/r.sh' --region '1,2 3x4'");
+    CHECK(snipCommand(1, 2, 3, 4, p, SnipAction::RecordWithSound, c, "/r.sh")[2] == "'/r.sh' --region '1,2 3x4' --sound");
     const std::string ocr = snipCommand(1, 2, 3, 4, p, SnipAction::CharRecognition, c, "")[2];
     CHECK(ocr == "magick /tmp/x/image-DP-1 -crop 3x4+1+2 +repage '/tmp/x/image-DP-1' && tesseract '/tmp/x/image-DP-1' "
                  "stdout -l $(tesseract --list-langs | awk 'NR>1{print $1}' | tr '\\n' '+' | sed 's/\\+$/\\n/') | "
@@ -184,7 +184,7 @@ void testView() {
         r.view.motion(110, 60);
         r.view.release(110, 60, BTN_LEFT);
         CHECK(r.dismissed == 0 && r.view.recording());
-        CHECK(!r.ran.empty() && r.ran[0][2] == "/r.sh --region '10,10 100x50'");
+        CHECK(!r.ran.empty() && r.ran[0][2] == "'/r.sh' --region '10,10 100x50'");
         const auto now = RegionView::Clock::now();
         const double o = r.view.postOpacity(now);
         CHECK(o >= 0.3 && o <= 0.9);
@@ -287,6 +287,14 @@ void testAnnotate() {
     button(static_cast<int>(Annotator::Tool::Pixelate));
     drag(220, 200, 280, 240);
     CHECK(a->items().size() == 5 && a->items()[4].mosaic);
+
+    // Undo during a drag takes the dragged item only; release leaves the rest.
+    r.view.press(130, 210, BTN_LEFT);
+    r.view.motion(160, 230);
+    r.view.key(XKB_KEY_z, "\x1a", ctrl);
+    r.view.motion(161, 231);
+    r.view.release(161, 231, BTN_LEFT);
+    CHECK(a->items().size() == 5);
 
     // Moving the area leaves the drawing on the picture.
     button(static_cast<int>(Annotator::Tool::Select));

@@ -738,6 +738,7 @@ struct App {
     zwp_idle_inhibit_manager_v1* idleInhibitManager = nullptr;
     hyprland_global_shortcuts_manager_v1* shortcutManager = nullptr;
     std::vector<std::unique_ptr<Output>> outputs;
+    std::vector<std::unique_ptr<Output>> retiredOutputs;  // unplugged; one per hotplug
     std::vector<std::unique_ptr<BarWindow>> bars;
     std::vector<std::unique_ptr<WallpaperWindow>> wallpapers;  // Module 14
     std::unique_ptr<SidebarLeftWindow> sidebarLeft;
@@ -959,6 +960,7 @@ struct App {
     bool sinkNameDirty = true;
     Clock::time_point audioDue{};
     Clock::time_point audioRead{};
+    Clock::time_point pactlRetry{};
 
     std::time_t now = std::time(nullptr);
     long long timeKey = -1;
@@ -4282,7 +4284,7 @@ void runUtilButton(App& app, UtilKind kind) {
             break;
         case UtilKind::DarkMode: {
             const char* mode = app.theme.m3colors.darkmode ? "light" : "dark";
-            spawnDetached({"bash", "-c", scripts + "/colors/switchwall.sh --mode " + mode + " --noswitch"});
+            spawnDetached({"bash", "-c", "'" + shellSingleQuoteEscape(scripts + "/colors/switchwall.sh") + "' --mode " + mode + " --noswitch"});
             break;
         }
         case UtilKind::PerformanceProfile:
@@ -7314,6 +7316,10 @@ void registryRemove(void* data, wl_registry*, uint32_t name) {
             return true;
         });
         wl_output_release((*it)->output);
+        // Panels and popups keep Output*: they see !done and close on the next sync.
+        (*it)->output = nullptr;
+        (*it)->done = false;
+        app.retiredOutputs.push_back(std::move(*it));
         app.outputs.erase(it);
         syncBars(app);
         return;
@@ -9153,6 +9159,9 @@ int listenSocket() {
 void ipcReady(App& app, int serverFd) {
     const int client = accept4(serverFd, nullptr, nullptr, SOCK_CLOEXEC);
     if (client < 0) return;
+    const timeval limit{0, 200000};
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
     char buf[4096];
     const ssize_t n = read(client, buf, sizeof buf - 1);
     std::string reply;
@@ -9342,7 +9351,7 @@ int main(int argc, char** argv) {
 
     app.brightness = std::make_unique<Brightness>(
         *app.nightLight, [](const std::vector<std::string>& argv) { spawnDetached(argv); },
-        "/tmp/codenamemeep/brightness/antiflashbang");
+        (app.paths.runtimeDir / "codenamemeep/brightness/antiflashbang").string());
     app.brightness->setAntiFlashbang(app.config.getBool("light.antiFlashbang.enable", false), app.theme.m3colors.darkmode);
     app.brightness->onBrightnessChanged = [&app] {
         app.osd.changed(OsdIndicator::Brightness, Clock::now(), osdTimeout(app));
@@ -9471,7 +9480,14 @@ int main(int argc, char** argv) {
         }
         if (now >= app.nextResourcePoll) {
             pollResources(app);
-            if (!app.pactlSubscribe.running()) app.audioDirty = true;  // no event stream: poll
+            if (!app.pactlSubscribe.running()) {
+                app.audioDirty = true;  // no event stream: poll, and try to get it back
+                if (now >= app.pactlRetry) {
+                    app.pactlRetry = now + std::chrono::seconds(30);
+                    app.pactlBuffer.clear();
+                    app.pactlSubscribe.start({"pactl", "subscribe"});
+                }
+            }
             app.nextResourcePoll = now + std::chrono::milliseconds(
                 std::max(250, app.config.getInt("resources.updateInterval", 3000)));
         }
@@ -9587,7 +9603,8 @@ int main(int argc, char** argv) {
             if ((win->needsDraw || win->view->needsDraw() || win->view->partialRect(Clock::now())) && !win->frame && win->configured) consider(0);
             consider(win->view->timeoutMs(now));
         }
-        if (!app.sidebarRightOpen != !app.sidebarRight) consider(0);
+        // Waffle's notification centre shares sidebarRightOpen but never creates a sidebarRight.
+        if ((app.sidebarRightOpen && !waffleFamily(app)) != (app.sidebarRight != nullptr)) consider(0);
         if (const OverviewWindow* win = app.overview.get()) {
             if (win->needsDraw && !win->frame && win->configured) consider(0);
             consider(win->view->timeoutMs(now));
@@ -9689,11 +9706,9 @@ int main(int argc, char** argv) {
         const bool polledBluez = app.bluez != nullptr;
         if (polledBluez) fds.push_back({app.bluez->bus().fd(), app.bluez->bus().events(), 0});
         const size_t rightFds = fds.size();
-        if (app.wifi) {
-            app.wifi->appendPollFds(fds);
-            app.toggles->jobs().appendPollFds(fds);
-        }
-        const size_t toggleFds = rightFds + 10;
+        if (app.wifi) app.wifi->appendPollFds(fds);
+        const size_t toggleFds = fds.size();  // counted, not assumed: a wrong one never drains a pipe
+        if (app.wifi) app.toggles->jobs().appendPollFds(fds);
         const bool polledRight = app.wifi != nullptr;
         const size_t listFds = fds.size();
         const RightSidebar* polledList = app.sidebarRight ? app.sidebarRight->view.get() : nullptr;

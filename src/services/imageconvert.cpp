@@ -651,6 +651,8 @@ void ImageConverterService::startResize() {
     // The QML restarts a running batch here (its Processes ignore the second
     // start and the queue is rebuilt under them); a running batch is kept.
     if (resizeActive_ || busy()) return;
+    // As in startUpscale: a cancelled resize still exiting would count for this batch.
+    if (jobRunning(Job::Resize)) return;
     resizeActive_ = true;
     cancelled_ = false;
     fileQueue_.assign(pendingFiles_.begin() + 1, pendingFiles_.end());

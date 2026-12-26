@@ -13,6 +13,15 @@ fontconfig = dependency('fontconfig')
 harfbuzz = dependency('harfbuzz')
 xkbcommon = dependency('xkbcommon')
 nlohmann_json = dependency('nlohmann_json')
+
+# Hardening: the binary reads untrusted replies and images, and is the lock screen's PAM helper.
+cxx = meson.get_compiler('cpp')
+add_project_arguments(cxx.get_supported_arguments('-fstack-protector-strong', '-fstack-clash-protection', '-fcf-protection=full'),
+  language: ['c', 'cpp'])
+add_project_link_arguments(cxx.get_supported_link_arguments('-Wl,-z,relro', '-Wl,-z,now'), language: ['c', 'cpp'])
+if get_option('optimization') not in ['0', 'g']
+  add_project_arguments('-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=3', language: ['c', 'cpp'])
+endif
 scanner = find_program('wayland-scanner')
 
 # Protocol XML only (build time); no runtime libraries.

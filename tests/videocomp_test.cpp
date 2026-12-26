@@ -125,9 +125,9 @@ void testHelpers() {
     const std::vector<std::string> argv = videoEncodeArgv("/v/in.mkv", "veryslow", 6698, "/v/in_compressed.mp4");
     CHECK(argv.size() == 7 && argv[0] == "bash" && argv[1] == "-c");
     CHECK(argv[2] ==
-          "ffmpeg -y -i \"$0\" -c:v libx264 -preset \"$1\" -b:v \"$2\"k -pass 1 -passlogfile \"/tmp/vidcomp-passlog\" "
+          "ffmpeg -y -i \"$0\" -c:v libx264 -preset \"$1\" -b:v \"$2\"k -pass 1 -passlogfile \"${XDG_RUNTIME_DIR:-/tmp}/vidcomp-passlog\" "
           "-an -f null /dev/null && ffmpeg -y -i \"$0\" -c:v libx264 -preset \"$1\" -b:v \"$2\"k -pass 2 "
-          "-passlogfile \"/tmp/vidcomp-passlog\" -c:a aac -b:a 128k -movflags +faststart -progress pipe:1 "
+          "-passlogfile \"${XDG_RUNTIME_DIR:-/tmp}/vidcomp-passlog\" -c:a aac -b:a 128k -movflags +faststart -progress pipe:1 "
           "-nostats \"$3\"");
     CHECK(argv[3] == "/v/in.mkv" && argv[4] == "veryslow" && argv[5] == "6698" && argv[6] == "/v/in_compressed.mp4");
 }

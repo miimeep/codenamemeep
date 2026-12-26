@@ -14,6 +14,7 @@
 
 #include "bar/hyprland.h"
 #include "bar/layout.h"
+#include "bar/process.h"
 #include "bar/svgicon.h"
 #include "bar/system.h"
 #include "bar/workspaceicons.h"
@@ -682,7 +683,22 @@ void testTray(const fs::path& dir) {
 
 }  // namespace
 
+// A child blocked on a full, unread pipe must not block cancel() or the destructor.
+void testChildCancel() {
+    const std::vector<std::string> flood{"bash", "-c", "trap '' TERM; exec yes 2>/dev/null"};
+    {
+        ChildProcess child;
+        CHECK(child.start(flood, true));
+        usleep(100000);
+        child.cancel();
+        CHECK(!child.running());
+        CHECK(child.start(flood, true));  // usable at once
+        usleep(100000);
+    }  // ~ChildProcess returns (the test would time out otherwise)
+}
+
 int main() {
+    testChildCancel();
     const fs::path dir = fs::temp_directory_path() / ("codenamemeep-bar-" + std::to_string(getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);

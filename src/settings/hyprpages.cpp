@@ -1,4 +1,5 @@
 #include "settings/hyprpages.h"
+#include "overlay/floatingimage.h"  // shellSingleQuoteEscape
 
 #include <cairo.h>
 
@@ -352,7 +353,7 @@ FormItem accentItems(const SettingsEnv& env, SettingsHost& host, const SettingsT
     const std::string switchwall = (env.shellDir / "scripts/colors/switchwall.sh").string();
     SettingsHost* hostPtr = &host;
     auto regenerate = [hostPtr, switchwall] {
-        if (hostPtr->run) hostPtr->run({"bash", "-c", "'" + switchwall + "' --noswitch"});
+        if (hostPtr->run) hostPtr->run({"bash", "-c", "'" + shellSingleQuoteEscape(switchwall) + "' --noswitch"});
     };
     FormItem mode = formSelection("appearance.palette.customAccent",
                                   {{"auto_awesome", tr("From the wallpaper"), "auto"}, {"palette", tr("Custom"), "custom"}});

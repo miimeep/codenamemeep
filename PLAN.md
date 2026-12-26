@@ -2788,3 +2788,9 @@ Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
   Popup-like surfaces (sidebar, later overlays) are created on open and destroyed on
   close together with their buffers; `wl_keyboard` and the xkb keymap are only bound
   while such a surface exists.
+42. **Audit fixes.** Done. Deviations: temporary media and the antiflashbang
+    shader live under `$XDG_RUNTIME_DIR/codenamemeep`, not `/tmp` (older items
+    above that name `/tmp/codenamemeep` are superseded); booru links must be
+    http(s); the installer pins matugen 4.2.0 and Real-ESRGAN by sha256. Left
+    open: blocking `runCapture` calls (nmcli, pidof, pactl) with no timeout,
+    the Wi-Fi password in nmcli's argv, unhashed font and pip downloads.

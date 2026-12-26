@@ -620,7 +620,7 @@ int runLockScreen() {
         if (lk.repeating) consider(msUntil(now, lk.repeatDue));
         for (auto& o : lk.outputs) {
             if (!o->view) continue;
-            if (o->dirty && !o->frame) consider(0);
+            if (o->dirty && !o->frame && o->width > 0) consider(0);  // not before the first configure
             if (o->nextDraw != Clock::time_point::max() && !o->frame) consider(msUntil(now, o->nextDraw));
         }
 

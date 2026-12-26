@@ -14,7 +14,7 @@ namespace {
 constexpr const char* kAcceptedExtensions[] = {"mp4", "webm", "mkv", "avi", "mov", "flv", "wmv", "ts", "m4v"};
 constexpr const char* kNameFilter = "Video files (*.mp4 *.webm *.mkv *.avi *.mov *.flv *.wmv *.ts *.m4v)";
 // The pass log the QML shares between both passes.
-constexpr const char* kPassLog = "/tmp/vidcomp-passlog";
+constexpr const char* kPassLog = "${XDG_RUNTIME_DIR:-/tmp}/vidcomp-passlog";  // bash expands it
 constexpr size_t kMaxProgressLine = 4096;
 
 std::string lower(std::string s) {

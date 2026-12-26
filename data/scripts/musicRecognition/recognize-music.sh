@@ -3,7 +3,8 @@
 INTERVAL=2
 TOTAL_DURATION=30
 SOURCE_TYPE="monitor"  # monitor | input
-FIFO=$(mktemp -u /tmp/songrec_out_XXXXXX)
+FIFO_DIR=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/songrec_XXXXXX") || exit 1
+FIFO="$FIFO_DIR/out"
 
 while getopts "i:t:s:" opt; do
   case $opt in
@@ -36,7 +37,7 @@ mkfifo "$FIFO"
 cleanup() {
     kill "$SONGREC_PID" 2>/dev/null || true
     wait "$SONGREC_PID" 2>/dev/null
-    rm -f "$FIFO"
+    rm -rf "$FIFO_DIR"
 }
 trap cleanup EXIT
 

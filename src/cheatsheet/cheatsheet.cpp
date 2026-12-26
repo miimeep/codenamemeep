@@ -71,9 +71,12 @@ std::vector<HyprBind> parseBindsJson(const std::string& text) {
     for (const auto& b : j) {
         if (!b.is_object()) continue;
         HyprBind bind;
-        bind.modmask = b.value("modmask", 0);
-        bind.key = b.value("key", std::string());
-        bind.description = b.value("description", std::string());
+        // value() throws on a wrong-typed field.
+        if (const auto it = b.find("modmask"); it != b.end() && it->is_number_integer()) bind.modmask = it->get<int>();
+        if (const auto it = b.find("key"); it != b.end() && it->is_string()) bind.key = it->get<std::string>();
+        if (const auto it = b.find("description"); it != b.end() && it->is_string()) {
+            bind.description = it->get<std::string>();
+        }
         binds.push_back(std::move(bind));
     }
     return binds;

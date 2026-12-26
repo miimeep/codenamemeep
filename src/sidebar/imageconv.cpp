@@ -772,7 +772,7 @@ void ImageConverterView::dropPreview() {
     previewPath_.clear();
     previewW_ = previewH_ = 0;
     previewFailed_ = false;
-    if (decoder_.running()) decoder_.terminate();
+    decoder_.cancel();
 }
 
 void ImageConverterView::ensurePreview(const ImageConvLayout& l) {
