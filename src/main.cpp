@@ -18,6 +18,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -96,6 +97,7 @@
 #include "services/shortcuts.h"
 #include "services/dbusmenu.h"
 #include "services/tray.h"
+#include "selector/selector.h"
 #include "services/wallpaper.h"
 #include "services/weather.h"
 #include "ui/panelview.h"
@@ -321,7 +323,8 @@ struct SessionWindow : Surface {
 
 // A PanelView on a layer surface (ui/panelview.h): the dock, the background
 // widgets, the waffle family's panels. One per (id, output).
-enum class PanelId { Dock, ClockWidget, WeatherWidget, WaffleBar, StartMenu, ActionCenter, NotificationCenter };
+enum class PanelId { Dock, ClockWidget, WeatherWidget, WaffleBar, StartMenu, ActionCenter, NotificationCenter,
+                     WallpaperSelector };
 
 struct PanelWindow : Surface {
     PanelWindow() : Surface(SurfaceKind::Panel) {}
@@ -898,6 +901,8 @@ struct App {
     std::unique_ptr<SessionWindow> session;
     std::unique_ptr<CheatsheetWindow> cheatsheet;
     bool cheatsheetOpen = false;
+    bool wallpaperSelectorOpen = false;
+    std::string wallpaperFolder;  // where the selector was last (Wallpapers.directory)
     bool sessionOpen = false;  // GlobalStates.sessionOpen
     zwp_virtual_keyboard_manager_v1* virtualKeyboards = nullptr;
     std::optional<bool> oskPinned;  // OnScreenKeyboard.qml root.pinned (osk.pinnedOnStartup at first)
@@ -7967,6 +7972,120 @@ void syncWaffle(App& app, bool changed) {
     if (!anyWafflePanel(app)) app.waffleKit.reset();
 }
 
+std::filesystem::path wallpaperFolder(const App& app) {
+    std::error_code ec;
+    if (!app.wallpaperFolder.empty() && std::filesystem::is_directory(app.wallpaperFolder, ec)) return app.wallpaperFolder;
+    const std::filesystem::path pictures = app.paths.picturesDir();
+    if (std::filesystem::is_directory(pictures / "Wallpapers", ec)) return pictures / "Wallpapers";
+    return std::filesystem::is_directory(pictures, ec) ? pictures : app.paths.home;
+}
+
+// Wallpapers.apply / openFallbackPicker (no image: switchwall.sh asks).
+void switchWallpaper(App& app, const std::filesystem::path& image, bool dark) {
+    std::vector<std::string> argv{(riceShellDir(app) / "scripts/colors/switchwall.sh").string()};
+    if (!image.empty()) argv.insert(argv.end(), {"--image", image.string()});
+    argv.insert(argv.end(), {"--mode", dark ? "dark" : "light"});
+    spawnDetached(argv);
+}
+
+std::unique_ptr<PanelView> makeWallpaperSelector(App& app, const Output& output) {
+    const Paths& paths = app.paths;
+    WallpaperSelectorView::Env env;
+    env.close = [&app] { app.wallpaperSelectorOpen = false; };
+    env.apply = [&app](const std::filesystem::path& file, bool dark) { switchWallpaper(app, file, dark); };
+    env.systemPicker = [&app](bool dark, bool always) {
+        if (always) {
+            app.config.set("wallpaperSelector.useSystemFileDialog", true);
+            configChanged(app);
+        }
+        switchWallpaper(app, {}, dark);
+    };
+    env.folderChanged = [&app](const std::filesystem::path& folder) { app.wallpaperFolder = folder.string(); };
+    env.quickDirs = {{"home", "Home", paths.home},
+                     {"docs", "Documents", paths.userDir("DOCUMENTS", "Documents")},
+                     {"download", "Downloads", paths.userDir("DOWNLOAD", "Downloads")},
+                     {"image", "Pictures", paths.picturesDir()},
+                     {"movie", "Videos", paths.userDir("VIDEOS", "Videos")},
+                     {"", "---", {}},
+                     {"wallpaper", "Wallpapers", paths.picturesDir() / "Wallpapers"}};
+    if (app.config.getInt("policies.weeb", 1) == 1) {
+        env.quickDirs.push_back({"favorite", "Homework", paths.picturesDir() / "homework"});
+    }
+    env.current = app.config.getString("background.wallpaperPath");
+    env.dark = app.theme.m3colors.darkmode;
+    const bool vertical = app.config.getBool("bar.vertical", false);
+    env.marginTop = static_cast<int>(app.theme.sizes.hyprlandGapsOut + (vertical ? 0 : app.theme.sizes.barHeight));
+    // The logical size, so a small screen gets a smaller panel. From Hyprland:
+    // wl_output's integer scale is wrong at fractional ones.
+    const nlohmann::json monitors = nlohmann::json::parse(hyprlandRequest(paths.runtimeDir, "j/monitors"), nullptr, false);
+    for (const nlohmann::json& m : monitors.is_array() ? monitors : nlohmann::json::array()) {
+        const double scale = m.value("scale", 0.0);
+        if (m.value("name", std::string()) != output.name || scale <= 0) continue;
+        const bool turned = m.value("transform", 0) % 2 != 0;
+        env.maxWidth = m.value(turned ? "height" : "width", 1200.0) / scale;
+        env.maxHeight = m.value(turned ? "width" : "height", 800.0) / scale;
+    }
+    env.scale = std::max(1, output.scale);
+    return std::make_unique<WallpaperSelectorView>(app.theme, app.translation, std::move(env), wallpaperFolder(app));
+}
+
+// Loader { active: GlobalStates.wallpaperSelectorOpen } on the focused screen.
+void syncWallpaperSelector(App& app) {
+    PanelWindow* win = findPanel(app, PanelId::WallpaperSelector);
+    if (win && (win->closed || !win->output || !win->output->done || app.screenLocked)) app.wallpaperSelectorOpen = false;
+    if (win && !app.wallpaperSelectorOpen) destroyPanel(app, win);
+    if (win || !app.wallpaperSelectorOpen) return;
+    Output* output = focusedOutput(app);
+    if (!output || app.screenLocked ||
+        !createPanel(app, PanelId::WallpaperSelector, output, makeWallpaperSelector(app, *output),
+                     "quickshell:wallpaperSelector")) {
+        app.wallpaperSelectorOpen = false;
+    }
+}
+
+// wallpaperSelector toggle|open|close|random|state, wallpapers apply PATH.
+std::string wallpaperSelectorCommand(App& app, const std::string& command) {
+    if (command == "wallpaperSelector state") {
+        const PanelWindow* win = findPanel(app, PanelId::WallpaperSelector);
+        std::string out = std::string("open=") + (app.wallpaperSelectorOpen ? "1" : "0") + "\nfolder=" +
+                          wallpaperFolder(app).string() + "\n";
+        if (win) {
+            const auto& view = static_cast<const WallpaperSelectorView&>(*win->view);
+            out += "entries=" + std::to_string(view.entries().size()) +
+                   "\nthumbnails=" + std::to_string(view.thumbnails()) + "\n";
+        }
+        return out;
+    }
+    if (command == "wallpaperSelector random") {
+        std::vector<std::filesystem::path> pictures;
+        for (const WallpaperEntry& entry : listWallpapers(wallpaperFolder(app))) {
+            if (!entry.directory) pictures.push_back(entry.path);
+        }
+        if (pictures.empty()) return "no pictures in " + wallpaperFolder(app).string() + "\n";
+        std::random_device seed;
+        switchWallpaper(app, pictures[std::uniform_int_distribution<size_t>(0, pictures.size() - 1)(seed)],
+                        app.theme.m3colors.darkmode);
+        return "ok\n";
+    }
+    if (command == "wallpaperSelector close") {
+        app.wallpaperSelectorOpen = false;
+    } else if (command == "wallpaperSelector toggle" || command == "wallpaperSelector open") {
+        if (app.config.getBool("wallpaperSelector.useSystemFileDialog", false)) {
+            switchWallpaper(app, {}, app.theme.m3colors.darkmode);
+        } else {
+            app.wallpaperSelectorOpen = command == "wallpaperSelector open" || !app.wallpaperSelectorOpen;
+        }
+    } else if (command.starts_with("wallpapers apply ")) {
+        const std::filesystem::path path = command.substr(std::string("wallpapers apply ").size());
+        std::error_code ec;
+        if (!path.is_absolute() || !std::filesystem::is_regular_file(path, ec)) return "not a file (give a full path)\n";
+        switchWallpaper(app, path, app.theme.m3colors.darkmode);
+    } else {
+        return "unknown command\n";
+    }
+    return "ok\n";
+}
+
 // The panels' surfaces follow the config and the panel family; only what is
 // shown exists.
 void syncPanels(App& app, Clock::time_point now) {
@@ -7975,6 +8094,7 @@ void syncPanels(App& app, Clock::time_point now) {
     syncDocks(app, changed);
     syncBackgroundWidgets(app, changed, now);
     syncWaffle(app, changed);
+    syncWallpaperSelector(app);
     startPanelPreview(app);
     if (changed) {
         for (auto& panel : app.panels) panel->view->needsDraw = true;
@@ -8812,6 +8932,9 @@ std::string handleCommand(App& app, const std::string& command) {
 
     // Overlay.qml IpcHandler { target: "overlay" } (+ state and the
     // taskbar's WidgetButton actions for scripting/tests).
+    if (command.starts_with("wallpaperSelector ") || command.starts_with("wallpapers apply ")) {
+        return wallpaperSelectorCommand(app, command);
+    }
     // Cheatsheet.qml IpcHandler { target: "cheatsheet" }.
     if (command == "cheatsheet toggle" || command == "cheatsheet open" || command == "cheatsheet close") {
         app.cheatsheetOpen = command == "cheatsheet toggle" ? !app.cheatsheetOpen : command == "cheatsheet open";
@@ -9330,6 +9453,7 @@ void printUsage() {
         "  idle state | idle toggle | idle on | idle off\n"
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
         "  sysinfo | wallpaper state\n"
+        "  wallpaperSelector toggle|open|close|random|state | wallpapers apply PATH\n"
         "  mpris state | mpris playPause | mpris previous | mpris next | mpris pauseAll\n"
         "  mediaControls state | mediaControls toggle | mediaControls open | mediaControls close\n"
         "  osdVolume state | osdVolume trigger | osdVolume hide | osdVolume toggle\n"

@@ -45,7 +45,7 @@ void testTable() {
         CHECK(spec.description && *spec.description);
         if (spec.action == ShortcutAction::Command) CHECK(spec.onPressed || spec.onReleased);
     }
-    CHECK(table.size() == 43);
+    CHECK(table.size() == 45);
 
     // QML handlers mapped to the IPC commands that implement them.
     CHECK(command("barToggle", true) == "bar toggle");
@@ -71,6 +71,8 @@ void testTable() {
     CHECK(command("sessionToggle", true) == "session toggle");
     CHECK(command("sessionOpen", true) == "session open");
     CHECK(command("cheatsheetToggle", true) == "cheatsheet toggle");
+    CHECK(command("wallpaperSelectorToggle", true) == "wallpaperSelector toggle");
+    CHECK(command("wallpaperSelectorRandom", true) == "wallpaperSelector random");
     CHECK(command("cheatsheetClose", true) == "cheatsheet close");
     CHECK(command("oskToggle", true) == "osk toggle");
     CHECK(command("oskOpen", true) == "osk open");

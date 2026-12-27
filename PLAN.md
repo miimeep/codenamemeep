@@ -2808,3 +2808,7 @@ Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
 46. **"install " search.** Done. Not in the QML. `scripts/packages.sh` follows
     portage-search-tv's list-into-`fzf` pipeline for Arch and Gentoo;
     `services/packages` builds the install command.
+47. **Wallpaper selector.** Done. `selector/` ports the QML panel as a panel
+    view; thumbnails come from the wallpaper decode helper, only for cells on
+    screen, instead of the thumbnail scripts. "/" with no search is not typed,
+    and Left and Right always move the grid.

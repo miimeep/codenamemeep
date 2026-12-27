@@ -1,7 +1,7 @@
 -- Keybinds: the ii rice's hyprland/keybinds.lua for codenamemeep. Shell keys
 -- fire the quickshell:* global shortcuts that codenamemeep registers (app id
 -- "quickshell", as Quickshell did), so they work the same; nothing calls qs.
--- Features codenamemeep doesn't have (wallpaper selector, AI) have no keys here.
+-- Features codenamemeep doesn't have (AI) have no keys here.
 
 workspaceGroupSize = 10
 local function workspace_in_group(i)
@@ -73,8 +73,8 @@ hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO
 hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 2%-"),
     { locked = true, repeating = true })
 
-hl.bind("CTRL + SUPER + T", hl.dsp.exec_cmd(CNM_SCRIPTS .. "/colors/switchwall.sh"),
-    { description = "Shell: Change wallpaper" })
+hl.bind("CTRL + SUPER + T", shell("wallpaperSelectorToggle"), { description = "Shell: Change wallpaper" })
+hl.bind("CTRL + SUPER + ALT + T", shell("wallpaperSelectorRandom"), { description = "Shell: Random wallpaper" })
 -- Restart: ask the daemon to quit, wait (max 1 s) for its socket to go, start it again.
 hl.bind("CTRL + SUPER + R", hl.dsp.exec_cmd(CNM .. " quit; for i in 1 2 3 4 5 6 7 8 9 10; do "
     .. CNM .. " ping >/dev/null 2>&1 || break; sleep 0.1; done; " .. CNM),

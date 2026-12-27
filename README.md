@@ -33,7 +33,7 @@ Gemini and Translator parts of the rice are left out on purpose, and a test
 | Dock (pinned apps, window previews, auto-hide/pin), background clock and weather widgets | done |
 | Windows-like "waffle" panel family: taskbar, Start menu, action centre, notification centre (Ctrl+Super+P) | done |
 | Lock screen (`codenamemeep lock`: blurred wallpaper, clock, password and power toolbars, PAM, fingerprint) | done |
-| Wallpaper selector | not ported (switchwall.sh still works) |
+| Wallpaper selector (Ctrl+Super+T; random from its folder: Ctrl+Super+Alt+T) | done |
 
 ## Build
 
@@ -221,7 +221,7 @@ Settings → About → Updates has two buttons.
    followed by `codenamemeep &`.
 
 To go back: remove the `require` line, uncomment the qs line and reload.
-Binds for features not ported (wallpaper selector, ...) fall back
+Binds for features not ported (AI, ...) fall back
 to the rice's own fallbacks automatically. The snippet's comments list every
 bind and its status.
 

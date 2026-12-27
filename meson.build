@@ -285,7 +285,7 @@ osk_dep = declare_dependency(
 # The dock, the background widgets and the waffle family: views on the
 # generic panel host (ui/panelview.h).
 panels_lib = static_library('panels',
-  files('src/dock/dock.cpp', 'src/background/widgets.cpp', 'src/waffle/kit.cpp', 'src/waffle/taskbar.cpp', 'src/waffle/startmenu.cpp', 'src/waffle/actioncenter.cpp', 'src/waffle/notificationcenter.cpp'),
+  files('src/dock/dock.cpp', 'src/background/widgets.cpp', 'src/selector/selector.cpp', 'src/waffle/kit.cpp', 'src/waffle/taskbar.cpp', 'src/waffle/startmenu.cpp', 'src/waffle/actioncenter.cpp', 'src/waffle/notificationcenter.cpp'),
   dependencies: [ui_dep, services_dep, bar_dep, overview_dep, rightbar_dep, notifications_dep, nlohmann_json, xkbcommon],
   include_directories: include_directories('src'),
 )
@@ -531,6 +531,7 @@ shell_test = executable('shell-test',
 test('shell', shell_test)
 emoji_font_test = executable('emoji-font-test', 'tests/emoji_font_test.cpp', dependencies: [ui_dep, fontconfig])
 test('emoji-font', emoji_font_test)
+test('selector', executable('selector-test', 'tests/selector_test.cpp', dependencies: [panels_dep]))
 test('power', executable('power-test', 'tests/power_test.cpp', dependencies: [services_dep]))
 test('dots', find_program('bash'), args: [files('tests/dots_test.sh'), meson.project_source_root()])
 test('update', find_program('bash'), args: [files('tests/update_test.sh'), meson.project_source_root()])

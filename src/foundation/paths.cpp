@@ -77,9 +77,13 @@ fs::path Paths::ipcSocket() const {
 
 // $XDG_CONFIG_HOME/user-dirs.dirs: XDG_PICTURES_DIR="$HOME/Pictures"
 fs::path Paths::picturesDir() const {
+    return userDir("PICTURES", "Pictures");
+}
+
+fs::path Paths::userDir(const std::string& name, const std::string& fallback) const {
     std::ifstream in(configHome / "user-dirs.dirs");
     std::string line;
-    const std::string key = "XDG_PICTURES_DIR=";
+    const std::string key = "XDG_" + name + "_DIR=";
     while (std::getline(in, line)) {
         if (line.rfind(key, 0) != 0) continue;
         std::string value = line.substr(key.size());
@@ -87,7 +91,7 @@ fs::path Paths::picturesDir() const {
         if (value.rfind("$HOME", 0) == 0) value = home.string() + value.substr(5);
         if (!value.empty() && value.front() == '/') return fs::path(value);
     }
-    return home / "Pictures";
+    return home / fallback;
 }
 
 fs::path Paths::coverArtDir() const {

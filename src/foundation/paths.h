@@ -32,6 +32,8 @@ public:
     std::filesystem::path ipcSocket() const;
     // xdg-user-dirs PICTURES (Directories.pictures).
     std::filesystem::path picturesDir() const;
+    // The same for another of user-dirs.dirs' keys; `fallback` is under home.
+    std::filesystem::path userDir(const std::string& key, const std::string& fallback) const;
     // Directories.booruPreviews/booruDownloads/booruDownloadsNsfw. Previews
     // use this daemon's own cache dir so a running Quickshell (which wipes its
     // copy on start) never races it.

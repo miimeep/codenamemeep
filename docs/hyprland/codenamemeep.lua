@@ -21,7 +21,7 @@
 --   * Fallbacks: every `qsIsAlive || fallback` bind now runs its fallback only
 --     when no client has registered the matching quickshell:NAME shortcut
 --     (asked via `hyprctl -j globalshortcuts`). So the fallback still works for
---     features codenamemeep has not ported (wallpaper selector, ...), and stops
+--     features codenamemeep has not ported (AI, ...), and stops
 --     on its own once a later module registers the shortcut.
 --   * Super+I opens the codenamemeep Settings window; brightness keys use
 --     `codenamemeep brightness ...`; Ctrl+Super+R restarts codenamemeep.
@@ -172,8 +172,8 @@ hl.window_rule({ name = "suppress-maximize-events", match = { class = ".*" }, su
 --   oskToggle                     ported   Super+K (types through zwp_virtual_keyboard_v1, no ydotool)
 --   oskOpen                       ported
 --   oskClose                      ported
---   wallpaperSelectorToggle       not planned  Ctrl+Super+T: switchwall.sh fallback
---   wallpaperSelectorRandom       not planned  Ctrl+Super+Alt+T
+--   wallpaperSelectorToggle       ported   Ctrl+Super+T (switchwall.sh while codenamemeep is not running)
+--   wallpaperSelectorRandom       ported   Ctrl+Super+Alt+T
 --   toggleLightDark               not planned  Ctrl+Super+Shift+D
 --   panelFamilyCycle              ported   Ctrl+Super+P (ii <-> the Windows-like waffle family)
      Other qs uses left in hyprland/*.lua: Shift+Super+Alt+/ (welcome.qml) and
