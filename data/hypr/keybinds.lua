@@ -85,7 +85,7 @@ hl.bind("SUPER + SHIFT + S", shell("regionScreenshot"), { description = "Utiliti
 hl.bind("SUPER + SHIFT + A", shell("regionSearch"), { description = "Utilities: Google Lens" })
 hl.bind("SUPER + SHIFT + X", shell("regionOcr"), { description = "Utilities: Character recognition >> clipboard" })
 hl.bind("SUPER + SHIFT + C", hl.dsp.exec_cmd("hyprpicker -a"), { description = "Utilities: Pick color #RRGGBB >> clipboard" })
-hl.bind("SUPER + SHIFT + R", shell("regionRecord"), { locked = true, description = "Utilities: Record region (no sound)" })
+hl.bind("SUPER + SHIFT + R", shell("regionRecord"), { locked = true, description = "Utilities: Record region" })
 hl.bind("SUPER + ALT + R", shell("regionRecord"), { locked = true })
 hl.bind("CTRL + ALT + R", hl.dsp.exec_cmd(CNM_SCRIPTS .. "/videos/record.sh --fullscreen"), { locked = true })
 hl.bind("SUPER + SHIFT + ALT + R", hl.dsp.exec_cmd(CNM_SCRIPTS .. "/videos/record.sh --fullscreen --sound"),
