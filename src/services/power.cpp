@@ -39,7 +39,19 @@ bool isCard(const std::string& name) {
 }  // namespace
 
 const char* powerModeName(PowerMode mode) {
-    return mode == PowerMode::Performance ? "performance" : "saver";
+    switch (mode) {
+        case PowerMode::Saver: return "saver";
+        case PowerMode::Performance: return "performance";
+        case PowerMode::Balanced: break;
+    }
+    return "balanced";
+}
+
+std::optional<PowerMode> parsePowerMode(const std::string& name) {
+    for (const PowerMode mode : {PowerMode::Saver, PowerMode::Balanced, PowerMode::Performance}) {
+        if (name == powerModeName(mode)) return mode;
+    }
+    return std::nullopt;
 }
 
 bool isLaptop(const fs::path& sys) {
@@ -114,27 +126,28 @@ std::vector<std::pair<std::string, std::string>> gpuEnvironment(const Machine& m
     const Gpu* dgpu = machine.discrete();
     if (!dgpu) return {};
     const bool fast = mode == PowerMode::Performance;
+    const bool saver = mode == PowerMode::Saver;
     const bool nvidia = dgpu->vendor == "0x10de";
     const bool proprietary = nvidia && dgpu->driver != "nouveau";
-    // Every variable is set in both modes: a Hyprland reload cannot unset one.
+    // Every mode names every variable: a Hyprland reload cannot unset one.
     std::vector<std::pair<std::string, std::string>> env = {
         {"DRI_PRIME", fast && !proprietary ? "1" : "0"},
         {"__NV_PRIME_RENDER_OFFLOAD", fast && proprietary ? "1" : "0"},
-        {"__VK_LAYER_NV_optimus", fast && proprietary ? "NVIDIA_only" : "non_NVIDIA_only"},
+        {"__VK_LAYER_NV_optimus", fast && proprietary ? "NVIDIA_only" : saver ? "non_NVIDIA_only" : ""},
         {"__GLX_VENDOR_LIBRARY_NAME", fast && proprietary ? "nvidia" : "mesa"},
     };
     // Vulkan and EGL loaders open every driver they find, which wakes the card.
     const char* dgpuDriver = nvidia ? "*nvidia*,*nouveau*"
                              : dgpu->vendor == "0x1002" && machine.integrated()->vendor != "0x1002" ? "*radeon*"
                                                                                                     : "";
-    env.emplace_back("VK_LOADER_DRIVERS_DISABLE", fast ? "" : dgpuDriver);
+    env.emplace_back("VK_LOADER_DRIVERS_DISABLE", saver ? dgpuDriver : "");
     if (proprietary) {
         const fs::path vendors = usrShare / "glvnd" / "egl_vendor.d";
         std::error_code ec;
         if (fs::exists(vendors / "50_mesa.json", ec) && fs::exists(vendors / "10_nvidia.json", ec)) {
             const std::string mesa = (vendors / "50_mesa.json").string();
             env.emplace_back("__EGL_VENDOR_LIBRARY_FILENAMES",
-                             fast ? (vendors / "10_nvidia.json").string() + ":" + mesa : mesa);
+                             saver ? mesa : (vendors / "10_nvidia.json").string() + ":" + mesa);
         }
     }
     return env;
@@ -145,9 +158,14 @@ std::string powerSettingsLua(const Machine& machine, PowerMode mode, const fs::p
     const Gpu* own = machine.integrated();
     const Gpu* dgpu = machine.discrete();
     if (!own || !dgpu) return out;
-    for (const auto& [name, value] : gpuEnvironment(machine, mode, usrShare)) {
-        out += "hl.env(" + luaQuote(name) + ", " + luaQuote(value) + ")\n";
+    const auto env = gpuEnvironment(machine, mode, usrShare);
+    if (mode == PowerMode::Balanced) {
+        // Only over what a profile set earlier in this session (DRI_PRIME is in all of them).
+        out += "if os.getenv(\"DRI_PRIME\") then\n";
+        for (const auto& [name, value] : env) out += "  hl.env(" + luaQuote(name) + ", " + luaQuote(value) + ")\n";
+        return out + "end\n";
     }
+    for (const auto& [name, value] : env) out += "hl.env(" + luaQuote(name) + ", " + luaQuote(value) + ")\n";
     // Card numbers move between boots, so they are looked up as Hyprland starts.
     out += R"(do
   local function read(path)
@@ -188,7 +206,7 @@ end
 }
 
 std::string powerModeIn(const std::string& settingsLua) {
-    for (const char* mode : {"saver", "performance"}) {
+    for (const char* mode : {"saver", "balanced", "performance"}) {
         if (settingsLua.find(std::string("\n-- power: ") + mode + "\n") != std::string::npos) return mode;
     }
     return {};

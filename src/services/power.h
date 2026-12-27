@@ -1,20 +1,23 @@
-// The two power profiles, on laptops only: Energy Saver (power-saver, the
-// integrated GPU) and Performance (performance, the discrete GPU). This finds
-// the machine and says what each profile means; the daemon applies it.
+// The three power profiles, on laptops only: Energy Saver (power-saver, the
+// integrated GPU), Balanced (balanced, the system's own GPU choice: integrated,
+// discrete for programs that ask) and Performance (performance, the discrete
+// GPU). This finds the machine and says what each means; the daemon applies it.
 //
 // New programs follow at once (environment). The compositor picks its GPU when
 // it starts, so AQ_DRM_DEVICES in settings.lua waits for the next login.
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace codenamemeep {
 
-enum class PowerMode { Saver, Performance };
-const char* powerModeName(PowerMode mode);  // "saver", "performance" (config power.profile)
+enum class PowerMode { Saver, Balanced, Performance };
+const char* powerModeName(PowerMode mode);  // "saver", "balanced", "performance" (config power.profile)
+std::optional<PowerMode> parsePowerMode(const std::string& name);
 
 struct Gpu {
     std::string card;    // "card1": numbers move between boots, so never written out
@@ -37,12 +40,14 @@ struct Machine {
 bool isLaptop(const std::filesystem::path& sys);
 Machine detectMachine(const std::filesystem::path& sys = "/sys");
 
-// What programs started under `mode` get; empty without two GPUs.
+// What programs started under `mode` get; empty without two GPUs. Balanced
+// forces nothing: these values only undo another mode's, where that is needed.
 // `usrShare` holds glvnd's EGL vendor files.
 std::vector<std::pair<std::string, std::string>> gpuEnvironment(const Machine& machine, PowerMode mode,
                                                                 const std::filesystem::path& usrShare = "/usr/share");
 // The part of settings.lua for `mode`: a "-- power: MODE" line, then for two
-// GPUs the environment and the compositor's AQ_DRM_DEVICES.
+// GPUs the environment and the compositor's AQ_DRM_DEVICES. Balanced leaves a
+// fresh login untouched.
 std::string powerSettingsLua(const Machine& machine, PowerMode mode,
                              const std::filesystem::path& usrShare = "/usr/share");
 // The mode a settings.lua was written for ("" when none).

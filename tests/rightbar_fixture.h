@@ -54,7 +54,7 @@ struct RightFixture {
     ToggleService toggles{ToggleService::Env{translation, config, "/nonexistent/ii", dir,
                                              [this](const std::vector<std::string>& argv) { spawned.push_back(argv); }, [] {},
                                              [this] { return powerMode; },
-                                             [this] { powerMode = powerMode == "saver" ? "performance" : "saver"; }}};
+                                             [this] { powerMode = powerMode == "saver" ? "balanced" : "saver"; }}};
     Clock::time_point now = Clock::now();
     int64_t wallMs = 1'800'000'000'000;  // Date.now() for the timers
     std::vector<std::vector<std::string>> timerSpawned;

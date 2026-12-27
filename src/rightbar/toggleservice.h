@@ -53,7 +53,7 @@ public:
         std::filesystem::path configHome;
         std::function<void(const std::vector<std::string>&)> spawn;
         std::function<void()> changed;
-        // The laptop power profile: "saver", "performance", or "" on a desktop.
+        // The laptop power profile: "saver", "balanced", "performance", or "" on a desktop.
         std::function<std::string()> powerMode{};
         std::function<void()> togglePower{};
     };

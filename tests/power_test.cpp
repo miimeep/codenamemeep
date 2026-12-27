@@ -73,6 +73,14 @@ int main() {
     CHECK(saver["VK_LOADER_DRIVERS_DISABLE"] == "*nvidia*,*nouveau*" && fast["VK_LOADER_DRIVERS_DISABLE"].empty());
     CHECK(saver["__EGL_VENDOR_LIBRARY_FILENAMES"].find("nvidia") == std::string::npos);
     CHECK(saver.size() == fast.size());  // a reload cannot unset a variable
+    // Balanced forces nothing: both GPUs' drivers stay visible, no compositor order.
+    auto usual = asMap(gpuEnvironment(m, PowerMode::Balanced, root / "share"));
+    CHECK(usual.size() == fast.size() && usual["VK_LOADER_DRIVERS_DISABLE"].empty() && usual["__VK_LAYER_NV_optimus"].empty());
+    CHECK(usual["__NV_PRIME_RENDER_OFFLOAD"] == "0" && usual["__EGL_VENDOR_LIBRARY_FILENAMES"].find("nvidia") != std::string::npos);
+    const std::string neutral = powerSettingsLua(m, PowerMode::Balanced, root / "share");
+    CHECK(powerModeIn(neutral) == "balanced" && neutral.find("AQ_DRM") == std::string::npos);
+    CHECK(neutral.find("if os.getenv(\"DRI_PRIME\")") != std::string::npos);
+    CHECK(parsePowerMode("balanced") == PowerMode::Balanced && !parsePowerMode("turbo"));
 
     const std::string lua = powerSettingsLua(m, PowerMode::Performance, root / "share");
     CHECK(powerModeIn(lua) == "performance" && powerModeIn("hl.env(\"A\", \"b\")\n").empty());
@@ -97,6 +105,7 @@ int main() {
             return out;
         };
         CHECK(devices(PowerMode::Performance) == "/dev/dri/card0:/dev/dri/card1");
+        CHECK(devices(PowerMode::Balanced).empty());  // and it is valid Lua
         CHECK(devices(PowerMode::Saver) == "/dev/dri/card1");
         write(sys / "class/drm/card0-HDMI-A-1/status", "connected");
         CHECK(devices(PowerMode::Saver) == "/dev/dri/card1:/dev/dri/card0");

@@ -267,10 +267,10 @@ QuickToggle QuickPanel::toggle(const std::string& type) const {
         const std::string profile = service.powerProfile();
         t.available = !profile.empty();
         t.name = tr.tr("Power Profile");
-        t.toggled = profile == "performance";
-        t.icon = t.toggled ? "local_fire_department" : "energy_savings_leaf";
-        t.status = tr.tr(t.toggled ? "Performance" : "Energy Saver");
-        t.tooltip = tr.tr("Energy Saver / Performance");
+        t.toggled = profile != "balanced";
+        t.icon = profile == "performance" ? "local_fire_department" : profile == "saver" ? "energy_savings_leaf" : "airwave";
+        t.status = tr.tr(profile == "performance" ? "Performance" : profile == "saver" ? "Energy Saver" : "Balanced");
+        t.tooltip = tr.tr("Click to cycle through power profiles");
         t.action = [&service] { service.togglePowerProfile(); };
     } else if (type == "musicRecognition") {
         const bool monitor = service.songRecMonitor();

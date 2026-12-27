@@ -166,12 +166,14 @@ change.
 
 ## Power profiles (laptops)
 
-Two states, from the quick toggle, the bar button, Settings → General → Power
-profile, or `codenamemeep power saver|performance|toggle|state`:
+Three states, from the quick toggle, the bar button, Settings → General → Power
+profile, or `codenamemeep power saver|balanced|performance|toggle|state`:
 
 - **Energy Saver**: `power-saver`, and programs and the desktop use the
   integrated GPU. A screen on a port wired to the discrete GPU works only if it
   is plugged in at login.
+- **Balanced**: `balanced`, and the system's usual GPU choice: integrated, with
+  the discrete one for programs that ask for it. Nothing is forced.
 - **Performance**: `performance`, and they use the discrete GPU.
 
 The system profile and newly started programs follow at once. Open programs

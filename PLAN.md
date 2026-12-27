@@ -2802,3 +2802,6 @@ Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
     cycle: `services/power` detects the laptop and its GPUs from /sys, the
     daemon sets the profile and launch environment and writes the GPU part of
     settings.lua.
+45. **Balanced profile.** Done. A third state between the two: `balanced` with no
+    GPU forced, as the machine behaves without the shell. The toggle cycles
+    Energy Saver, Balanced, Performance.

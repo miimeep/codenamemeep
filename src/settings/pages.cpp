@@ -349,9 +349,10 @@ std::vector<FormItem> generalItems(const SettingsEnv& env, SettingsHost& host, c
         page.push_back(formSection(
             "speed", tr("Power profile"),
             {formSelection("power.profile", {{"energy_savings_leaf", tr("Energy Saver"), "saver"},
+                                             {"airwave", tr("Balanced"), "balanced"},
                                              {"local_fire_department", tr("Performance"), "performance"}}),
-             formHint(tr("Energy Saver uses the integrated GPU, Performance the discrete one. Apps already open "
-                         "keep theirs; the desktop itself switches at the next login."))}));
+             formHint(tr("Energy Saver uses the integrated GPU, Performance the discrete one, Balanced lets each "
+                         "app have its usual one. Open apps keep theirs; the desktop switches at the next login."))}));
     }
 
     std::vector<FormOption> languages{{"", tr("Auto (System)"), "auto"}};

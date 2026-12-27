@@ -8282,9 +8282,7 @@ std::filesystem::path hyprSettingsFile(const App& app) {
 std::string hyprSettingsText(const App& app, const XkbNames* names = nullptr) {
     std::string text = renderHyprSettings(app.config, names);
     const std::string mode = app.config.getString("power.profile");
-    if (app.machine.laptop && (mode == "saver" || mode == "performance")) {
-        text += powerSettingsLua(app.machine, mode == "saver" ? PowerMode::Saver : PowerMode::Performance);
-    }
+    if (const auto power = parsePowerMode(mode); app.machine.laptop && power) text += powerSettingsLua(app.machine, *power);
     return text;
 }
 
@@ -8348,31 +8346,37 @@ void hyprSettingsChanged(App& app) {
 // programs get (from this daemon and from Hyprland) and settings.lua.
 void applyPower(App& app) {
     const std::string name = app.config.getString("power.profile");
-    if (!app.machine.laptop || (name != "saver" && name != "performance")) return;
+    const auto parsed = parsePowerMode(name);
+    if (!app.machine.laptop || !parsed) return;
     if (name == app.powerApplied) return;
     const bool switching = !app.powerApplied.empty();
     app.powerApplied = name;
-    const PowerMode mode = name == "saver" ? PowerMode::Saver : PowerMode::Performance;
+    const PowerMode mode = *parsed;
     spawnDetached({"bash", "-c",
                    "powerprofilesctl set \"$1\" || notify-send -a Shell 'Power profile' \"$2\"", "bash",
-                   mode == PowerMode::Saver ? "power-saver" : "performance",
+                   mode == PowerMode::Saver ? "power-saver" : name,
                    app.translation.tr("The system power profile could not be set (power-profiles-daemon).")});
     const auto env = gpuEnvironment(app.machine, mode);
     if (!env.empty()) {
         std::vector<std::string> activation{"dbus-update-activation-environment", "--systemd"};
         for (const auto& [key, value] : env) {
-            setenv(key.c_str(), value.c_str(), 1);  // what the launcher and dock start
+            // What the launcher and dock start. Balanced: nothing forced.
+            if (mode == PowerMode::Balanced) unsetenv(key.c_str());
+            else setenv(key.c_str(), value.c_str(), 1);
             activation.push_back(key + "=" + value);
         }
-        spawnDetached(activation);
+        // D-Bus activation cannot unset; in Balanced, a fresh login needs nothing.
+        if (mode != PowerMode::Balanced || switching) spawnDetached(activation);
     }
     app.hyprSettingsDue = Clock::now();
-    const bool compositorBehind = !env.empty() && app.sessionPower != name;
+    // A session that started with no profile has the system's choice: Balanced.
+    const bool compositorBehind = !env.empty() && (app.sessionPower.empty() ? "balanced" : app.sessionPower) != name;
     const std::filesystem::path awake = mode == PowerMode::Saver ? gpuKeptAwake(app.machine) : std::filesystem::path{};
     std::string note;
     if (compositorBehind) {
-        note = app.translation.tr(mode == PowerMode::Saver ? "Restart session to move compositor to iGPU"
-                                                           : "Restart session to move compositor to dGPU");
+        note = app.translation.tr(mode == PowerMode::Saver         ? "Restart session to move compositor to iGPU"
+                                  : mode == PowerMode::Performance ? "Restart session to move compositor to dGPU"
+                                                                   : "Restart session to give the compositor both GPUs again");
     }
     if (!awake.empty()) {
         if (!note.empty()) note += "\n";
@@ -8402,9 +8406,11 @@ void startPower(App& app) {
         std::ofstream(record, std::ios::trunc) << session << ' ' << app.sessionPower << '\n';
     }
     const std::string configured = app.config.getString("power.profile");
-    if (configured != "saver" && configured != "performance") {
-        app.config.set("power.profile", runCapture({"powerprofilesctl", "get"}).starts_with("performance") ? "performance"
-                                                                                                           : "saver");
+    if (!parsePowerMode(configured)) {
+        const std::string system = runCapture({"powerprofilesctl", "get"});
+        app.config.set("power.profile", system.starts_with("performance")   ? "performance"
+                                        : system.starts_with("power-saver") ? "saver"
+                                                                            : "balanced");
     }
     applyPower(app);
 }
@@ -8415,7 +8421,12 @@ void setPower(App& app, const std::string& mode) {
 }
 
 void togglePower(App& app) {
-    if (app.machine.laptop) setPower(app, app.powerApplied == "performance" ? "saver" : "performance");
+    // Energy Saver -> Balanced -> Performance -> ...
+    if (app.machine.laptop) {
+        setPower(app, app.powerApplied == "saver"      ? "balanced"
+                      : app.powerApplied == "balanced" ? "performance"
+                                                       : "saver");
+    }
 }
 
 void configChanged(App& app) {
@@ -8928,7 +8939,7 @@ std::string handleCommand(App& app, const std::string& command) {
     }
     // Idle.toggleInhibit (the IdleInhibitor quick toggle).
     if (command == "power state" || command == "power toggle" || command == "power saver" ||
-        command == "power performance") {
+        command == "power balanced" || command == "power performance") {
         if (!app.machine.laptop) return "not available on desktop\n";
         if (command == "power toggle") togglePower(app);
         else if (command != "power state") setPower(app, command.substr(6));
@@ -9311,7 +9322,7 @@ void printUsage() {
         "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n"
         "  overlay toggle | overlay open | overlay close | overlay state | overlay widget ID | overlay center ID\n"
         "  brightness increment | brightness decrement | brightness state\n"
-        "  power state | power toggle | power saver | power performance   (laptops)\n"
+        "  power state | power toggle | power saver | power balanced | power performance   (laptops)\n"
         "  nightlight state | nightlight toggle | nightlight on | nightlight off | nightlight gamma N\n"
         "  idle state | idle toggle | idle on | idle off\n"
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
