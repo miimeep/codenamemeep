@@ -13,6 +13,8 @@
 #                                config with backups); sudo and downloads still ask
 #   ./install.sh --download      also yes to downloads (fonts, matugen binary,
 #                                Python venv, Real-ESRGAN); sudo still asks
+#   ./install.sh --all           yes to everything, sudo steps included (the
+#                                Settings app's updater; sudo may ask for a password)
 #   ./install.sh --skip=LIST     skip steps: packages,network,fonts,cursor,venv,
 #                                esrgan,build,colors,theming,hypr,lock,eza (comma
 #                                separated)
@@ -24,16 +26,18 @@ PREFIX="$HOME/.local"
 DRY=0
 YES=0
 DOWNLOAD=0
+ALL=0
 SKIP=","
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY=1 ;;
         --yes|-y) YES=1 ;;
         --download) DOWNLOAD=1 ;;
+        --all) ALL=1; YES=1; DOWNLOAD=1 ;;
         --skip=*) SKIP=",${1#--skip=}," ;;
         --prefix) PREFIX=${2:?--prefix needs a directory}; shift ;;
         --prefix=*) PREFIX=${1#--prefix=} ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -60,7 +64,7 @@ prompt() {  # prompt "question" auto -> 0 for yes; auto=1 answers yes without as
 }
 ask() { prompt "$1" "$YES"; }               # local steps
 ask_net() { prompt "$1" "$DOWNLOAD"; }      # downloads
-ask_sudo() { prompt "$1" 0; }               # anything run as root: always asks
+ask_sudo() { prompt "$1" "$ALL"; }          # anything run as root: asks unless --all
 run() {  # prints, then runs unless --dry-run
     printf '  $ %s\n' "$*"
     [ "$DRY" = 1 ] || "$@"
@@ -100,6 +104,19 @@ fi
 SUDO=
 if [ "$(id -u)" != 0 ]; then
     if have sudo; then SUDO=sudo; elif have doas; then SUDO=doas; fi
+fi
+# --all: the package managers must not ask either, and with no terminal sudo
+# gets the password from SUDO_ASKPASS.
+NOCONFIRM=()
+EMERGE_ASK=(--ask)
+AUR_SUDO=()
+if [ "$ALL" = 1 ]; then
+    NOCONFIRM=(--noconfirm)
+    EMERGE_ASK=()
+    if [ "$SUDO" = sudo ] && [ ! -t 0 ] && [ -n "${SUDO_ASKPASS:-}" ]; then
+        SUDO="sudo -A"
+        AUR_SUDO=(--sudoflags=-A)
+    fi
 fi
 
 # ------------------------------------------------------------ packages
@@ -240,7 +257,7 @@ install_packages() {
             info " ::guru or a Hyprland overlay; matugen, cliphist, songrec, brightnessctl"
             info " and nerdfonts from ::guru: eselect repository enable guru)"
             if [ -n "$SUDO" ] && ask_sudo "Run it with $SUDO now?"; then
-                run $SUDO emerge --ask --noreplace "${pkgs[@]}" || warn "emerge did not finish; continuing"
+                run $SUDO emerge "${EMERGE_ASK[@]}" --noreplace "${pkgs[@]}" || warn "emerge did not finish; continuing"
             fi ;;
         arch)
             for p in "${pkgs[@]}"; do
@@ -249,7 +266,7 @@ install_packages() {
             if [ ${#repo[@]} -gt 0 ]; then
                 info "from the Arch repos: pacman -S --needed ${repo[*]}"
                 if [ -n "$SUDO" ] && ask_sudo "Run it with $SUDO now?"; then
-                    run $SUDO pacman -S --needed "${repo[@]}" || warn "pacman did not finish; continuing"
+                    run $SUDO pacman -S --needed "${NOCONFIRM[@]}" "${repo[@]}" || warn "pacman did not finish; continuing"
                 fi
             fi
             if [ ${#aur[@]} -gt 0 ]; then
@@ -257,7 +274,7 @@ install_packages() {
                 have yay && helper=yay
                 info "from the AUR: ${aur[*]}"
                 if [ -n "$helper" ] && ask_sudo "Install them with $helper now?"; then
-                    run "$helper" -S --needed "${aur[@]}" || warn "$helper did not finish; continuing"
+                    run "$helper" -S --needed "${NOCONFIRM[@]}" "${AUR_SUDO[@]}" "${aur[@]}" || warn "$helper did not finish; continuing"
                 elif [ -z "$helper" ]; then
                     info "(no AUR helper found; matugen is downloaded below if still missing)"
                 fi
@@ -325,7 +342,7 @@ elif [ -d /run/systemd/system ] && have systemctl; then
                 warn "$other.service is running too; it may fight NetworkManager over the same interfaces"
         done
         if ask_sudo "Enable and start NetworkManager now (sudo systemctl enable --now NetworkManager)?"; then
-            run sudo systemctl enable --now NetworkManager.service || warn "systemctl failed"
+            run $SUDO systemctl enable --now NetworkManager.service || warn "systemctl failed"
         fi
     fi
 elif have rc-service && have rc-update; then
@@ -340,8 +357,8 @@ elif have rc-service && have rc-update; then
                 warn "the $other service is running too; it may fight NetworkManager over the same interfaces"
         done
         if ask_sudo "Add NetworkManager to the default runlevel and start it (sudo rc-update add NetworkManager default; sudo rc-service NetworkManager start)?"; then
-            [ $nm_boot = 1 ] || run sudo rc-update add NetworkManager default || warn "rc-update failed"
-            [ $nm_up = 1 ] || run sudo rc-service NetworkManager start || warn "rc-service failed"
+            [ $nm_boot = 1 ] || run $SUDO rc-update add NetworkManager default || warn "rc-update failed"
+            [ $nm_up = 1 ] || run $SUDO rc-service NetworkManager start || warn "rc-service failed"
         fi
     fi
 else
@@ -532,6 +549,11 @@ elif ask "Build codenamemeep (release) and install it into $PREFIX?"; then
         warn "some tests failed (see $BUILD/install-tests.log); usually missing fonts. Installing anyway."
     fi
     run meson install -C "$BUILD"
+    # What Settings -> About's update check compares the checkout with.
+    if [ "$DRY" = 0 ] && have git && [ -e "$SRC/.git" ]; then
+        mkdir -p "$STATE_HOME/codenamemeep"
+        git -C "$SRC" rev-parse HEAD >"$STATE_HOME/codenamemeep/installed-commit"
+    fi
 fi
 [ -x "$BIN" ] || [ "$DRY" = 1 ] || warn "$BIN is not there yet; Hyprland will not find codenamemeep"
 

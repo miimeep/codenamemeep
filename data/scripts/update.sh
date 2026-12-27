@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Settings -> About's update buttons, run in a terminal so the output, sudo's
-# password prompt and any question stay visible.
-#   update.sh shell SOURCE_DIR [PREFIX]   pull, build and install codenamemeep
-#   update.sh system                      update the whole system
+# Settings -> About's update buttons.
+#   update.sh check SOURCE_DIR [PREFIX]               prints "available" or "current"
+#   update.sh apply SOURCE_DIR PREFIX STATUS_FILE     pull and reinstall, unattended:
+#       every installer question is answered yes; progress goes to STATUS_FILE as
+#       "PERCENT running|done|failed PID", output to the log below
+#   update.sh system                                  update the whole system (in a terminal)
 # Everything is in functions and the last line exits, so bash has read the
 # whole file before `meson install` replaces it.
 set -uo pipefail
@@ -52,72 +54,100 @@ update_system() {
     esac
 }
 
-restart_daemon() {  # restart_daemon BINARY
-    local bin=$1 reply
-    if ! "$bin" ping >/dev/null 2>&1; then
-        info "codenamemeep is not running; it starts with your next Hyprland session."
-        return 0
-    fi
-    read -r -p "Restart codenamemeep now to use the new version? [Y/n] " reply || return 0
-    case $reply in
-        [Nn]*) info "Not restarted. Later: $bin restart"; return 0 ;;
-    esac
-    run "$bin" restart
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/codenamemeep
+export GIT_TERMINAL_PROMPT=0  # nobody is there to type a password for git
+
+checkout() {  # checkout SOURCE_DIR
+    [ -e "$1/.git" ] && [ -f "$1/meson.build" ] && have git ||
+        { fail "The source checkout is not at $1 any more. Clone it again and run ./install.sh."; return 1; }
 }
 
-update_shell() {  # update_shell SOURCE_DIR [PREFIX]
-    local src=$1 prefix=${2:-} build before after bin
-    [ -e "$src/.git" ] && [ -f "$src/meson.build" ] ||
-        { fail "The source checkout is not at $src any more. Clone it again and run ./install.sh."; return 1; }
-    local tool
-    for tool in git meson ninja; do
-        have "$tool" || { fail "$tool is not installed."; return 1; }
+check_shell() {  # check_shell SOURCE_DIR [PREFIX]
+    local src=$1 bin=${2:-$HOME/.local}/bin/codenamemeep behind head stale=0
+    checkout "$src" || return 1
+    git -C "$src" fetch --quiet || return 1
+    behind=$(git -C "$src" rev-list --count 'HEAD..@{u}') || return 1
+    head=$(git -C "$src" rev-parse HEAD) || return 1
+    # Pulled or committed but never installed. Without install.sh's note, go by the binary's age.
+    if [ -f "$STATE_DIR/installed-commit" ]; then
+        [ "$(cat "$STATE_DIR/installed-commit")" = "$head" ] || stale=1
+    elif [ -x "$bin" ]; then
+        [ "$(stat -c %Y "$bin")" -ge "$(git -C "$src" log -1 --format=%ct)" ] || stale=1
+    fi
+    if [ "$behind" -gt 0 ] || [ $stale = 1 ]; then echo available; else echo current; fi
+}
+
+PERCENT=0
+STATUS=
+status() {  # status PERCENT STATE: never goes backwards
+    [ "$1" -gt "$PERCENT" ] && PERCENT=$1
+    printf '%s %s %s\n' "$PERCENT" "$2" "$$" >"$STATUS.tmp" && mv -f -- "$STATUS.tmp" "$STATUS"
+}
+
+# install.sh's output -> the log, and its section titles and ninja's [n/m] -> percent.
+follow() {
+    local line step
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        step=0
+        case $line in
+            *$'\e[1mPackages'*) step=12 ;;
+            *$'\e[1mNetworkManager'*) step=18 ;;
+            *$'\e[1mFonts'*) step=22 ;;
+            *$'\e[1mCursor'*) step=26 ;;
+            *$'\e[1mPython venv'*) step=30 ;;
+            *$'\e[1mReal-ESRGAN'*) step=34 ;;
+            *$'\e[1mBuild and install'*) step=38 ;;
+            *'$ meson install'*) step=88 ;;
+            *$'\e[1mNotification daemon'*) step=91 ;;
+            *$'\e[1mWallpaper colours'*) step=92 ;;
+            *$'\e[1mii app configs'*) step=94 ;;
+            *$'\e[1mHyprland config'*) step=96 ;;
+            *$'\e[1mLock screen'*) step=97 ;;
+            *$'\e[1meza icons'*) step=98 ;;
+            *$'\e[1mDone.'*) step=99 ;;
+            *)
+                if [[ $line =~ ^\[([0-9]+)/([0-9]+)\] ]] && [ "${BASH_REMATCH[2]}" -ge 5 ]; then
+                    step=$((40 + 45 * BASH_REMATCH[1] / BASH_REMATCH[2]))
+                fi ;;
+        esac
+        [ $step -eq 0 ] || status "$step" running
     done
+}
+
+apply_shell() {  # apply_shell SOURCE_DIR PREFIX STATUS_FILE
+    local src=$1 prefix=${2:-$HOME/.local} bin
+    STATUS=$3
+    mkdir -p "$(dirname "$STATUS")" "$STATE_DIR"
     if have flock; then
         exec 9>"${XDG_RUNTIME_DIR:-/tmp}/codenamemeep-update.lock"
-        flock -n 9 || { fail "Another codenamemeep update is running."; return 1; }
+        flock -n 9 || return 1  # the running one keeps reporting
     fi
-
-    bold "Fetching changes in $src"
-    before=$(git -C "$src" rev-parse HEAD) || return 1
-    run git -C "$src" pull --ff-only ||
-        { fail "git could not fast-forward (no network, local commits or edited files?). Nothing was changed."; return 1; }
-    after=$(git -C "$src" rev-parse HEAD) || return 1
-    if [ "$before" = "$after" ]; then
-        info "Already up to date; rebuilding in case the installed copy is older."
-    else
-        git -C "$src" --no-pager log --oneline --no-decorate -n 20 "$before..$after"
+    exec >"$STATE_DIR/update.log" 2>&1 </dev/null
+    status 2 running
+    checkout "$src" || { status 2 failed; return 1; }
+    run git -C "$src" pull --ff-only || { status 2 failed; return 1; }
+    status 10 running
+    export SUDO_ASKPASS="$src/data/scripts/askpass.sh"
+    "$src/install.sh" --all --prefix "$prefix" 2>&1 9>&- | follow
+    if [ "${PIPESTATUS[0]}" != 0 ]; then
+        read -r PERCENT _ <"$STATUS"  # follow ran in the pipe's subshell
+        status 0 failed; return 1
     fi
-
-    bold "Building and installing"
-    build="$src/build-install"  # install.sh's build directory
-    if [ -d "$build/meson-private" ]; then
-        run meson setup --reconfigure "$build" "$src" ${prefix:+--prefix "$prefix"} --buildtype release || return 1
-    else
-        prefix=${prefix:-$HOME/.local}
-        run meson setup "$build" "$src" --prefix "$prefix" --buildtype release || return 1
-    fi
-    run ninja -C "$build" || { fail "The build failed; the installed version is unchanged."; return 1; }
-    run meson install -C "$build" --no-rebuild || return 1
-
-    bold "Updated."
-    info "Your settings and config files were not touched."
-    if [ "$before" != "$after" ] && ! git -C "$src" diff --quiet "$before" "$after" -- data/hypr data/dots install.sh; then
-        info "This update also changes the Hyprland or app configs or the installer."
-        info "To apply those (it asks first and keeps backups): $src/install.sh"
-    fi
-    bin="${prefix:-$HOME/.local}/bin/codenamemeep"
-    [ -x "$bin" ] || bin=$(command -v codenamemeep) || return 0
-    restart_daemon "$bin"
+    status 100 done
+    unset SUDO_ASKPASS
+    bin="$prefix/bin/codenamemeep"
+    sleep 3  # long enough to read the finished bar; the restart closes Settings
+    if "$bin" ping >/dev/null 2>&1; then run "$bin" restart 9>&-; fi
 }
 
 main() {
-    trap pause EXIT
     case ${1:-} in
-        system) update_system || { fail "The update did not finish."; return 1; } ;;
-        shell) [ $# -ge 2 ] || { fail "usage: update.sh shell SOURCE_DIR [PREFIX]"; return 2; }
-               update_shell "$2" "${3:-}" ;;
-        *) fail "usage: update.sh shell SOURCE_DIR [PREFIX] | update.sh system"; return 2 ;;
+        system) trap pause EXIT
+                update_system || { fail "The update did not finish."; return 1; } ;;
+        check) [ $# -ge 2 ] && check_shell "$2" "${3:-}" ;;
+        apply) [ $# -ge 4 ] && apply_shell "$2" "$3" "$4" ;;
+        *) fail "usage: update.sh check|apply SOURCE_DIR ... | update.sh system"; return 2 ;;
     esac
 }
 

@@ -2794,3 +2794,7 @@ Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
     http(s); the installer pins matugen 4.2.0 and Real-ESRGAN by sha256. Left
     open: blocking `runCapture` calls (nmcli, pidof, pactl) with no timeout,
     the Wi-Fi password in nmcli's argv, unhashed font and pip downloads.
+43. **Check for updates.** Done. About's "Update codenamemeep" (item 36) is now
+    "Check for updates": `update.sh check`, then Yes/No, then `update.sh apply`
+    detached (it outlives the window) running `install.sh --all`, with progress
+    read back from `$XDG_RUNTIME_DIR/codenamemeep/update-status`.

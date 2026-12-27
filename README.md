@@ -166,15 +166,17 @@ change.
 
 ## Updating
 
-Settings → About → Updates has two buttons. Each opens your terminal
-(`apps.terminal`), so you see the output and can type your sudo password.
+Settings → About → Updates has two buttons.
 
-- **Update codenamemeep**: `git pull --ff-only` in the checkout it was built
-  from, then a build and `meson install` into the same prefix, then an offer
-  to restart the daemon (`codenamemeep restart`). Settings and configs are not
-  touched; if an update changes the Hyprland or app configs, it says to run
-  `./install.sh`.
-- **Update System**: `paru -Syu`, `yay -Syu` or `sudo pacman -Syu` on Arch;
+- **Check for updates**: fetches the checkout it was built from and, if there
+  is something newer than the installed copy, asks whether to update. Yes runs
+  `git pull --ff-only` and `install.sh --all` in the background with a progress
+  bar, then restarts the daemon; the output goes to
+  `~/.local/state/codenamemeep/update.log`. `--all` answers **every** installer
+  question with yes, including package installs and replacing Hyprland, idle
+  and app configs that differ (each is first kept as `FILE.bak-<date>`). If
+  sudo needs a password, a dialog asks for it.
+- **Update System**: opens your terminal (`apps.terminal`) and runs `paru -Syu`, `yay -Syu` or `sudo pacman -Syu` on Arch;
   `sudo emerge --sync && sudo emerge -uDUq @world` on Gentoo.
 
 ## Switching over from the ii rice

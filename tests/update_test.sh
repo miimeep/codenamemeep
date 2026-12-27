@@ -42,23 +42,55 @@ os 'ID=nixos\n'
 update system
 check '[ $? -ne 0 ] && [ ! -s "$LOG" ]'
 
-# codenamemeep itself.
-fake git; fake meson; fake ninja; fake codenamemeep "$tmp/prefix/bin"
+# codenamemeep itself: the check and the unattended update.
+for t in mkdir mv dirname rm stat; do ln -s "$(command -v $t)" "$tmp/tools/$t"; done
+printf '#!/bin/sh\n' >"$tmp/tools/sleep"; chmod +x "$tmp/tools/sleep"
+cat >"$tmp/tools/git" <<'EOF'
+#!/bin/sh
+echo "git $*" >>"$LOG"
+case "$*" in
+    *rev-list*) echo "${FAKE_BEHIND:-0}" ;;
+    *"rev-parse HEAD"*) echo abc ;;
+    *"log -1"*) echo 0 ;;
+    *pull*) exit ${FAKE_git_STATUS:-0} ;;
+esac
+EOF
+chmod +x "$tmp/tools/git"
+fake codenamemeep "$tmp/prefix/bin"
 : >"$tmp/src/meson.build"
-update shell "$tmp/src" "$tmp/prefix"
+cat >"$tmp/src/install.sh" <<'EOF'
+#!/bin/sh
+echo "install.sh $*" >>"$LOG"
+printf '\033[1mBuild and install\033[0m\n[5/10] Compiling\n'
+read -r answer && echo "stdin was open" >>"$LOG"
+exit ${FAKE_install_STATUS:-0}
+EOF
+chmod +x "$tmp/src/install.sh"
+
+check_update() { update check "$tmp/src" "$tmp/prefix"; cat "$tmp/out"; }
+check '[ "$(check_update)" = current ]'
+check '[ "$(FAKE_BEHIND=2 check_update)" = available ]'
+mkdir -p "$HOME/.local/state/codenamemeep"
+echo old >"$HOME/.local/state/codenamemeep/installed-commit"  # checkout newer than the install
+check '[ "$(check_update)" = available ]'
+echo abc >"$HOME/.local/state/codenamemeep/installed-commit"
+check '[ "$(check_update)" = current ]'
+
+apply() { update apply "$tmp/src" "$tmp/prefix" "$tmp/run/status"; }
+apply
 check '[ $? -eq 0 ]'
 check 'grep -q "^git -C $tmp/src pull --ff-only$" "$LOG"'
-check 'grep -q "^meson setup $tmp/src/build-install $tmp/src --prefix $tmp/prefix --buildtype release$" "$LOG"'
-check 'grep -q "^ninja -C $tmp/src/build-install$" "$LOG"'
-check 'grep -q "^meson install -C $tmp/src/build-install --no-rebuild$" "$LOG"'
-check 'grep -q "^codenamemeep restart$" "$LOG"'
-# A failed build installs and restarts nothing.
-FAKE_ninja_STATUS=1 update shell "$tmp/src" "$tmp/prefix"
-check '[ $? -ne 0 ]'
-check '! grep -qE "meson install|codenamemeep restart" "$LOG"'
-# A failed pull builds nothing.
-FAKE_git_STATUS=1 update shell "$tmp/src" "$tmp/prefix"
-check '[ $? -ne 0 ] && ! grep -q "^meson" "$LOG"'
-update shell "$tmp/nowhere"
+check 'grep -q "^install.sh --all --prefix $tmp/prefix$" "$LOG"'
+check 'grep -q "^codenamemeep restart$" "$LOG" && ! grep -q "stdin was open" "$LOG"'
+check 'read -r pct state _ <"$tmp/run/status" && [ "$pct $state" = "100 done" ]'
+check '[ ! -s "$tmp/out" ] && grep -q "Compiling" "$HOME/.local/state/codenamemeep/update.log"'
+# A failed install restarts nothing and says so; the bar stays where it got.
+FAKE_install_STATUS=1 apply
+check '[ $? -ne 0 ] && ! grep -q "codenamemeep restart" "$LOG"'
+check 'read -r pct state _ <"$tmp/run/status" && [ "$pct $state" = "62 failed" ]'
+# A failed pull installs nothing.
+FAKE_git_STATUS=1 apply
+check '[ $? -ne 0 ] && ! grep -q "^install.sh" "$LOG"'
+update check "$tmp/nowhere"
 check '[ $? -ne 0 ] && [ ! -s "$LOG" ]'
 exit $fail

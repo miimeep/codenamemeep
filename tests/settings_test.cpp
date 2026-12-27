@@ -2,6 +2,8 @@
 // distro icon and logo, session fields) and the Settings window with its
 // About page, against an offscreen dump of the qs Settings app (settings.qml,
 // 1100 x 750 on About, and 850 x 500 collapsed on Bar).
+#include <fstream>
+#include <unistd.h>
 #include <cairo.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -129,6 +131,8 @@ struct Env {
     std::vector<std::string> opened;
     std::vector<std::vector<std::string>> ran;
     std::vector<std::string> copied;
+    std::vector<std::vector<std::string>> captured;
+    std::function<void(int, const std::string&)> captureDone;
     int closes = 0;
     SettingsEnv env;
     SettingsHost host;
@@ -148,6 +152,10 @@ struct Env {
         host.openUrl = [this](const std::string& url) { opened.push_back(url); };
         host.run = [this](const std::vector<std::string>& argv) { ran.push_back(argv); };
         host.copyText = [this](const std::string& text) { copied.push_back(text); };
+        host.capture = [this](const std::vector<std::string>& argv, std::function<void(int, const std::string&)> done) {
+            captured.push_back(argv);
+            captureDone = std::move(done);
+        };
     }
 };
 
@@ -363,32 +371,70 @@ void testAboutInput() {
         CHECK(e.opened.back() == "https://github.com/miimeep/codenamemeep/commits/master");
     }
 
-    // Updates: each button runs update.sh in the configured terminal, only
-    // when released on itself.
+    // Updates: "Check for updates" asks update.sh, then Yes/No, then a bar fed
+    // by the updater's status file. Buttons act only when released on themselves.
     {
         auto* about = dynamic_cast<AboutPage*>(w.page());
         if (about) {
+            const fs::path status = fs::temp_directory_path() / ("cnm-update-" + std::to_string(getpid()));
             e.env.sourceRoot = "/home/u/src/it's here";
             e.env.installPrefix = "/home/u/.local";
+            e.env.updateStatus = status;
+            using Update = AboutPage::Update;
+            const auto click = [&](size_t index) {
+                const Rect r = about->sections()[2].buttons[index].rect;
+                w.press(r.cx(), r.cy(), kSettingsLeftButton);
+                w.release(r.cx(), r.cy(), kSettingsLeftButton);
+            };
             const AboutSection updates = about->sections()[2];
-            CHECK(updates.buttons.size() == 2 && !updates.noteText.empty() && updates.note.y > updates.buttons[0].rect.y);
-            const Rect shell = updates.buttons[0].rect;
-            const Rect system = updates.buttons[1].rect;
-            w.press(shell.cx(), shell.cy(), kSettingsLeftButton);
+            CHECK(updates.buttons.size() == 2 && updates.buttons[0].label == "Check for updates");
+            CHECK(!updates.noteText.empty() && updates.note.y > updates.buttons[0].rect.y && updates.percent < 0);
+            const Rect check = updates.buttons[0].rect;
+            w.press(check.cx(), check.cy(), kSettingsLeftButton);
             w.release(10, 10, kSettingsLeftButton);
-            CHECK(e.ran.empty());
-            w.press(shell.cx(), shell.cy(), kSettingsLeftButton);
-            w.release(shell.cx(), shell.cy(), kSettingsLeftButton);
-            CHECK(e.ran.size() == 1);
-            if (e.ran.size() == 1) {
-                const std::string command = e.ran[0].back();
-                CHECK(command.rfind("kitty -1 -e bash '", 0) == 0);
-                CHECK(command.find("/scripts/update.sh' 'shell' '/home/u/src/it'\\''s here' '/home/u/.local'") !=
-                      std::string::npos);
-            }
-            w.press(system.cx(), system.cy(), kSettingsLeftButton);
-            w.release(system.cx(), system.cy(), kSettingsLeftButton);
-            CHECK(e.ran.size() == 2 && e.ran.back().back().find("update.sh' 'system'") != std::string::npos);
+            CHECK(e.captured.empty());
+
+            click(0);
+            CHECK(about->updateState() == Update::Checking && e.captured.size() == 1 && e.ran.empty());
+            click(0);  // already checking
+            CHECK(e.captured.size() == 1);
+            CHECK(e.captured[0].size() == 5 && e.captured[0][2] == "check" && e.captured[0][3] == "/home/u/src/it's here");
+            e.captureDone(0, "current\n");
+            CHECK(about->updateState() == Update::Current);
+            click(0);
+            e.captureDone(1, "");
+            CHECK(about->updateState() == Update::CheckFailed);
+
+            click(0);
+            e.captureDone(0, "available\n");
+            CHECK(about->updateState() == Update::Available && about->sections()[2].buttons.size() == 4);
+            CHECK(about->sections()[2].buttons[2].rect.y > about->sections()[2].note.y);
+            click(3);  // No
+            CHECK(about->sections()[2].noteText == "Update not installed." && e.ran.empty());
+            CHECK(about->sections()[2].buttons.size() == 2);
+
+            click(0);
+            e.captureDone(0, "available\n");
+            click(2);  // Yes: detached, no terminal
+            CHECK(about->updateState() == Update::Updating && e.ran.size() == 1);
+            CHECK(!e.ran.empty() && e.ran[0].size() == 6 && e.ran[0][2] == "apply" && e.ran[0][5] == status.string());
+            CHECK(about->sections()[2].percent == 0 && about->sections()[2].bar.w > 0);
+            Clock::time_point later = Clock::now();
+            const auto report = [&](const std::string& line) {
+                std::ofstream(status) << line << "\n";
+                later += std::chrono::seconds(1);  // past the next poll
+                about->tick(later);
+            };
+            report("40 running " + std::to_string(getpid()));
+            CHECK(about->sections()[2].percent == 40 && about->timeoutMs(Clock::now()) >= 0);
+            report("100 done " + std::to_string(getpid()));
+            CHECK(about->updateState() == Update::Done && about->sections()[2].percent == 100);
+            CHECK(about->timeoutMs(Clock::now()) == -1);
+            fs::remove(status);
+
+            click(1);  // Update System still opens the terminal
+            CHECK(e.ran.size() == 2 && e.ran.back().back().find("kitty -1 -e bash '") == 0 &&
+                  e.ran.back().back().find("update.sh' 'system'") != std::string::npos);
         }
     }
 

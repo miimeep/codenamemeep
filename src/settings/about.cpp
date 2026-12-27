@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <system_error>
 #include <vector>
 
@@ -51,16 +52,19 @@ std::filesystem::path findDistroLogo(const std::filesystem::path& iconsDir, cons
 
 }  // namespace
 
-std::vector<std::string> updateCommand(const SettingsEnv& env, const std::string& what) {
+std::vector<std::string> systemUpdateCommand(const SettingsEnv& env) {
     std::string terminal = env.config.getString("apps.terminal", "kitty -1");
     if (terminal.find_first_not_of(' ') == std::string::npos) terminal = "kitty -1";
     const auto quoted = [](const std::string& s) { return " '" + shellSingleQuoteEscape(s) + "'"; };
-    std::string command = terminal + " -e bash" + quoted((env.dataDir / "scripts" / "update.sh").string()) + quoted(what);
-    if (what == "shell") {
-        command += quoted(env.sourceRoot.string());
-        if (!env.installPrefix.empty()) command += quoted(env.installPrefix.string());
-    }
-    return {"bash", "-c", command};
+    return {"bash", "-c",
+            terminal + " -e bash" + quoted((env.dataDir / "scripts" / "update.sh").string()) + quoted("system")};
+}
+
+std::vector<std::string> shellUpdateCommand(const SettingsEnv& env, const std::string& mode) {
+    std::vector<std::string> argv = {"bash", (env.dataDir / "scripts" / "update.sh").string(), mode,
+                                     env.sourceRoot.string(), env.installPrefix.string()};
+    if (mode == "apply") argv.push_back(env.updateStatus.string());
+    return argv;
 }
 
 AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(env, host) {
@@ -91,11 +95,14 @@ AboutPage::AboutPage(const SettingsEnv& env, SettingsHost& host) : SettingsPage(
     updates.symbol = "update";
     updates.title = tr("Updates");
     updates.buttons = {
-        {{}, {}, {}, "deployed_code_update", tr("Update codenamemeep"), true, {}, "shell"},
+        {{}, {}, {}, "deployed_code_update", tr("Check for updates"), true, {}, "check"},
         {{}, {}, {}, "system_update_alt", tr("Update System"), true, {}, "system"},
     };
-    updates.noteText = tr("Each opens a terminal, where you can follow along and enter your password.");
     relative_ = {distro, dotfiles, updates};
+    setUpdate(Update::Idle);
+    // An update started before this page was opened keeps its bar.
+    update_ = Update::Updating;
+    if (!readStatus() || update_ != Update::Updating) setUpdate(Update::Idle);
 
     // iconFolder + "/" + SystemInfo.logo + ".svg", then the dotfiles picture.
     logoFiles_.push_back(findDistroLogo(env_.iconsDir, info));
@@ -110,6 +117,88 @@ AboutPage::~AboutPage() {
     for (cairo_surface_t* surface : logos_) {
         if (surface) cairo_surface_destroy(surface);
     }
+}
+
+void AboutPage::setUpdate(Update state, int percent) {
+    update_ = state;
+    percent_ = percent;
+    builtWidth_ = -1;  // the note, its buttons and the bar move
+    AboutSection& section = relative_.back();
+    std::erase_if(section.buttons, [](const AboutButton& b) { return b.below; });
+    section.percent = state == Update::Updating || state == Update::Done ? percent : -1;
+    switch (state) {
+        case Update::Idle:
+            section.noteText = tr("Update System opens a terminal, where you can follow along and enter your password.");
+            break;
+        case Update::Checking: section.noteText = tr("Checking for updates..."); break;
+        case Update::Current: section.noteText = tr("codenamemeep is up to date."); break;
+        case Update::CheckFailed: section.noteText = tr("Could not check for updates."); break;
+        case Update::Available:
+            section.noteText = tr("An update is available. Would you like to update?");
+            section.buttons.push_back({{}, {}, {}, "check", tr("Yes"), true, {}, "yes", true});
+            section.buttons.push_back({{}, {}, {}, "close", tr("No"), true, {}, "no", true});
+            break;
+        case Update::Declined: section.noteText = tr("Update not installed."); break;
+        case Update::Updating: section.noteText = tr("Updating codenamemeep..."); break;
+        case Update::Done: section.noteText = tr("Update complete. Restarting codenamemeep..."); break;
+        case Update::Failed:
+            section.noteText = tr("The update failed. See ~/.local/state/codenamemeep/update.log");
+            break;
+    }
+}
+
+void AboutPage::updateClicked(const std::string& action) {
+    if (action == "system") {
+        host_.run(systemUpdateCommand(env_));
+    } else if (action == "check" && update_ != Update::Checking && update_ != Update::Updating) {
+        setUpdate(Update::Checking);
+        if (!host_.capture) return;
+        host_.capture(shellUpdateCommand(env_, "check"),
+                      [this, alive = std::weak_ptr<bool>(alive_)](int code, const std::string& out) {
+                          if (alive.expired() || update_ != Update::Checking) return;
+                          if (code == 0 && out.starts_with("available")) setUpdate(Update::Available);
+                          else if (code == 0 && out.starts_with("current")) setUpdate(Update::Current);
+                          else setUpdate(Update::CheckFailed);
+                      });
+    } else if (action == "no") {
+        setUpdate(Update::Declined);
+    } else if (action == "yes") {
+        std::error_code ec;
+        std::filesystem::remove(env_.updateStatus, ec);  // an earlier run's
+        startedAt_ = pollAt_ = Clock::now();
+        setUpdate(Update::Updating);
+        host_.run(shellUpdateCommand(env_, "apply"));
+    }
+}
+
+bool AboutPage::readStatus() {
+    std::ifstream file(env_.updateStatus);
+    int percent = 0;
+    int pid = 0;
+    std::string state;
+    if (!(file >> percent >> state >> pid)) return false;
+    percent = std::clamp(percent, 0, 100);
+    Update next = Update::Updating;
+    std::error_code ec;
+    if (state == "done") next = Update::Done;
+    else if (state == "failed" || !std::filesystem::exists("/proc/" + std::to_string(pid), ec)) next = Update::Failed;
+    if (next == update_ && percent == percent_) return true;
+    setUpdate(next, percent);
+    return true;
+}
+
+int AboutPage::timeoutMs(Clock::time_point now) const {
+    if (update_ != Update::Updating) return -1;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(pollAt_ - now).count();
+    return static_cast<int>(std::max<long long>(0, ms));
+}
+
+bool AboutPage::tick(Clock::time_point now) {
+    if (update_ != Update::Updating || now < pollAt_) return false;
+    pollAt_ = now + std::chrono::milliseconds(300);
+    const int before = percent_;
+    if (!readStatus() && now - startedAt_ > std::chrono::seconds(10)) setUpdate(Update::Failed);  // never started
+    return update_ != Update::Updating || percent_ != before;
 }
 
 void AboutPage::build(double width) {
@@ -155,34 +244,52 @@ void AboutPage::build(double width) {
         const bool logoRow = !section.nameText.empty();
         if (!logoRow) section.logo = section.name = section.link = {};
         const double flowTop = logoRow ? rowY + kLogoSize + 10 + 4 : contentTop + 4;
-        double x = 0;
-        double by = flowTop;
         const TextStyle labelStyle = styledText(theme, "Abc", theme.pixelSize.small);
         const double labelH = textHeight(m, labelStyle);
-        for (AboutButton& b : section.buttons) {
-            const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, b.fill ? 1 : 0);
-            const double iconW = qtSymbolWidth(m, b.symbol, iconStyle);
-            const double iconH = textHeight(m, iconStyle);
-            const double labelW = m.naturalWidth(b.label, styledText(theme, b.label, theme.pixelSize.small));
-            const double buttonW = cell(iconW + 5 + labelW) + 2 * kButtonPadding;
-            if (x > 0 && x + buttonW > width) {
-                x = 0;
-                by += kButtonHeight + kFlowSpacing;
+        // Buttons wrap like a Flow; returns the bottom of the row(s) started at `rowTop`.
+        const auto flow = [&](bool below, double rowTop) {
+            double x = 0;
+            double by = rowTop;
+            bool any = false;
+            for (AboutButton& b : section.buttons) {
+                if (b.below != below) continue;
+                any = true;
+                const TextStyle iconStyle = materialSymbol(theme, theme.pixelSize.larger, b.fill ? 1 : 0);
+                const double iconW = qtSymbolWidth(m, b.symbol, iconStyle);
+                const double iconH = textHeight(m, iconStyle);
+                const double labelW = m.naturalWidth(b.label, styledText(theme, b.label, theme.pixelSize.small));
+                const double buttonW = cell(iconW + 5 + labelW) + 2 * kButtonPadding;
+                if (x > 0 && x + buttonW > width) {
+                    x = 0;
+                    by += kButtonHeight + kFlowSpacing;
+                }
+                b.rect = {x, by, buttonW, kButtonHeight};
+                const double rowH = std::max(iconH, labelH);
+                const double contentY = by + qtCenterOffset(kButtonHeight, rowH);
+                const double iconCell = cell(iconW);
+                b.icon = {x + kButtonPadding + qtCenterOffset(iconCell, iconW), contentY, iconW, iconH};
+                b.text = {x + kButtonPadding + iconCell + 5, contentY + qtCenterOffset(rowH, labelH), labelW, labelH};
+                x += buttonW + kFlowSpacing;
             }
-            b.rect = {x, by, buttonW, kButtonHeight};
-            const double rowH = std::max(iconH, labelH);
-            const double contentY = by + qtCenterOffset(kButtonHeight, rowH);
-            const double iconCell = cell(iconW);
-            b.icon = {x + kButtonPadding + qtCenterOffset(iconCell, iconW), contentY, iconW, iconH};
-            b.text = {x + kButtonPadding + iconCell + 5, contentY + qtCenterOffset(rowH, labelH), labelW, labelH};
-            x += buttonW + kFlowSpacing;
-        }
-        double flowBottom = section.buttons.empty() ? flowTop : by + kButtonHeight;
+            return any ? by + kButtonHeight : rowTop;
+        };
+        double flowBottom = flow(false, flowTop);
         if (!section.noteText.empty()) {
             const TextStyle noteStyle = styledText(theme, section.noteText, theme.pixelSize.smaller);
             const double noteH = textHeight(m, noteStyle);
             section.note = {0, flowBottom + 6, std::min(width, cell(m.naturalWidth(section.noteText, noteStyle)) + 2), noteH};
             flowBottom += 6 + noteH;
+        }
+        if (std::any_of(section.buttons.begin(), section.buttons.end(), [](const AboutButton& b) { return b.below; })) {
+            flowBottom = flow(true, flowBottom + 6);
+        }
+        section.bar = section.barText = {};
+        if (section.percent >= 0) {
+            const double textH = textHeight(m, styledText(theme, "100%", theme.pixelSize.smaller));
+            const double barW = std::max(0.0, std::min(width - 50, 360.0));
+            section.bar = {0, flowBottom + 6 + (textH - 8) / 2, barW, 8};
+            section.barText = {barW + 10, flowBottom + 6, 40, textH};
+            flowBottom += 6 + textH;
         }
         section.height = flowBottom - top;
         y = flowBottom + kSectionSpacing;
@@ -200,6 +307,8 @@ double AboutPage::layoutColumn(double x, double y, double width) {
         s.name = offset(s.name, x, y);
         s.link = offset(s.link, x, y);
         s.note = offset(s.note, x, y);
+        s.bar = offset(s.bar, x, y);
+        s.barText = offset(s.barText, x, y);
         for (AboutButton& b : s.buttons) {
             b.rect = offset(b.rect, x, y);
             b.icon = offset(b.icon, x, y);
@@ -284,6 +393,16 @@ void AboutPage::drawColumn(cairo_t* cr, int scale) {
                      theme.color("colSubtext"), HAlign::Left, true);
         }
 
+        if (section.percent >= 0) {
+            fillRounded(cr, section.bar, section.bar.h / 2, theme.color("colSecondaryContainer"));
+            Rect done = section.bar;
+            done.w *= section.percent / 100.0;
+            if (done.w > 0) fillRounded(cr, done, done.h / 2, theme.color("colPrimary"));
+            const std::string percent = std::to_string(section.percent) + "%";
+            drawText(cr, percent, styledText(theme, percent, theme.pixelSize.smaller), section.barText,
+                     theme.color("colSubtext"), HAlign::Left, false);
+        }
+
         for (size_t b = 0; b < section.buttons.size(); ++b) {
             const AboutButton& button = section.buttons[b];
             const bool hovered = hovered_.section == static_cast<int>(s) && hovered_.button == static_cast<int>(b);
@@ -316,6 +435,7 @@ void AboutPage::columnRelease(double x, double y, uint32_t button) {
     const Target was = pressed_;
     pressed_ = {};
     if (was.section < 0) return;
+    if (was.button >= static_cast<int>(placed_[static_cast<size_t>(was.section)].buttons.size())) return;
     const AboutSection& section = placed_[static_cast<size_t>(was.section)];
     if (was.button < 0) {
         // onLinkActivated: released over the link that was pressed.
@@ -327,7 +447,7 @@ void AboutPage::columnRelease(double x, double y, uint32_t button) {
     const std::string& update = section.buttons[static_cast<size_t>(was.button)].update;
     if (!update.empty()) {
         const Target now = targetAt(x, y);
-        if (now.section == was.section && now.button == was.button) host_.run(updateCommand(env_, update));
+        if (now.section == was.section && now.button == was.button) updateClicked(std::string(update));
         return;
     }
     // RippleButton clicks on release wherever the pointer is; an empty URL opens nothing.
