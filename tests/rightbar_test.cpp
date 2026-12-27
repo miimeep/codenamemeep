@@ -207,7 +207,7 @@ void testToggleService() {
     t.cycleAntiFlashbang();
     assert(f.spawned.back()[5].find("anti-flashbang-weak.glsl") != std::string::npos);
     t.togglePowerProfile();
-    assert(t.powerProfile() == "balanced");
+    assert(t.powerProfile() == "performance");
     t.togglePowerProfile();
     assert(t.powerProfile() == "saver");
     f.powerMode.clear();  // a desktop

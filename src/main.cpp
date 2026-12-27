@@ -8421,11 +8421,11 @@ void setPower(App& app, const std::string& mode) {
 }
 
 void togglePower(App& app) {
-    // Energy Saver -> Balanced -> Performance -> ...
+    // Balanced -> Energy Saver -> Performance -> ...
     if (app.machine.laptop) {
-        setPower(app, app.powerApplied == "saver"      ? "balanced"
-                      : app.powerApplied == "balanced" ? "performance"
-                                                       : "saver");
+        setPower(app, app.powerApplied == "balanced" ? "saver"
+                      : app.powerApplied == "saver"  ? "performance"
+                                                     : "balanced");
     }
 }
 
