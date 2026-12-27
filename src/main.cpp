@@ -88,6 +88,7 @@
 #include "services/idle.h"
 #include "services/mpris.h"
 #include "services/notifications.h"
+#include "services/packages.h"
 #include "services/power.h"
 #include "services/nightlight.h"
 #include "services/audioconvert.h"
@@ -5772,6 +5773,8 @@ LauncherEnv launcherEnv(App& app) {
     }
     env.dataDirs = xdgDataDirs(app.paths.home);
     env.locale = environmentLocale();
+    env.packageScript = app.paths.dataDir() / "scripts" / "packages.sh";
+    env.packageSystem = [] { return packageSystem(readTextFile("/etc/os-release"), commandExists); };
     return env;
 }
 

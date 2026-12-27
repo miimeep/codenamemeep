@@ -148,6 +148,7 @@ LauncherSearch::LauncherSearch(LauncherConfig config, LauncherEnv env)
 void LauncherSearch::setQuery(const std::string& query, Clock::time_point now) {
     if (query == query_) return;
     query_ = query;
+    queuePackages(now);
     rebuild(now);
 }
 
@@ -389,6 +390,11 @@ void LauncherSearch::rebuild(Clock::time_point now) {
     const LauncherPrefixes& p = config_.prefix;
     const std::string& q = query_;
     if (q.empty()) return;
+    if (startsWith(q, kInstallPrefix)) {
+        mathDue_.reset();
+        results_ = packageResults();
+        return;
+    }
     if (startsWith(q, p.clipboard)) {
         results_ = clipboardResults(cleanPrefix(q, p.clipboard));
         return;
@@ -487,7 +493,83 @@ void LauncherSearch::runMath() {
     if (proc->start({"qalc", "-t", expr}, true)) math_ = std::move(proc);
 }
 
+std::string LauncherSearch::installTerm() const {
+    if (!startsWith(query_, kInstallPrefix)) return {};
+    const size_t from = query_.find_first_not_of(' ', std::string(kInstallPrefix).size());
+    if (from == std::string::npos) return {};
+    return query_.substr(from, query_.find_last_not_of(' ') - from + 1);
+}
+
+void LauncherSearch::queuePackages(Clock::time_point now) {
+    if (installTerm().empty()) {  // nothing to list, and nothing old to show later
+        packagesDue_.reset();
+        packages_.clear();
+        foundTerm_.clear();
+        return;
+    }
+    packagesDue_ = now + std::chrono::milliseconds(kPackageDebounceMs);
+}
+
+void LauncherSearch::searchPackages() {
+    const std::string term = installTerm();
+    if (term.empty() || packageSearch_ || term == foundTerm_) return;  // dispatch() asks again
+    if (!system_ && env_.packageSystem) system_ = env_.packageSystem();
+    if (!system_ || system_->family.empty()) return;
+    auto proc = std::make_unique<ChildProcess>();
+    searchedTerm_ = term;
+    if (proc->start({"bash", env_.packageScript.string(), system_->family,
+                     system_->helper.empty() ? "-" : system_->helper, term},
+                    true)) {
+        packageSearch_ = std::move(proc);
+    }
+}
+
+std::vector<LauncherResult> LauncherSearch::packageResults() {
+    std::vector<LauncherResult> out;
+    if (installTerm().empty()) return out;
+    if (!system_ && env_.packageSystem) system_ = env_.packageSystem();
+    const auto note = [&out](const std::string& text) {
+        LauncherResult r;
+        r.name = text;
+        r.type = "Install";
+        r.iconName = "info";
+        r.iconType = ResultIcon::Material;
+        r.execute = [] {};
+        out.push_back(std::move(r));
+    };
+    if (!system_ || system_->family.empty()) {
+        note("Installing packages is supported on Arch and Gentoo");
+        return out;
+    }
+    if (foundTerm_.empty()) {
+        note("Searching\u2026");
+    } else if (packageExit_ == 3) {
+        note("fzf is not installed");
+    } else if (packages_.empty()) {
+        note(packageExit_ == 0 ? "No packages found" : "The package list could not be read");
+    }
+    for (const Package& package : packages_) {
+        LauncherResult r;
+        r.id = package.repo + "/" + package.name;
+        r.name = package.name;
+        r.type = package.installed ? package.repo + " \u00b7 installed" : package.repo;
+        r.verb = "Install";
+        r.iconName = "download";
+        r.iconType = ResultIcon::Material;
+        r.monospace = true;
+        r.execute = [this, command = installCommand(*system_, package)] {
+            if (!command.empty()) env_.spawn(terminalCommand(config_.terminal, command), {});
+        };
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
 void LauncherSearch::tick(Clock::time_point now) {
+    if (packagesDue_ && now >= *packagesDue_) {
+        packagesDue_.reset();
+        searchPackages();
+    }
     if (mathDue_ && now >= *mathDue_) {
         mathDue_.reset();
         runMath();
@@ -495,16 +577,18 @@ void LauncherSearch::tick(Clock::time_point now) {
 }
 
 int LauncherSearch::timeoutMs(Clock::time_point now) const {
-    if (!mathDue_) return -1;
+    std::optional<Clock::time_point> due = mathDue_;
+    if (packagesDue_ && (!due || *packagesDue_ < *due)) due = packagesDue_;
+    if (!due) return -1;
     return static_cast<int>(
-        std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(*mathDue_ - now).count()));
+        std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(*due - now).count()));
 }
 
 void LauncherSearch::appendPollFds(std::vector<pollfd>& fds) const {
     // Which children have slots this round: dispatch() may start new ones.
     polled_ = 0;
     unsigned bit = 1;
-    for (const auto* p : {&math_, &clipList_, &clipEdit_}) {
+    for (const auto* p : {&math_, &clipList_, &clipEdit_, &packageSearch_}) {
         if (*p) {
             (*p)->appendPollFds(fds);
             polled_ |= bit;
@@ -546,6 +630,17 @@ void LauncherSearch::dispatch(const std::vector<pollfd>& fds, size_t& index, Clo
     if ((polled & 4) && clipEdit_ && clipEdit_->dispatch(fds, index)) {
         clipEdit_.reset();
         refreshClipboard();
+    }
+    if ((polled & 8) && packageSearch_ && packageSearch_->dispatch(fds, index)) {
+        packageExit_ = packageSearch_->exitCode();
+        const std::string out = packageSearch_->takeOutput();
+        packageSearch_.reset();
+        if (!installTerm().empty()) {
+            foundTerm_ = searchedTerm_;
+            packages_ = parsePackages(out);
+            rebuild(now);
+            if (installTerm() != foundTerm_ && !packagesDue_) searchPackages();
+        }
     }
     if (thumbs_.dispatch(fds, index)) ++thumbGeneration_;
 }

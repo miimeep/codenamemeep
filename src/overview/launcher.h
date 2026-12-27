@@ -17,6 +17,7 @@
 #include "bar/process.h"
 #include "overview/apps.h"
 #include "overview/clipthumbs.h"
+#include "services/packages.h"
 
 namespace codenamemeep {
 
@@ -74,6 +75,8 @@ struct LauncherEnv {
     std::filesystem::path shellDir;      // Quickshell.shellPath("")
     std::filesystem::path userActions;   // Directories.userActions
     std::filesystem::path emojiScript;   // Emojis.emojiScriptPath
+    std::filesystem::path packageScript;  // scripts/packages.sh
+    std::function<PackageSystem()> packageSystem;
     std::vector<std::filesystem::path> dataDirs;
     std::string locale;
 };
@@ -85,6 +88,8 @@ std::string cleanOnePrefix(const std::string& s, const std::vector<std::string>&
 // SearchItem.highlightContent without the markup: which bytes of `content`
 // are underlined (each query character matched in order, case folded).
 std::vector<bool> highlightedBytes(const std::string& content, const std::string& query);
+// "install NAME" searches packages instead of everything else.
+inline constexpr const char* kInstallPrefix = "install ";
 // Cliphist.entryIsImage
 bool cliphistEntryIsImage(const std::string& entry);
 
@@ -129,6 +134,10 @@ private:
     void loadEmojis();
     void refreshClipboard();
     void runMath();
+    std::string installTerm() const;  // "" unless the query names a package
+    void queuePackages(Clock::time_point now);
+    void searchPackages();
+    std::vector<LauncherResult> packageResults();
 
     struct Action {
         std::string name;
@@ -145,6 +154,15 @@ private:
     std::optional<Clock::time_point> mathDue_;
     std::unique_ptr<ChildProcess> math_;
     std::string mathBuffer_;
+    // One search runs at a time; what was typed meanwhile is searched next.
+    static constexpr int kPackageDebounceMs = 150;
+    std::optional<Clock::time_point> packagesDue_;
+    std::unique_ptr<ChildProcess> packageSearch_;
+    std::optional<PackageSystem> system_;
+    std::string searchedTerm_;  // what packageSearch_ was given
+    std::string foundTerm_;     // what packages_ answers
+    std::vector<Package> packages_;
+    int packageExit_ = 0;
     std::optional<std::vector<DesktopApp>> apps_;
     std::vector<std::string> appTargets_;  // `${name} `
     std::optional<std::vector<std::string>> emojis_;

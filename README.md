@@ -180,6 +180,16 @@ The system profile and newly started programs follow at once. Open programs
 keep their GPU, and Hyprland picks its own (`AQ_DRM_DEVICES`) at the next
 login. Desktops don't show any of this.
 
+## Installing packages (Arch, Gentoo)
+
+Type `install ` and a package name into the launcher. Matching is `fzf`'s, over
+every repository in `pacman.conf` plus the AUR (when `paru` or `yay` is
+installed), or every portage repository and overlay. Each result shows its
+repository; picking one opens your terminal on the install command, which asks
+before doing anything. The package list is cached in `~/.cache/codenamemeep`
+and rebuilt after package changes, or daily. The approach is
+[portage-search-tv](https://github.com/tonybanters/portage-search-tv)'s.
+
 ## Updating
 
 Settings → About → Updates has two buttons.

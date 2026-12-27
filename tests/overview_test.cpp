@@ -250,12 +250,119 @@ void testGrid() {
 
 }  // namespace
 
+// "install ": nothing listed until a name is typed, then scripts/packages.sh
+// over fake pacman, portageq and curl (and a fake fzf, a plain substring match).
+void testInstallCommands() {
+    const auto has = [](std::initializer_list<const char*> present) {
+        return [names = std::vector<std::string>(present.begin(), present.end())](const std::string& n) {
+            return std::find(names.begin(), names.end(), n) != names.end();
+        };
+    };
+    const PackageSystem arch = packageSystem("NAME=CachyOS\nID=cachyos\nID_LIKE=arch\n", has({"sudo", "yay"}));
+    CHECK(arch.family == "arch" && arch.helper == "yay" && arch.sudo == "sudo");
+    CHECK(packageSystem("ID=arch\n", has({"yay", "paru"})).helper == "paru");
+    const PackageSystem gentoo = packageSystem("ID=gentoo\n", has({"doas"}));
+    CHECK(gentoo.family == "gentoo" && gentoo.helper.empty() && gentoo.sudo == "doas");
+    CHECK(packageSystem("ID=fedora\n", has({"sudo"})).family.empty());
+
+    using Argv = std::vector<std::string>;
+    CHECK((installCommand(arch, {"firefox", "extra"}) == Argv{"yay", "-S", "extra/firefox"}));
+    CHECK((installCommand(arch, {"foo-git", "aur"}) == Argv{"yay", "-S", "aur/foo-git"}));
+    const PackageSystem bare = packageSystem("ID=arch\n", has({"sudo"}));
+    CHECK((installCommand(bare, {"firefox", "extra"}) == Argv{"sudo", "pacman", "-S", "extra/firefox"}));
+    CHECK(installCommand(bare, {"foo-git", "aur"}).empty());
+    CHECK((installCommand(gentoo, {"gui-wm/hyprland", "guru"}) == Argv{"doas", "emerge", "-av", "gui-wm/hyprland::guru"}));
+
+    CHECK(parsePackages("ok\textra\t1\n-Rns\textra\t0\nx;reboot\taur\t0\n$(id)\taur\t0\nbad line\n").size() == 1);
+    const Argv term = terminalCommand("kitty -1", {"sudo", "pacman", "-S", "extra/a b;c"});
+    CHECK(term.size() == 8 && term[2].find("kitty -1 -e ") == 0 && term.back() == "extra/a b;c");
+    CHECK(term[2].find("pacman") == std::string::npos && term[3].find("pacman") == std::string::npos);
+}
+
+void testInstallSearch(const fs::path& root) {
+    const fs::path bin = root / "pkgbin";
+    const auto program = [&bin](const char* name, const std::string& body) {
+        write(bin / name, "#!/bin/sh\n" + body);
+        fs::permissions(bin / name, fs::perms::owner_all);
+    };
+    program("pacman", "case $1 in -Sl) printf 'core bash 5 [installed]\\nextra firefox 1\\nmyrepo firefox-mine 2\\n';;"
+                      " -Qmq) echo firefox-git;; esac\n");
+    program("curl", "printf 'firefox-git\\nzzz\\n' | gzip\n");
+    program("fzf", "for a; do case $a in --filter=*) q=${a#--filter=};; esac; done; grep -F -- \"$q\"; exit 0\n");
+    program("portageq", "printf '[DEFAULT]\\nmain-repo = gentoo\\n\\n[gentoo]\\nlocation = %s/gentoo\\n\\n[guru]\\n"
+                        "location = %s/guru\\n' \"$CNM_TREE\" \"$CNM_TREE\"\n");
+    write(root / "tree/gentoo/www-client/firefox/firefox-1.0.ebuild", "");
+    write(root / "tree/gentoo/www-client/firefox/firefox-2.0-r1.ebuild", "");
+    write(root / "tree/guru/gui-apps/firefox-extra/firefox-extra-9999.ebuild", "");
+    fs::create_directories(root / "vdb/www-client/firefox-2.0-r1");
+    const std::string path = std::getenv("PATH");
+    setenv("PATH", (bin.string() + ":" + path).c_str(), 1);
+    setenv("XDG_CACHE_HOME", (root / "cache").c_str(), 1);
+    setenv("CNM_PACMAN_DB", (root / "none").c_str(), 1);
+    setenv("CNM_EMERGE_LOG", (root / "none").c_str(), 1);
+    setenv("CNM_VDB", (root / "vdb").c_str(), 1);
+    setenv("CNM_TREE", (root / "tree").c_str(), 1);
+
+    for (const std::string family : {"arch", "gentoo"}) {
+        std::vector<std::vector<std::string>> spawned;
+        LauncherEnv env;
+        env.spawn = [&](const std::vector<std::string>& argv, const std::string&) { spawned.push_back(argv); };
+        env.packageScript = fs::path(CODENAMEME_SOURCE_ROOT) / "data/scripts/packages.sh";
+        env.packageSystem = [&family] { return PackageSystem{family, family == "arch" ? "paru" : "", "sudo"}; };
+        LauncherSearch search(LauncherConfig{}, env);
+        auto now = std::chrono::steady_clock::now();
+        search.setQuery("install ", now);
+        CHECK(search.results().empty() && search.timeoutMs(now) == -1);  // nothing listed, nothing queued
+        search.setQuery("install    ", now);
+        CHECK(search.results().empty() && search.timeoutMs(now) == -1);
+        search.setQuery("install firef", now);
+        CHECK(search.timeoutMs(now) > 0);  // debounced
+        CHECK(search.results().size() == 1 && search.results()[0].type == "Install");  // searching
+        std::vector<pollfd> fds;
+        search.appendPollFds(fds);
+        CHECK(fds.empty());
+        now += std::chrono::seconds(1);
+        search.tick(now);
+        search.setQuery("install firefox", now);  // typed while the first search runs
+        for (int i = 0; i < 500; ++i) {
+            search.tick(now += std::chrono::seconds(1));
+            fds.clear();
+            search.appendPollFds(fds);
+            if (fds.empty()) break;
+            poll(fds.data(), fds.size(), 100);
+            size_t index = 0;
+            search.dispatch(fds, index, now);
+        }
+        const auto& r = search.results();
+        const size_t expected = family == "arch" ? 3 : 2;
+        CHECK(r.size() == expected);
+        if (r.size() != expected) continue;
+        if (family == "arch") {
+            CHECK(r[0].name == "firefox" && r[0].type == "extra");  // shortest name first
+            CHECK(r[1].name == "firefox-git" && r[1].type == "aur \u00b7 installed");
+            CHECK(r[2].type == "myrepo");
+            r[1].execute();
+            CHECK(!spawned.empty() && spawned.back().back() == "aur/firefox-git");
+        } else {
+            CHECK(r[0].name == "www-client/firefox" && r[0].type == "gentoo \u00b7 installed");
+            CHECK(r[1].name == "gui-apps/firefox-extra" && r[1].type == "guru");
+            r[1].execute();
+            CHECK(!spawned.empty() && spawned.back().back() == "gui-apps/firefox-extra::guru");
+        }
+        search.setQuery("install ", now);
+        CHECK(search.results().empty());
+    }
+    setenv("PATH", path.c_str(), 1);
+}
+
 int main() {
+    testInstallCommands();
     testExec();
     const fs::path root = makeApps();
     testApps(root);
     testFuzzy();
     testSearch(root);
+    testInstallSearch(root);
     testClipboard(root);
     testLooks();
     testGrid();

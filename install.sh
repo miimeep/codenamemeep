@@ -180,6 +180,7 @@ DEPS=(
     "ffmpeg|cmd:ffmpeg|media-video/ffmpeg|ffmpeg"
     "lame|cmd:lame|media-sound/lame|lame"
     "curl|cmd:curl|net-misc/curl|curl"
+    "fzf (the launcher's \"install \" search)|cmd:fzf|app-shells/fzf|fzf"
     "wl-clipboard|cmd:wl-copy|gui-apps/wl-clipboard|wl-clipboard"
     "cliphist|cmd:cliphist|app-misc/cliphist|cliphist"
     "rsvg-convert|cmd:rsvg-convert|gnome-base/librsvg|librsvg"

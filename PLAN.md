@@ -2805,3 +2805,6 @@ Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
 45. **Balanced profile.** Done. A third state between the two: `balanced` with no
     GPU forced, as the machine behaves without the shell. The toggle cycles
     Balanced, Energy Saver, Performance.
+46. **"install " search.** Done. Not in the QML. `scripts/packages.sh` follows
+    portage-search-tv's list-into-`fzf` pipeline for Arch and Gentoo;
+    `services/packages` builds the install command.

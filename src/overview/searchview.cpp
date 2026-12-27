@@ -67,6 +67,7 @@ TextStyle kEmojiStyle(const Theme& theme, const std::string& text) {
 SearchPrefixLook searchPrefixLook(const std::string& t, const LauncherPrefixes& p) {
     const auto starts = [&t](const std::string& prefix) { return t.rfind(prefix, 0) == 0; };
     // An empty prefix matches everything, as JS startsWith("") does.
+    if (starts(kInstallPrefix)) return {MaterialShapeKind::Gem, "download"};
     if (starts(p.action)) return {MaterialShapeKind::Pill, "settings_suggest"};
     if (starts(p.app)) return {MaterialShapeKind::Clover4Leaf, "apps"};
     if (starts(p.clipboard)) return {MaterialShapeKind::Gem, "content_paste_search"};
