@@ -1,5 +1,5 @@
 // The state behind the quick toggles that no other service has: EasyEffects,
-// Cloudflare WARP, the power profile, Hyprland options (game mode and the
+// Cloudflare WARP, Hyprland options (game mode and the
 // anti-flashbang shader) and SongRec. Everything is asked from short children
 // the poll loop watches, when a toggle that shows it appears; nothing runs in
 // between. Outlives the sidebar, as the QML singletons do (a recognition goes
@@ -53,6 +53,9 @@ public:
         std::filesystem::path configHome;
         std::function<void(const std::vector<std::string>&)> spawn;
         std::function<void()> changed;
+        // The laptop power profile: "saver", "performance", or "" on a desktop.
+        std::function<std::string()> powerMode{};
+        std::function<void()> togglePower{};
     };
     explicit ToggleService(Env env) : env_(std::move(env)) {}
 
@@ -71,8 +74,10 @@ public:
     bool warpActive() const { return warpActive_; }
     void toggleWarp();
 
-    const std::string& powerProfile() const { return powerProfile_; }  // power-saver, balanced, performance
-    void cyclePowerProfile();
+    std::string powerProfile() const { return env_.powerMode ? env_.powerMode() : std::string{}; }
+    void togglePowerProfile() {
+        if (env_.togglePower) env_.togglePower();
+    }
 
     bool gameMode() const { return gameMode_; }
     void toggleGameMode();
@@ -109,8 +114,6 @@ private:
     bool warpAvailable_ = false;
     bool warpActive_ = false;
     bool warpRegistered_ = false;  // tried once, not on every opening
-    std::string powerProfile_ = "balanced";
-    bool hasPerformance_ = false;
     bool gameMode_ = false;
     std::string shader_;
     int songJob_ = 0;

@@ -2798,3 +2798,7 @@ Read-only look at `~/.config/hypr/` (Lua config) and `dot-changes/`:
     "Check for updates": `update.sh check`, then Yes/No, then `update.sh apply`
     detached (it outlives the window) running `install.sh --all`, with progress
     read back from `$XDG_RUNTIME_DIR/codenamemeep/update-status`.
+44. **Two power profiles, laptops only.** Done. Replaces the QML's three-way
+    cycle: `services/power` detects the laptop and its GPUs from /sys, the
+    daemon sets the profile and launch environment and writes the GPU part of
+    settings.lua.

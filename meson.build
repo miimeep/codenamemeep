@@ -120,7 +120,7 @@ sdbus = dependency('libelogind', 'libsystemd')
 services_lib = static_library('services',
   files('src/services/booru.cpp', 'src/services/http.cpp', 'src/services/previews.cpp', 'src/services/audioconvert.cpp', 'src/services/filedialog.cpp',
   'src/services/imageconvert.cpp', 'src/services/videocompress.cpp', 'src/bar/process.cpp',
-  'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp',
+  'src/services/nightlight.cpp', 'src/services/brightness.cpp', 'src/services/idle.cpp', 'src/services/power.cpp',
   'src/services/shortcuts.cpp', 'src/services/wallpaper.cpp', 'src/services/apps.cpp', 'src/services/dbus.cpp', 'src/services/mpris.cpp',
   'src/services/notifications.cpp', 'src/services/bluez.cpp', 'src/services/wifi.cpp', 'src/services/todo.cpp', 'src/services/timer.cpp', 'src/services/tray.cpp', 'src/services/dbusmenu.cpp', 'src/services/songrec.cpp', 'src/services/weather.cpp',
   'src/bar/hyprland.cpp'),
@@ -531,6 +531,7 @@ shell_test = executable('shell-test',
 test('shell', shell_test)
 emoji_font_test = executable('emoji-font-test', 'tests/emoji_font_test.cpp', dependencies: [ui_dep, fontconfig])
 test('emoji-font', emoji_font_test)
+test('power', executable('power-test', 'tests/power_test.cpp', dependencies: [services_dep]))
 test('dots', find_program('bash'), args: [files('tests/dots_test.sh'), meson.project_source_root()])
 test('update', find_program('bash'), args: [files('tests/update_test.sh'), meson.project_source_root()])
 

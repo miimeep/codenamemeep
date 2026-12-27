@@ -728,7 +728,7 @@ void testGeneralPage() {
     auto* form = dynamic_cast<FormPage*>(page.get());
     form->setViewport({100, 50, 900, 20000});
     const std::vector<FormItem>& items = form->items();
-    CHECK(items.size() == 7 && items[2].text == "Language");
+    CHECK(items.size() == 8 && items[2].text == "Power profile" && items[3].text == "Language");
 
     // Disabled while protection is off.
     const FormItem* maxAllowed = findItem(items, "audio.protection.maxAllowed");

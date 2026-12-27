@@ -164,6 +164,20 @@ to `~/.config/hypr/codenamemeep/settings.lua`, which `init.lua` loads after
 everything else (`user.lua` included), and Hyprland reloads when they
 change.
 
+## Power profiles (laptops)
+
+Two states, from the quick toggle, the bar button, Settings → General → Power
+profile, or `codenamemeep power saver|performance|toggle|state`:
+
+- **Energy Saver**: `power-saver`, and programs and the desktop use the
+  integrated GPU. A screen on a port wired to the discrete GPU works only if it
+  is plugged in at login.
+- **Performance**: `performance`, and they use the discrete GPU.
+
+The system profile and newly started programs follow at once. Open programs
+keep their GPU, and Hyprland picks its own (`AQ_DRM_DEVICES`) at the next
+login. Desktops don't show any of this.
+
 ## Updating
 
 Settings → About → Updates has two buttons.

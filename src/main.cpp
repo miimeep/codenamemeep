@@ -88,6 +88,7 @@
 #include "services/idle.h"
 #include "services/mpris.h"
 #include "services/notifications.h"
+#include "services/power.h"
 #include "services/nightlight.h"
 #include "services/audioconvert.h"
 #include "services/previews.h"
@@ -962,6 +963,11 @@ struct App {
     Clock::time_point audioDue{};
     Clock::time_point audioRead{};
     Clock::time_point pactlRetry{};
+    // The laptop power profile (services/power.h). sessionPower: the mode
+    // settings.lua had when this Hyprland started, so what the compositor uses.
+    Machine machine;
+    std::string powerApplied;
+    std::string sessionPower;
 
     std::time_t now = std::time(nullptr);
     long long timeKey = -1;
@@ -997,6 +1003,7 @@ TraySplit traySplit(const App& app) {
 
 BarInputs inputsFor(const App& app, const BarWindow& bar) {
     BarInputs in;
+    in.powerProfiles = app.machine.laptop;
     in.barOpen = app.barOpen;
     in.screenLocked = app.screenLocked;
     in.sidebarLeftOpen = app.sidebarLeftOpen;
@@ -1325,6 +1332,7 @@ void createBarWindow(App& app, Output& output) {
 void destroyToolTip(App& app);
 void destroyTrayMenu(App& app, bool released = true);
 void toggleTrayMenu(App& app, Surface& parent, const Rect& anchor, const TrayItem& item);
+void togglePower(App& app);
 void configChanged(App& app);
 
 void destroyBarWindow(App& app, BarWindow& bar) {
@@ -4292,15 +4300,7 @@ void runUtilButton(App& app, UtilKind kind) {
             break;
         }
         case UtilKind::PerformanceProfile:
-            // PowerProfiles is D-Bus backed; powerprofilesctl is the CLI of the same daemon.
-            if (commandExists("powerprofilesctl")) {
-                std::string current = runCapture({"powerprofilesctl", "get"});
-                while (!current.empty() && std::isspace(static_cast<unsigned char>(current.back()))) current.pop_back();
-                const std::string next = current == "power-saver" ? "balanced"
-                                       : current == "balanced"    ? "performance"
-                                                                  : "power-saver";
-                spawnDetached({"powerprofilesctl", "set", next});
-            }
+            togglePower(app);
             break;
     }
 }
@@ -4753,6 +4753,7 @@ void createSettingsWindow(App& app, int page) {
     win->env->sourceRoot = CODENAMEME_SOURCE_ROOT;
     win->env->updateStatus = app.paths.runtimeDir / "codenamemeep" / "update-status";
     win->env->userIconDir = app.paths.dataHome / "icons";
+    win->env->laptop = app.machine.laptop;
     if (app.exePath.parent_path().filename() == "bin") win->env->installPrefix = app.exePath.parent_path().parent_path();
     {
         // init.lua (standalone) or the overlay snippet (ii's config) loads settings.lua.
@@ -5302,7 +5303,9 @@ RightEnv rightEnv(App& app, const Output& output) {
         app.wifi = std::make_unique<Wifi>(changed);
         app.toggles = std::make_unique<ToggleService>(
             ToggleService::Env{app.translation, app.config, riceShellDir(app), app.paths.configHome,
-                               [](const std::vector<std::string>& argv) { spawnDetached(argv); }, changed});
+                               [](const std::vector<std::string>& argv) { spawnDetached(argv); }, changed,
+                               [&app] { return app.machine.laptop ? app.powerApplied : std::string{}; },
+                               [&app] { togglePower(app); }});
     }
     app.wifi->refresh();
     ensureBluez(app);
@@ -7806,6 +7809,12 @@ std::unique_ptr<ActionCenterView> makeActionCenter(App& app, const Output& outpu
         }
         return out;
     };
+    // No power profile on a desktop.
+    env.toggleTypes = [&app, types = std::move(env.toggleTypes)] {
+        std::vector<std::string> shown = types();
+        if (!app.machine.laptop) std::erase(shown, "powerProfile");
+        return shown;
+    };
     env.toggle = [toggles](const std::string& type) { return toggles->panel.toggle(type); };
     env.state = [&app] {
         WaffleToggleState s;
@@ -7815,7 +7824,7 @@ std::unique_ptr<ActionCenterView> makeActionCenter(App& app, const Output& outpu
         s.nightLight = app.nightLight->temperatureActive();
         s.silent = app.notifications->silent();
         s.osk = app.oskOpen;
-        s.powerProfile = app.toggles ? app.toggles->powerProfile() : "balanced";
+        s.powerProfile = app.powerApplied;
         return s;
     };
     env.brightness = [&app, screen] {
@@ -8269,6 +8278,16 @@ std::filesystem::path hyprSettingsFile(const App& app) {
     return app.paths.configHome / "hypr" / "codenamemeep" / "settings.lua";
 }
 
+// settings.lua: the Settings app's Hyprland side, then the power profile's.
+std::string hyprSettingsText(const App& app, const XkbNames* names = nullptr) {
+    std::string text = renderHyprSettings(app.config, names);
+    const std::string mode = app.config.getString("power.profile");
+    if (app.machine.laptop && (mode == "saver" || mode == "performance")) {
+        text += powerSettingsLua(app.machine, mode == "saver" ? PowerMode::Saver : PowerMode::Performance);
+    }
+    return text;
+}
+
 std::string cursorSetting(const SettingsStore& config) {
     const std::string theme = config.getString("hyprland.cursor.theme");
     if (!validCursorTheme(theme)) return {};
@@ -8282,7 +8301,7 @@ void writeHyprSettings(App& app) {
     app.hyprSettingsDue.reset();
     // base.lst is read for the check only (it is ~1000 names): not kept.
     const XkbNames names = parseXkbNames(app.xkbBaseLst.empty() ? readTextFile(kXkbBaseLst) : app.xkbBaseLst);
-    const std::string text = renderHyprSettings(app.config, names.empty() ? nullptr : &names);
+    const std::string text = hyprSettingsText(app, names.empty() ? nullptr : &names);
     if (text == app.hyprSettingsText) return;
     const std::filesystem::path file = hyprSettingsFile(app);
     std::error_code ec;
@@ -8325,8 +8344,83 @@ void hyprSettingsChanged(App& app) {
     }
 }
 
+// Brings the machine to config power.profile: the system profile, the GPU new
+// programs get (from this daemon and from Hyprland) and settings.lua.
+void applyPower(App& app) {
+    const std::string name = app.config.getString("power.profile");
+    if (!app.machine.laptop || (name != "saver" && name != "performance")) return;
+    if (name == app.powerApplied) return;
+    const bool switching = !app.powerApplied.empty();
+    app.powerApplied = name;
+    const PowerMode mode = name == "saver" ? PowerMode::Saver : PowerMode::Performance;
+    spawnDetached({"bash", "-c",
+                   "powerprofilesctl set \"$1\" || notify-send -a Shell 'Power profile' \"$2\"", "bash",
+                   mode == PowerMode::Saver ? "power-saver" : "performance",
+                   app.translation.tr("The system power profile could not be set (power-profiles-daemon).")});
+    const auto env = gpuEnvironment(app.machine, mode);
+    if (!env.empty()) {
+        std::vector<std::string> activation{"dbus-update-activation-environment", "--systemd"};
+        for (const auto& [key, value] : env) {
+            setenv(key.c_str(), value.c_str(), 1);  // what the launcher and dock start
+            activation.push_back(key + "=" + value);
+        }
+        spawnDetached(activation);
+    }
+    app.hyprSettingsDue = Clock::now();
+    const bool compositorBehind = !env.empty() && app.sessionPower != name;
+    const std::filesystem::path awake = mode == PowerMode::Saver ? gpuKeptAwake(app.machine) : std::filesystem::path{};
+    std::string note;
+    if (compositorBehind) {
+        note = app.translation.tr(mode == PowerMode::Saver ? "Restart session to move compositor to iGPU"
+                                                           : "Restart session to move compositor to dGPU");
+    }
+    if (!awake.empty()) {
+        if (!note.empty()) note += "\n";
+        note += app.translation.tr("The discrete GPU is not allowed to sleep. To let it:") + std::string(" echo auto | sudo tee ") +
+                awake.string();
+    }
+    if (!note.empty() && (switching || compositorBehind)) {
+        spawnDetached({"notify-send", "-a", "Shell", app.translation.tr("Power profile"), note});
+    }
+    markRedraw(app);
+}
+
+// At start, on a laptop: the first time, the system's profile picks the mode.
+void startPower(App& app) {
+    if (!app.machine.laptop) return;
+    const std::filesystem::path record = app.paths.runtimeDir / "codenamemeep" / "compositor-power";
+    const char* signature = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    const std::string session = signature ? signature : "none";
+    std::istringstream saved(readTextFile(record));
+    std::string savedSession;
+    saved >> savedSession >> app.sessionPower;
+    if (savedSession != session) {
+        // The first daemon of this login: settings.lua is still what Hyprland read.
+        app.sessionPower = powerModeIn(readTextFile(hyprSettingsFile(app)));
+        std::error_code ec;
+        std::filesystem::create_directories(record.parent_path(), ec);
+        std::ofstream(record, std::ios::trunc) << session << ' ' << app.sessionPower << '\n';
+    }
+    const std::string configured = app.config.getString("power.profile");
+    if (configured != "saver" && configured != "performance") {
+        app.config.set("power.profile", runCapture({"powerprofilesctl", "get"}).starts_with("performance") ? "performance"
+                                                                                                           : "saver");
+    }
+    applyPower(app);
+}
+
+void setPower(App& app, const std::string& mode) {
+    app.config.set("power.profile", mode);  // saved after the store's delay
+    configChanged(app);
+}
+
+void togglePower(App& app) {
+    if (app.machine.laptop) setPower(app, app.powerApplied == "performance" ? "saver" : "performance");
+}
+
 void configChanged(App& app) {
     app.theme.applyConfig(app.config);
+    applyPower(app);
     hyprSettingsChanged(app);
     if (app.nightLight) app.nightLight->setSchedule(nightLightSchedule(app.config));
     if (app.brightness) {
@@ -8833,6 +8927,16 @@ std::string handleCommand(App& app, const std::string& command) {
         return "ok\n";
     }
     // Idle.toggleInhibit (the IdleInhibitor quick toggle).
+    if (command == "power state" || command == "power toggle" || command == "power saver" ||
+        command == "power performance") {
+        if (!app.machine.laptop) return "not available on desktop\n";
+        if (command == "power toggle") togglePower(app);
+        else if (command != "power state") setPower(app, command.substr(6));
+        const Gpu* dgpu = app.machine.discrete();
+        return "profile=" + app.powerApplied + "\ngpus=" + std::to_string(app.machine.gpus.size()) +
+               (dgpu ? "\ndiscrete=" + dgpu->driver + "\ncompositor=" + (app.sessionPower.empty() ? "default" : app.sessionPower)
+                     : std::string{}) + "\n";
+    }
     if (command == "idle state") {
         return std::string("inhibit=") + (app.idle.inhibit() ? "1" : "0") + "\nsurface=" +
                (app.idleWindow ? (app.idleWindow->configured ? "mapped" : "pending") : "none") + "\n";
@@ -9207,6 +9311,7 @@ void printUsage() {
         "  vidconv edit | vidconv text T | vidconv commit | vidconv escape | vidconv size N | vidconv cancel\n"
         "  overlay toggle | overlay open | overlay close | overlay state | overlay widget ID | overlay center ID\n"
         "  brightness increment | brightness decrement | brightness state\n"
+        "  power state | power toggle | power saver | power performance   (laptops)\n"
         "  nightlight state | nightlight toggle | nightlight on | nightlight off | nightlight gamma N\n"
         "  idle state | idle toggle | idle on | idle off\n"
         "  settings state | settings open [PAGE] | settings page PAGE | settings toggle | settings close\n"
@@ -9244,7 +9349,8 @@ bool loadFoundation(App& app, const char* who) {
         app.cursorApplied = cursorSetting(app.config);
         const json* seen = std::as_const(app.config).find("hyprland");
         app.hyprSettingsSeen = seen ? *seen : json();
-        if (renderHyprSettings(app.config) != app.hyprSettingsText) app.hyprSettingsDue = Clock::now();
+        app.machine = detectMachine();
+        if (hyprSettingsText(app) != app.hyprSettingsText) app.hyprSettingsDue = Clock::now();
     }
     loadThemeColors(app);
     app.translation.load(app.paths.translationsDir(), userConfigDir(app, "translations"),
@@ -9387,6 +9493,7 @@ int main(int argc, char** argv) {
     pollResources(app);
     app.netlinkFd = openNetlinkRouteSocket();
     app.pactlSubscribe.start({"pactl", "subscribe"});
+    startPower(app);
     startNotifications(app);
     startTray(app);
     syncBars(app);

@@ -82,20 +82,6 @@ void ToggleService::refresh(const std::vector<std::string>& types) {
                 else if (text.find("Disconnected") != std::string::npos) warpActive_ = false;
                 env_.changed();
             });
-        } else if (type == "powerProfile") {
-            // One call for both properties: `s "balanced"` and the profiles' list.
-            jobs_.run({"busctl", "--system", "get-property", "org.freedesktop.UPower.PowerProfiles",
-                       "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles", "ActiveProfile",
-                       "Profiles"},
-                      [this](int code, const std::string& text) {
-                          if (code != 0) return;
-                          const std::string first = text.substr(0, text.find('\n'));
-                          for (const char* name : {"power-saver", "balanced", "performance"}) {
-                              if (first.find(name) != std::string::npos) powerProfile_ = name;
-                          }
-                          hasPerformance_ = text.find("performance", first.size()) != std::string::npos;
-                          env_.changed();
-                      });
         } else if (type == "gameMode" || type == "antiFlashbang") {
             const std::string key = type == "gameMode" ? "animations:enabled" : "decoration:screen_shader";
             if (std::find(options_.begin(), options_.end(), key) == options_.end()) options_.push_back(key);
@@ -170,18 +156,6 @@ void ToggleService::warpRegister() {
             }
         });
     });
-}
-
-void ToggleService::cyclePowerProfile() {
-    if (hasPerformance_) {
-        powerProfile_ = powerProfile_ == "power-saver" ? "balanced" : powerProfile_ == "balanced" ? "performance" : "power-saver";
-    } else {
-        powerProfile_ = powerProfile_ == "balanced" ? "power-saver" : "balanced";
-    }
-    env_.spawn({"busctl", "--system", "set-property", "org.freedesktop.UPower.PowerProfiles",
-                "/org/freedesktop/UPower/PowerProfiles", "org.freedesktop.UPower.PowerProfiles", "ActiveProfile", "s",
-                powerProfile_});
-    env_.changed();
 }
 
 void ToggleService::toggleGameMode() {

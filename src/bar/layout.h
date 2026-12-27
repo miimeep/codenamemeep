@@ -38,6 +38,7 @@ struct BarInputs {
     double pressY = -1;
 
     int gamma = 100;  // Hyprsunset.gamma (the brightness ScrollHint's icon)
+    bool powerProfiles = false;  // a laptop: the profile button has something to do
 
     WorkspaceView workspaces;
     std::vector<bool> workspaceHasWindow;  // !!biggestWindow per shown cell

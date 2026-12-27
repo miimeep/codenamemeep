@@ -240,7 +240,7 @@ void testWaffleIcons() {
     CHECK(waffleToggleLook("darkMode", s).icon == "dark-theme" && !waffleToggleLook("darkMode", s).hasMenu);
     s.silent = true;
     CHECK(waffleToggleLook("notifications", s).icon == "alert-snooze");
-    s.powerProfile = "power-saver";
+    s.powerProfile = "saver";
     CHECK(waffleToggleLook("powerProfile", s).icon == "leaf-two");
     // Every icon the toggles name is bundled.
     for (const std::string type : {"antiFlashbang", "bluetooth", "cloudflareWarp", "colorPicker", "darkMode", "easyEffects",

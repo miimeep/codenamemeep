@@ -214,7 +214,7 @@ BarLayout computeBarLayout(const SettingsStore& config,
         addUtil("showKeyboardToggle", true, UtilKind::Keyboard);
         addUtil("showMicToggle", false, UtilKind::Mic);
         addUtil("showDarkModeToggle", true, UtilKind::DarkMode);
-        addUtil("showPerformanceProfileToggle", false, UtilKind::PerformanceProfile);
+        if (in.powerProfiles) addUtil("showPerformanceProfileToggle", false, UtilKind::PerformanceProfile);
 
         const double buttonSize = 26;
         const double rowWidth = kinds.empty() ? 0 : kinds.size() * buttonSize + (kinds.size() - 1) * 4.0;

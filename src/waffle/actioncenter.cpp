@@ -54,9 +54,8 @@ WaffleToggleLook waffleToggleLook(const std::string& type, const WaffleToggleSta
     if (type == "notifications") return {s.silent ? "alert-snooze" : "alert", false, false};
     if (type == "onScreenKeyboard") return {s.osk ? "keyboard-dock" : "keyboard", false, false};
     if (type == "powerProfile") {
-        if (s.powerProfile == "power-saver") return {"leaf-two", false, false};
         if (s.powerProfile == "performance") return {"fire", false, false};
-        return {"flash-on", false, false};
+        return {"leaf-two", false, false};
     }
     if (type == "screenSnip") return {"cut", false, false};
     return {"apps", false, false};

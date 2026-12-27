@@ -206,10 +206,13 @@ void testToggleService() {
     // Off -> weak.
     t.cycleAntiFlashbang();
     assert(f.spawned.back()[5].find("anti-flashbang-weak.glsl") != std::string::npos);
-    t.cyclePowerProfile();  // no performance profile known
-    assert(t.powerProfile() == "power-saver");
-    t.cyclePowerProfile();
-    assert(t.powerProfile() == "balanced");
+    t.togglePowerProfile();
+    assert(t.powerProfile() == "performance");
+    t.togglePowerProfile();
+    assert(t.powerProfile() == "saver");
+    f.powerMode.clear();  // a desktop
+    assert(t.powerProfile().empty());
+    f.powerMode = "saver";
     t.toggleWarp();
     assert(t.warpActive() && f.spawned.back() == (std::vector<std::string>{"warp-cli", "connect"}));
 }

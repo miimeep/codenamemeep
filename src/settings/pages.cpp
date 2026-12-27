@@ -345,6 +345,14 @@ std::vector<FormItem> generalItems(const SettingsEnv& env, SettingsHost& host, c
                                  when(formSpin("", tr("at"), "battery.suspend", 0, 100, 5), isTrue("battery.automaticSuspend"))}),
                  false),
          formRow(true, {formSpin("charger", tr("Full warning"), "battery.full", 0, 101, 5)})}));
+    if (env.laptop) {
+        page.push_back(formSection(
+            "speed", tr("Power profile"),
+            {formSelection("power.profile", {{"energy_savings_leaf", tr("Energy Saver"), "saver"},
+                                             {"local_fire_department", tr("Performance"), "performance"}}),
+             formHint(tr("Energy Saver uses the integrated GPU, Performance the discrete one. Apps already open "
+                         "keep theirs; the desktop itself switches at the next login."))}));
+    }
 
     std::vector<FormOption> languages{{"", tr("Auto (System)"), "auto"}};
     for (const std::string& lang : env.languages) languages.push_back({"", lang, lang});
@@ -390,8 +398,20 @@ std::vector<FormItem> generalItems(const SettingsEnv& env, SettingsHost& host, c
 
 // ------------------------------------------------------------------ Bar
 
-std::vector<FormItem> barItems(const Tr& tr) {
+std::vector<FormItem> barItems(const Tr& tr, bool laptop) {
     std::vector<FormItem> page;
+    // The profile switch exists on laptops only; on a desktop Record takes its place.
+    const FormItem record = formSwitch("videocam", tr("Record"), "bar.utilButtons.showScreenRecord");
+    const FormItem profile = formSwitch("speed", tr("Performance Profile toggle"),
+                                        "bar.utilButtons.showPerformanceProfileToggle");
+    std::vector<FormItem> utility = {
+        formRow(true, {formSwitch("content_cut", tr("Screen snip"), "bar.utilButtons.showScreenSnip"),
+                       formSwitch("colorize", tr("Color picker"), "bar.utilButtons.showColorPicker")}),
+        formRow(true, {formSwitch("keyboard", tr("Keyboard toggle"), "bar.utilButtons.showKeyboardToggle"),
+                       formSwitch("mic", tr("Mic toggle"), "bar.utilButtons.showMicToggle")}),
+        formRow(true, {formSwitch("dark_mode", tr("Dark/Light toggle"), "bar.utilButtons.showDarkModeToggle"),
+                       laptop ? profile : record})};
+    if (laptop) utility.push_back(formRow(true, {record}));
     page.push_back(formSection("notifications", tr("Notifications"),
                                {formSwitch("counter_2", tr("Unread indicator: show count"),
                                            "bar.indicators.notifications.showUnreadCount")}));
@@ -410,16 +430,7 @@ std::vector<FormItem> barItems(const Tr& tr) {
     page.push_back(formSection("shelf_auto_hide", tr("Tray"),
                                {formSwitch("keep", tr("Make icons pinned by default"), "tray.invertPinnedItems"),
                                 formSwitch("colors", tr("Tint icons"), "tray.monochromeIcons")}));
-    page.push_back(formSection(
-        "widgets", tr("Utility buttons"),
-        {formRow(true, {formSwitch("content_cut", tr("Screen snip"), "bar.utilButtons.showScreenSnip"),
-                        formSwitch("colorize", tr("Color picker"), "bar.utilButtons.showColorPicker")}),
-         formRow(true, {formSwitch("keyboard", tr("Keyboard toggle"), "bar.utilButtons.showKeyboardToggle"),
-                        formSwitch("mic", tr("Mic toggle"), "bar.utilButtons.showMicToggle")}),
-         formRow(true, {formSwitch("dark_mode", tr("Dark/Light toggle"), "bar.utilButtons.showDarkModeToggle"),
-                        formSwitch("speed", tr("Performance Profile toggle"),
-                                   "bar.utilButtons.showPerformanceProfileToggle")}),
-         formRow(true, {formSwitch("videocam", tr("Record"), "bar.utilButtons.showScreenRecord")})}));
+    page.push_back(formSection("widgets", tr("Utility buttons"), std::move(utility)));
     page.push_back(formSection("cloud", tr("Weather"), {formSwitch("check", tr("Enable"), "bar.weather.enable")}));
 
     // currentValue: JSON.stringify(numberMap); onSelected: JSON.parse.
@@ -647,7 +658,7 @@ std::unique_ptr<SettingsPage> makeFormPage(int index, const SettingsEnv& env, Se
         case 1:
             return std::make_unique<FormPage>(env, host, generalItems(env, host, tr));
         case 2:
-            return std::make_unique<FormPage>(env, host, barItems(tr));
+            return std::make_unique<FormPage>(env, host, barItems(tr, env.laptop));
         case 3:
             return std::make_unique<FormPage>(env, host, backgroundItems(tr));
         case 5:

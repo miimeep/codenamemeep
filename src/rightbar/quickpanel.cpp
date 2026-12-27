@@ -107,7 +107,9 @@ std::vector<QuickToggleSpec> QuickPanel::used() const {
         const json size = t.value("size", json(1));
         spec.size = std::clamp(size.is_number() ? size.get<int>() : 1, 1, columns());
         spec.index = static_cast<int>(i);
-        if (typeIndex(spec.type) < quickToggleTypes().size()) out.push_back(std::move(spec));
+        if (typeIndex(spec.type) >= quickToggleTypes().size()) continue;
+        if (spec.type == "powerProfile" && env_.toggles.powerProfile().empty()) continue;  // a desktop
+        out.push_back(std::move(spec));
     }
     return out;
 }
@@ -115,6 +117,7 @@ std::vector<QuickToggleSpec> QuickPanel::used() const {
 std::vector<QuickToggleSpec> QuickPanel::unused(const std::vector<QuickToggleSpec>& taken) const {
     std::vector<QuickToggleSpec> out;
     for (const std::string& type : quickToggleTypes()) {
+        if (type == "powerProfile" && env_.toggles.powerProfile().empty()) continue;
         if (std::none_of(taken.begin(), taken.end(), [&](const QuickToggleSpec& t) { return t.type == type; })) {
             out.push_back({type, 1, -1});
         }
@@ -133,7 +136,11 @@ std::vector<std::string> QuickPanel::classicTypes() const {
 
 std::vector<std::string> QuickPanel::shownTypes() const {
     if (!android()) return {"nightLight", "gameMode", "easyEffects", "cloudflareWarp"};
-    if (editMode) return quickToggleTypes();
+    if (editMode) {
+        std::vector<std::string> all = quickToggleTypes();
+        if (env_.toggles.powerProfile().empty()) std::erase(all, "powerProfile");
+        return all;
+    }
     std::vector<std::string> types;
     for (const QuickToggleSpec& t : used()) types.push_back(t.type);
     return types;
@@ -257,13 +264,14 @@ QuickToggle QuickPanel::toggle(const std::string& type) const {
         t.tooltip = tr.tr("Show notifications");
         t.action = [this] { env_.notifications.setSilent(!env_.notifications.silent()); };
     } else if (type == "powerProfile") {
-        const std::string& profile = service.powerProfile();
+        const std::string profile = service.powerProfile();
+        t.available = !profile.empty();
         t.name = tr.tr("Power Profile");
-        t.toggled = profile != "balanced";
-        t.icon = profile == "power-saver" ? "energy_savings_leaf" : profile == "balanced" ? "airwave" : "local_fire_department";
-        t.status = profile == "power-saver" ? "Power Saver" : profile == "balanced" ? "Balanced" : "Performance";
-        t.tooltip = tr.tr("Click to cycle through power profiles");
-        t.action = [&service] { service.cyclePowerProfile(); };
+        t.toggled = profile == "performance";
+        t.icon = t.toggled ? "local_fire_department" : "energy_savings_leaf";
+        t.status = tr.tr(t.toggled ? "Performance" : "Energy Saver");
+        t.tooltip = tr.tr("Energy Saver / Performance");
+        t.action = [&service] { service.togglePowerProfile(); };
     } else if (type == "musicRecognition") {
         const bool monitor = service.songRecMonitor();
         t.toggled = service.songRecRunning();

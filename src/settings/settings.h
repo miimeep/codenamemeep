@@ -91,6 +91,7 @@ struct SettingsEnv {
     std::filesystem::path installPrefix{};
     // Where the running updater reports its progress (update.sh apply).
     std::filesystem::path updateStatus{};
+    bool laptop = true;  // power profiles are offered on laptops only
     // Where the user's own icon and cursor themes go (~/.local/share/icons).
     std::filesystem::path userIconDir{};
 };
