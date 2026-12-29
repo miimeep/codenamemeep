@@ -447,7 +447,7 @@ void Arrangement::draw(cairo_t* cr, const FormItem& item, FormContext&) {
     fillRounded(cr, item.rect, theme.rounding.normal, theme.color("colLayer2"));
     double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
     for (size_t i = 0; i < draft_.size(); ++i) {
-        if (draft_[i].disabled) continue;
+        if (draft_[i].disabled || !draft_[i].mirror.empty()) continue;
         const Box b = logicalBox(draft_[i], monitors_[i]);
         minX = std::min(minX, b.x);
         minY = std::min(minY, b.y);
@@ -460,7 +460,7 @@ void Arrangement::draw(cairo_t* cr, const FormItem& item, FormContext&) {
     const double ox = area.x + (area.w - (maxX - minX) * s) / 2;
     const double oy = area.y + (area.h - (maxY - minY) * s) / 2;
     for (size_t i = 0; i < draft_.size(); ++i) {
-        if (draft_[i].disabled) continue;
+        if (draft_[i].disabled || !draft_[i].mirror.empty()) continue;
         const Box b = logicalBox(draft_[i], monitors_[i]);
         const Rect r{ox + (b.x - minX) * s + 2, oy + (b.y - minY) * s + 2, b.w * s - 4, b.h * s - 4};
         fillRounded(cr, r, theme.rounding.small, theme.color("colSecondaryContainer"));
@@ -519,7 +519,7 @@ private:
         draft_.clear();
         for (const MonitorInfo& m : monitors_) {
             MonitorRule r{m.name, m.currentMode(), std::to_string(m.x) + "x" + std::to_string(m.y), m.scale, m.transform,
-                          m.disabled};
+                          m.disabled, m.mirrorOf};
             if (rules && rules->is_array()) {
                 for (const json& entry : *rules) {
                     if (!entry.is_object() || entry.value("output", std::string()) != m.name) continue;
@@ -543,6 +543,15 @@ private:
         if (std::all_of(draft_.begin(), draft_.end(), [](const MonitorRule& r) { return r.disabled; })) {
             message_ = tr_("At least one display has to stay on.");
             return;
+        }
+        // A clone needs a source that is on and shows its own picture.
+        for (const MonitorRule& r : draft_) {
+            if (r.disabled || r.mirror.empty()) continue;
+            for (const MonitorRule& source : draft_) {
+                if (source.output != r.mirror || (!source.disabled && source.mirror.empty())) continue;
+                message_ = fill(tr_("%1 has to be on, and not a clone itself, to be cloned."), source.output);
+                return;
+            }
         }
         if (!host_.setValue) return;
         if (!deadline_) {
@@ -651,8 +660,25 @@ private:
                 message_.clear();
             };
 
+            std::vector<FormOption> sources{{"", tr_("Own picture"), ""}};
+            for (const MonitorInfo& other : monitors_) {
+                if (other.name != m.name) sources.push_back({"", fill(tr_("Copy of %1"), other.name), other.name});
+            }
+            // A source that is not plugged in right now still shows as chosen.
+            if (std::none_of(sources.begin(), sources.end(), [&](const FormOption& o) { return o.value == rule->mirror; })) {
+                sources.push_back({"", fill(tr_("Copy of %1"), rule->mirror), rule->mirror});
+            }
+            FormItem clone = formComboBox("content_copy", "", sources);
+            clone.current = [rule](const SettingsStore&) { return json(rule->mirror); };
+            clone.select = setter([](MonitorRule& r, const json& v) { r.mirror = v.get<std::string>(); });
+            const auto ownPicture = [rule](const SettingsStore&) { return !rule->disabled && rule->mirror.empty(); };
+
             std::vector<FormItem> body{
                 enabled,
+                when(formSubsection(tr_("Clone screen"), {clone}),
+                     [rule, many = monitors_.size() > 1](const SettingsStore&) {
+                         return !rule->disabled && (many || !rule->mirror.empty());
+                     }),
                 when(formSubsection(tr_("Resolution and refresh rate"), {mode}),
                      [rule](const SettingsStore&) { return !rule->disabled; }),
                 when(formRow(true, {formSubsection(tr_("Scale"), {scale}), formSubsection(tr_("Rotation"), {rotation})}),
@@ -687,11 +713,9 @@ private:
                                          std::to_string(static_cast<int>(std::lround(ny)));
                     message_.clear();
                 };
-                body.push_back(when(formSubsection(tr_("Position"), {place, formRow(true, {x, y})}),
-                                    [rule](const SettingsStore&) { return !rule->disabled; }));
+                body.push_back(when(formSubsection(tr_("Position"), {place, formRow(true, {x, y})}), ownPicture));
             } else {
-                body.push_back(when(formSubsection(tr_("Position"), {formRow(true, {x, y})}),
-                                    [rule](const SettingsStore&) { return !rule->disabled; }));
+                body.push_back(when(formSubsection(tr_("Position"), {formRow(true, {x, y})}), ownPicture));
             }
             std::string title = m.name;
             if (!m.description.empty()) title += " \u00b7 " + m.description;

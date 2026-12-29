@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <map>
 #include <sstream>
 #include <system_error>
 
@@ -174,6 +175,7 @@ std::vector<MonitorRule> monitorRules(const SettingsStore& config) {
         r.scale = num(entry, "scale", 1);
         r.transform = static_cast<int>(num(entry, "transform", 0));
         r.disabled = entry.is_object() && entry.value("disabled", false);
+        r.mirror = str(entry, "mirror");
         if (!r.output.empty()) out.push_back(std::move(r));
     }
     return out;
@@ -183,6 +185,7 @@ json monitorRuleJson(const MonitorRule& r) {
     json out{{"output", r.output}, {"mode", r.mode}, {"position", r.position}, {"scale", r.scale},
              {"transform", r.transform}};
     if (r.disabled) out["disabled"] = true;
+    if (!r.mirror.empty()) out["mirror"] = r.mirror;
     return out;
 }
 
@@ -196,6 +199,15 @@ std::vector<MonitorInfo> parseMonitorsJson(const std::string& text) {
     std::vector<MonitorInfo> out;
     const json value = json::parse(text, nullptr, false);
     if (!value.is_array()) return out;
+    // "mirrorOf" is "none", or the other monitor's id (or name) as text.
+    std::map<std::string, std::string> names;
+    for (const json& m : value) {
+        if (!m.is_object()) continue;
+        const std::string name = str(m, "name");
+        if (name.empty()) continue;
+        names[name] = name;
+        if (m.contains("id")) names[std::to_string(static_cast<int>(num(m, "id", -1)))] = name;
+    }
     for (const json& m : value) {
         if (!m.is_object()) continue;
         MonitorInfo info;
@@ -211,6 +223,7 @@ std::vector<MonitorInfo> parseMonitorsJson(const std::string& text) {
         info.transform = static_cast<int>(num(m, "transform", 0));
         info.disabled = m.value("disabled", false);
         info.focused = m.value("focused", false);
+        if (const auto source = names.find(str(m, "mirrorOf")); source != names.end()) info.mirrorOf = source->second;
         if (const auto it = m.find("availableModes"); it != m.end() && it->is_array()) {
             for (const json& mode : *it) {
                 if (!mode.is_string()) continue;
@@ -511,6 +524,7 @@ std::string renderHyprSettings(const SettingsStore& config, const XkbNames* name
         lua << "hl.monitor({ output = " << luaQuote(r.output) << ", mode = " << luaQuote(mode)
             << ", position = " << luaQuote(position) << ", scale = " << numberText(scale);
         if (r.transform > 0 && r.transform <= 7) lua << ", transform = " << r.transform;
+        if (r.mirror != r.output && validMonitorName(r.mirror)) lua << ", mirror = " << luaQuote(r.mirror);
         lua << " })\n";
     }
 

@@ -54,6 +54,7 @@ struct MonitorRule {
     double scale = 1;
     int transform = 0;
     bool disabled = false;
+    std::string mirror;  // the output this one clones; empty = its own picture
 };
 std::vector<MonitorRule> monitorRules(const SettingsStore& config);
 json monitorRuleJson(const MonitorRule& rule);
@@ -71,6 +72,7 @@ struct MonitorInfo {
     int transform = 0;
     bool disabled = false;
     bool focused = false;
+    std::string mirrorOf;  // the output it clones, by name; empty = none
     std::vector<std::string> modes;  // "1920x1080@143.98" (Hz dropped, duplicates removed)
     std::string currentMode() const;
 };

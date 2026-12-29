@@ -123,6 +123,17 @@ void testCursorMonitorsBinds() {
     CHECK(contains(mon, "output = \"eDP-1\", mode = \"preferred\", position = \"-1920x0\", scale = 4"));
     CHECK(!contains(mon, "bad name"));
     CHECK(luaParses(mon));
+    const SettingsStore clone = store(R"J({"hyprland": {"monitors": [
+        {"output": "HDMI-A-1", "mode": "1920x1080", "position": "0x0", "mirror": "eDP-1"},
+        {"output": "eDP-1", "mode": "1920x1080", "mirror": "eDP-1"}]}})J");
+    const std::string cloned = renderHyprSettings(clone);
+    CHECK(contains(cloned, "output = \"HDMI-A-1\", mode = \"1920x1080\", position = \"0x0\", scale = 1, mirror = \"eDP-1\" })"));
+    CHECK(!contains(cloned, "output = \"eDP-1\", mode = \"1920x1080\", position = \"auto\", scale = 1, mirror"));
+    CHECK(luaParses(cloned));
+    CHECK(monitorRuleJson(monitorRules(clone)[0]).value("mirror", std::string()) == "eDP-1");
+    const std::vector<MonitorInfo> infos = parseMonitorsJson(
+        R"J([{"id": 0, "name": "eDP-1", "mirrorOf": "none"}, {"id": 1, "name": "HDMI-A-1", "mirrorOf": "0"}])J");
+    CHECK(infos.size() == 2 && infos[0].mirrorOf.empty() && infos[1].mirrorOf == "eDP-1");
     CHECK(monitorLines(mon).size() > 0 && monitorLines(mon) == monitorLines(mon + "hl.bind(\"x\")\n"));
     CHECK(monitorLines(renderHyprSettings(store("{}"))).empty());
     CHECK(validMode("1920x1080@143.98") && validMode("1920x1080") && validMode("preferred"));
