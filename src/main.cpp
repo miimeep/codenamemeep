@@ -1354,6 +1354,7 @@ void destroyBarWindow(App& app, BarWindow& bar) {
     }
     if (bar.frame) wl_callback_destroy(bar.frame);
     if (bar.layer) zwlr_layer_surface_v1_destroy(bar.layer);
+    std::erase(app.grabSurfaces, bar.surface);
     if (bar.surface) wl_surface_destroy(bar.surface);
     bar.frame = nullptr;
     bar.layer = nullptr;
@@ -1882,6 +1883,7 @@ void destroySidebarLeft(App& app) {
     if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
     if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
     win.buffers.clear();
+    std::erase(app.grabSurfaces, win.surface);
     if (win.surface) wl_surface_destroy(win.surface);
     app.sidebarLeft.reset();  // nothing of the window stays allocated while closed
     app.renderer->textMeasurer().forget();
@@ -2139,6 +2141,7 @@ void destroyMediaWindow(App& app) {
     if (win.frame) wl_callback_destroy(win.frame);
     if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
     win.buffers.clear();
+    std::erase(app.grabSurfaces, win.surface);
     if (win.surface) wl_surface_destroy(win.surface);
     app.media.reset();
 #ifdef __GLIBC__
@@ -3631,6 +3634,9 @@ void destroyTrayMenu(App& app, bool released) {
     if (win.popup) xdg_popup_destroy(win.popup);
     if (win.xdgSurface) xdg_surface_destroy(win.xdgSurface);
     win.buffers.clear();
+    // Out of the grab's list too: naming a destroyed surface later (remove_surface)
+    // is a protocol error that ends the connection.
+    std::erase(app.trayGrabSurfaces, win.surface);
     if (win.surface) wl_surface_destroy(win.surface);
     app.trayMenu.reset();  // the DbusMenu sends Event(.., "closed")
     // menuClosed -> SysTray.releaseFocus()
@@ -5251,6 +5257,7 @@ void destroySidebarRight(App& app) {
     if (win.frame) wl_callback_destroy(win.frame);
     if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
     win.buffers.clear();
+    std::erase(app.grabSurfaces, win.surface);
     if (win.surface) wl_surface_destroy(win.surface);
     app.sidebarRight.reset();
     // Discovery ends with the sidebar; the connection stays for the bar's icon.
@@ -5530,6 +5537,7 @@ void destroyOverview(App& app) {
     if (win.frame) wl_callback_destroy(win.frame);
     if (win.layer) zwlr_layer_surface_v1_destroy(win.layer);
     win.buffers.clear();
+    std::erase(app.grabSurfaces, win.surface);
     if (win.surface) wl_surface_destroy(win.surface);
     app.overview.reset();
     dropIconResolver(app);
