@@ -154,6 +154,7 @@ namespace {
 
 constexpr const char* kVersion = "0.1.0";
 constexpr auto kHyprlandReconnect = std::chrono::seconds(2);
+constexpr auto kOutputCheckDelay = std::chrono::seconds(3);
 constexpr auto kNetworkDebounce = std::chrono::milliseconds(250);
 constexpr auto kAudioDebounce = std::chrono::milliseconds(50);
 constexpr const char* kXkbBaseLst = "/usr/share/X11/xkb/rules/base.lst";
@@ -949,6 +950,10 @@ struct App {
     std::string hyprSettingsText;
     json hyprSettingsSeen;  // the config's "hyprland" object the file was last checked against
     std::optional<Clock::time_point> hyprSettingsDue;
+    // Displays that are on but apps cannot see (hiddenMonitors): looked for a
+    // little after Hyprland settles, each one switched off and on once.
+    std::optional<Clock::time_point> outputCheckDue;
+    std::vector<std::string> repairedOutputs;
     std::string cursorApplied;  // "theme size" last applied live
     std::unique_ptr<ToggleService> toggles;
     std::vector<std::string> delayedCommand;  // delayedActionTimer
@@ -8156,6 +8161,7 @@ void handleHyprlandEvent(App& app, const std::string& line) {
     }
     if (name == "configreloaded") {
         app.xkb.needsLayoutRefresh = true;
+        app.outputCheckDue = Clock::now() + kOutputCheckDelay;
         readAnimationsEnabled(app);
         if (app.sidebarRight) app.toggles->hyprlandReloaded();
     }
@@ -8166,11 +8172,35 @@ void handleHyprlandEvent(App& app, const std::string& line) {
     app.hyprDirty = true;
 }
 
+void checkHiddenOutputs(App& app) {
+    app.outputCheckDue.reset();
+    if (app.screenLocked) {  // not under the session lock: later
+        app.outputCheckDue = Clock::now() + kOutputCheckDelay;
+        return;
+    }
+    std::vector<std::string> visible;
+    for (const auto& output : app.outputs) visible.push_back(output->name);
+    const std::vector<std::string> hidden =
+        hiddenMonitors(parseMonitorsJson(hyprlandRequest(app.paths.runtimeDir, "j/monitors all")), visible);
+    std::erase_if(app.repairedOutputs, [&](const std::string& name) {
+        return std::find(visible.begin(), visible.end(), name) != visible.end();
+    });
+    for (const std::string& name : hidden) {
+        if (std::find(app.repairedOutputs.begin(), app.repairedOutputs.end(), name) != app.repairedOutputs.end()) continue;
+        const std::string command = monitorRepairCommand(name);
+        if (command.empty()) continue;
+        app.repairedOutputs.push_back(name);
+        spawnDetached({"bash", "-c", command});
+        return;  // one at a time: its reload schedules the next look
+    }
+}
+
 void connectHyprland(App& app) {
     app.hyprEventsFd = connectHyprlandEvents(app.paths.runtimeDir);
     app.hyprBuffer.clear();
     if (app.hyprEventsFd >= 0) {
         app.hyprDirty = true;
+        app.outputCheckDue = Clock::now() + kOutputCheckDelay;
         readAnimationsEnabled(app);
         refreshXkbDevices(app);
     }
@@ -9659,6 +9689,7 @@ int main(int argc, char** argv) {
         app.config.flushDue(now);  // Config.qml readWriteDelay
         app.persistent.flushDue(now);
         if (app.hyprSettingsDue && now >= *app.hyprSettingsDue) writeHyprSettings(app);
+        if (app.outputCheckDue && now >= *app.outputCheckDue) checkHiddenOutputs(app);
 
         // DateTime.qml clock: minute precision unless time.secondPrecision.
         const auto systemNow = std::chrono::system_clock::now();
@@ -9826,6 +9857,10 @@ int main(int argc, char** argv) {
         consider(app.bus.timeoutMs(now));
         if (app.mpris) consider(app.mpris->timeoutMs(now));
         consider(app.persistent.waitMs(now));
+        if (app.outputCheckDue) {
+            consider(static_cast<int>(std::max<long long>(
+                0, std::chrono::duration_cast<std::chrono::milliseconds>(*app.outputCheckDue - now).count() + 1)));
+        }
         if (app.hyprSettingsDue) {
             consider(static_cast<int>(std::max<long long>(
                 0, std::chrono::duration_cast<std::chrono::milliseconds>(*app.hyprSettingsDue - now).count() + 1)));

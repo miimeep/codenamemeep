@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <cstdlib>
 #include <map>
 #include <sstream>
 #include <system_error>
@@ -188,6 +189,46 @@ json monitorRuleJson(const MonitorRule& r) {
     if (!r.mirror.empty()) out["mirror"] = r.mirror;
     return out;
 }
+
+std::vector<std::string> hiddenMonitors(const std::vector<MonitorInfo>& monitors, const std::vector<std::string>& visible) {
+    std::vector<std::string> out;
+    for (const MonitorInfo& m : monitors) {
+        if (m.disabled || !m.mirrorOf.empty() || m.name == "FALLBACK") continue;
+        if (std::find(visible.begin(), visible.end(), m.name) == visible.end()) out.push_back(m.name);
+    }
+    return out;
+}
+
+std::string monitorRepairCommand(const std::string& output) {
+    if (!validMonitorName(output)) return {};
+    return "hyprctl eval 'hl.monitor({ output = \"" + output + "\", disabled = true })' && sleep 1 && hyprctl reload";
+}
+
+namespace {
+
+double refreshOf(const std::string& mode) {
+    const size_t at = mode.find('@');
+    return at == std::string::npos ? 0 : std::strtod(mode.c_str() + at + 1, nullptr);
+}
+
+// A mirror repaints at its source's rate. Both show the same picture, so let the
+// faster of a pair be the source: cloning a 60 Hz panel onto a 144 Hz screen
+// would otherwise hold that screen at 60.
+void sourceFromFastest(std::vector<MonitorRule>& rules) {
+    for (MonitorRule& copy : rules) {
+        if (copy.disabled || copy.mirror.empty()) continue;
+        const auto clones = std::count_if(rules.begin(), rules.end(), [&](const MonitorRule& r) { return r.mirror == copy.mirror; });
+        for (MonitorRule& source : rules) {
+            if (source.output != copy.mirror || source.disabled || !source.mirror.empty() || clones != 1) continue;
+            if (refreshOf(copy.mode) <= refreshOf(source.mode) + 1) continue;
+            source.mirror = copy.output;
+            copy.mirror.clear();
+            break;
+        }
+    }
+}
+
+}  // namespace
 
 std::string MonitorInfo::currentMode() const {
     char buf[64];
@@ -508,7 +549,9 @@ std::string renderHyprSettings(const SettingsStore& config, const XkbNames* name
 
     // Displays.
     bool monitorHeader = false;
-    for (const MonitorRule& r : monitorRules(config)) {
+    std::vector<MonitorRule> rules = monitorRules(config);
+    sourceFromFastest(rules);
+    for (const MonitorRule& r : rules) {
         if (!validMonitorName(r.output)) continue;
         if (!monitorHeader) {
             lua << "\n";

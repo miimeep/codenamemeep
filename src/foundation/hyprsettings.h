@@ -78,6 +78,14 @@ struct MonitorInfo {
 };
 std::vector<MonitorInfo> parseMonitorsJson(const std::string& text);
 
+// Outputs that are on and show their own picture, yet apps were never told of
+// (`visible` holds the wl_output names). Hyprland leaves an output like that
+// after it started out as a mirror: nothing can draw on it, and everything else
+// runs at the refresh rate of the outputs that remain.
+std::vector<std::string> hiddenMonitors(const std::vector<MonitorInfo>& monitors, const std::vector<std::string>& visible);
+// Off and on again, which brings the wl_output back. Empty for a bad name.
+std::string monitorRepairCommand(const std::string& output);
+
 // `hyprctl -j binds`: the keys as text and what the bind says it does.
 struct BindInfo {
     std::string keys;  // "SUPER + SHIFT + E"

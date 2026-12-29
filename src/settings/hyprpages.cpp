@@ -750,6 +750,7 @@ private:
              showIf(formPlainRow({keepButton, revertButton}), pending),
              dynamicText(env_, [this] { return countdown(); }, false),
              formHint(tr_("Unless kept within 15 s, applied settings go back on their own.")),
+             formHint(tr_("A clone runs at the rate of the faster of the two displays.")),
              formHint(tr_("Saved in ~/.config/hypr/codenamemeep/settings.lua (after monitors.lua)."))}));
         return page;
     }

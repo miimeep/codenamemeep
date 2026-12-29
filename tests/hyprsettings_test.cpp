@@ -134,6 +134,17 @@ void testCursorMonitorsBinds() {
     const std::vector<MonitorInfo> infos = parseMonitorsJson(
         R"J([{"id": 0, "name": "eDP-1", "mirrorOf": "none"}, {"id": 1, "name": "HDMI-A-1", "mirrorOf": "0"}])J");
     CHECK(infos.size() == 2 && infos[0].mirrorOf.empty() && infos[1].mirrorOf == "eDP-1");
+    const std::string fast = renderHyprSettings(store(R"J({"hyprland": {"monitors": [
+        {"output": "eDP-1", "mode": "1920x1080@60.03"},
+        {"output": "HDMI-A-1", "mode": "1920x1080@143.86", "mirror": "eDP-1"}]}})J"));
+    CHECK(contains(fast, "output = \"eDP-1\", mode = \"1920x1080@60.03\", position = \"auto\", scale = 1, mirror = \"HDMI-A-1\""));
+    CHECK(!contains(fast, "mirror = \"eDP-1\""));
+    const std::vector<MonitorInfo> some = parseMonitorsJson(
+        R"J([{"id": 0, "name": "eDP-1", "disabled": true}, {"id": 1, "name": "HDMI-A-1"}, {"id": 2, "name": "DP-1", "mirrorOf": "1"}])J");
+    CHECK(hiddenMonitors(some, {}) == std::vector<std::string>{"HDMI-A-1"});
+    CHECK(hiddenMonitors(some, {"HDMI-A-1"}).empty());
+    CHECK(monitorRepairCommand("HDMI-A-1").find("output = \"HDMI-A-1\", disabled = true") != std::string::npos);
+    CHECK(monitorRepairCommand("x'; rm").empty());
     CHECK(monitorLines(mon).size() > 0 && monitorLines(mon) == monitorLines(mon + "hl.bind(\"x\")\n"));
     CHECK(monitorLines(renderHyprSettings(store("{}"))).empty());
     CHECK(validMode("1920x1080@143.98") && validMode("1920x1080") && validMode("preferred"));
