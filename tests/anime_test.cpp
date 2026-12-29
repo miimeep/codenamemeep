@@ -76,7 +76,7 @@ void testTextChanged() {
     CHECK(change.action == AnimeTextChange::Action::Debounce);
 
     change = animeTextChanged("/", translation);
-    CHECK(change.action == AnimeTextChange::Action::Set && change.suggestions.size() == 6);
+    CHECK(change.action == AnimeTextChange::Action::Set && change.suggestions.size() == 7);
     CHECK(change.suggestions[0].name == "/mode" && change.suggestions[0].description == "Set the current API provider");
     change = animeTextChanged("/c", translation);
     CHECK(change.suggestions.size() == 1 && change.suggestions[0].name == "/clear");
@@ -264,7 +264,7 @@ void testTab() {
     // Typing a command shows suggestions; Down/Tab accept them.
     KeyModifiers none;
     for (char c : std::string("/")) tab.key(c, std::string(1, c), none);
-    CHECK(tab.input().text() == "/" && tab.suggestions().size() == 6);
+    CHECK(tab.input().text() == "/" && tab.suggestions().size() == 7);
     CHECK(tab.contentRect().bottom() < input.y - 4);  // description + suggestions take room
     CHECK(tab.key(XKB_KEY_Down, "", none) && tab.selectedSuggestion() == 1);
     CHECK(tab.key(XKB_KEY_Up, "", none) && tab.selectedSuggestion() == 0);

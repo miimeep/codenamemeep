@@ -34,6 +34,7 @@ struct BooruImage {
     std::string fileExt;
     std::string source;
     std::string character;  // Zerochan only
+    std::string provider;   // favourites only: where the post came from
 };
 
 // BooruResponseData.
@@ -94,6 +95,11 @@ public:
     void setGelbooruApiKey(const std::string& keyString);
     void clearResponses();
     void addSystemMessage(const std::string& message);
+    // Favourites: kept in the persistent state (booru.favorites), newest first,
+    // told apart by their file URL. /favorites lists them.
+    bool isFavorite(const std::string& fileUrl) const;
+    void toggleFavorite(const std::string& provider, const BooruImage& image);
+    void showFavorites();
     void makeRequest(const std::vector<std::string>& tags, bool nsfw, int limit, int page);
     void triggerTagSearch(const std::string& query);
     std::string failMessage() const;

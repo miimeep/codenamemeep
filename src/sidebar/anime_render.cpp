@@ -21,6 +21,7 @@ enum AnimeFx : unsigned {
     kFxNextPage,       // a: response
     kFxScrollToBottom,
     kFxImageMenu,      // a: response, b: image
+    kFxFavorite,       // a: response, b: image
     kFxMenuItem,       // a: response, b: image * 16 + row
     kFxSuggestion,     // a: suggestion
     kFxSend,
@@ -257,6 +258,18 @@ void AnimeTab::drawImage(cairo_t* cr, size_t response, size_t image, const Rect&
                      heldOn(HitKind::ImageMenuButton, response, image), pressX_, pressY_, theme);
     drawText(cr, "more_vert", materialSymbol(theme, theme.pixelSize.large, 0), button, onSurface, HAlign::Center,
              false);
+
+    // Heart button.
+    const Rect heart{button.x - 34, button.y, 30, 30};
+    const bool favorite = env_.booru.isFavorite(data.fileUrl);
+    fx_.rippleButton(cr, fxKey(kFxFavorite, response, image), heart, 15, rest,
+                     hovered(HitKind::FavoriteButton, response, image)
+                         ? Color::transparentize(Color::mix(surface, onSurface, 0.8), 0.2)
+                         : rest,
+                     Color::transparentize(Color::mix(surface, onSurface, 0.6), 0.1),
+                     heldOn(HitKind::FavoriteButton, response, image), pressX_, pressY_, theme);
+    drawText(cr, "favorite", materialSymbol(theme, theme.pixelSize.large, favorite ? 1 : 0), heart,
+             favorite ? m3("m3primary") : onSurface, HAlign::Center, false);
 }
 
 void AnimeTab::drawMenus(cairo_t* cr) {
@@ -490,28 +503,28 @@ void AnimeTab::drawInput(cairo_t* cr) {
 // ------------------------------------------------------------------ tooltip
 
 std::string AnimeTab::tooltipText() const {
-    if (!pointerInside_ || drag_ != Drag::None) return {};
-    if (hover_.kind == HitKind::Indicator) {
-        const BooruProvider* provider = findBooruProvider(env_.booru.currentProvider());
-        std::string text = env_.translation.tr("Current API endpoint: %1\nSet it with %2mode PROVIDER");
-        const size_t a = text.find("%1");
-        if (a != std::string::npos) text.replace(a, 2, provider ? provider->url : std::string{});
-        const size_t b = text.find("%2");
-        if (b != std::string::npos) text.replace(b, 2, "/");
-        return text;
-    }
-    if (hover_.kind == HitKind::Image || hover_.kind == HitKind::ImageMenuButton) {
+    // An image's tags, asked for with a right click.
+    if (tagsShown_) {
+        const auto [r, i] = *tagsShown_;
         const auto& responses = env_.booru.responses();
-        if (hover_.response < responses.size() && hover_.index < responses[hover_.response].images.size()) {
-            return animeWordWrap(responses[hover_.response].images[hover_.index].tags, 50);
+        if (r < responses.size() && i < responses[r].images.size()) {
+            return animeWordWrap(responses[r].images[i].tags, 50);
         }
+        return {};
     }
-    return {};
+    if (!pointerInside_ || drag_ != Drag::None || hover_.kind != HitKind::Indicator) return {};
+    const BooruProvider* provider = findBooruProvider(env_.booru.currentProvider());
+    std::string text = env_.translation.tr("Current API endpoint: %1\nSet it with %2mode PROVIDER");
+    const size_t a = text.find("%1");
+    if (a != std::string::npos) text.replace(a, 2, provider ? provider->url : std::string{});
+    const size_t b = text.find("%2");
+    if (b != std::string::npos) text.replace(b, 2, "/");
+    return text;
 }
 
 Rect AnimeTab::tooltipAnchor() const {
-    if (hover_.kind == HitKind::Indicator) return indicator_;
-    return imageRect(hover_.response, hover_.index);
+    if (tagsShown_) return imageRect(tagsShown_->first, tagsShown_->second);
+    return indicator_;
 }
 
 void AnimeTab::drawTooltip(cairo_t* cr) {

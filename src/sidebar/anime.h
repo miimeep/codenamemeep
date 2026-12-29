@@ -200,6 +200,7 @@ public:
         Message,
         Image,
         ImageMenuButton,
+        FavoriteButton,
         MenuItem,
         NextPage,
         ScrollToBottom,
@@ -344,6 +345,7 @@ private:
     std::optional<AnimeScroll> restore_;  // until the first layout
     std::vector<double> tagScroll_;  // per response
     std::set<std::pair<size_t, size_t>> openMenus_;
+    std::optional<std::pair<size_t, size_t>> tagsShown_;  // right-clicked image: its tags
 
     // Input and suggestions.
     TextEdit input_;

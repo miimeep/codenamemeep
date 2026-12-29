@@ -1,6 +1,7 @@
 #include "services/booru.h"
 
 #include <algorithm>
+#include <utility>
 #include <charconv>
 #include <climits>
 #include <cmath>
@@ -517,6 +518,76 @@ void BooruService::addSystemMessage(const std::string& message) {
     changed();
 }
 
+bool BooruService::isFavorite(const std::string& fileUrl) const {
+    const json* list = std::as_const(persistent_).find("booru.favorites");
+    if (!list || !list->is_array() || fileUrl.empty()) return false;
+    return std::any_of(list->begin(), list->end(), [&](const json& entry) {
+        return entry.is_object() && entry.value("fileUrl", std::string()) == fileUrl;
+    });
+}
+
+void BooruService::toggleFavorite(const std::string& provider, const BooruImage& image) {
+    if (image.fileUrl.empty()) return;
+    const bool remove = isFavorite(image.fileUrl);
+    json next = json::array();
+    if (!remove) {
+        next.push_back({{"provider", image.provider.empty() ? provider : image.provider}, {"id", image.id},
+                        {"width", image.width}, {"height", image.height}, {"aspectRatio", image.aspectRatio},
+                        {"tags", image.tags}, {"rating", image.rating}, {"isNsfw", image.isNsfw}, {"md5", image.md5},
+                        {"previewUrl", image.previewUrl}, {"sampleUrl", image.sampleUrl}, {"fileUrl", image.fileUrl},
+                        {"fileExt", image.fileExt}, {"source", image.source}});
+    }
+    if (const json* list = std::as_const(persistent_).find("booru.favorites"); list && list->is_array()) {
+        for (const json& entry : *list) {
+            if (!entry.is_object() || entry.value("fileUrl", std::string()) == image.fileUrl) continue;
+            next.push_back(entry);
+        }
+    }
+    persistent_.set("booru.favorites", next);
+}
+
+void BooruService::showFavorites() {
+    const bool nsfw = persistent_.getBool("booru.allowNsfw", false);
+    BooruResponse response{"favorites", {}, -1, {}, ""};
+    size_t hidden = 0;
+    if (const json* list = std::as_const(persistent_).find("booru.favorites"); list && list->is_array()) {
+        for (const json& entry : *list) {
+            if (!entry.is_object()) continue;
+            const auto text = [&](const char* key) {
+                const auto it = entry.find(key);
+                return it != entry.end() && it->is_string() ? it->get<std::string>() : std::string();
+            };
+            const auto number = [&](const char* key) {
+                const auto it = entry.find(key);
+                return it != entry.end() && it->is_number() ? it->get<double>() : 0.0;
+            };
+            BooruImage image;
+            image.id = text("id");
+            image.width = number("width");
+            image.height = number("height");
+            image.aspectRatio = number("aspectRatio");
+            image.tags = text("tags");
+            image.rating = text("rating");
+            image.isNsfw = entry.value("isNsfw", false);
+            image.md5 = text("md5");
+            image.previewUrl = text("previewUrl");
+            image.sampleUrl = text("sampleUrl");
+            image.fileUrl = text("fileUrl");
+            image.fileExt = text("fileExt");
+            image.source = text("source");
+            image.provider = text("provider");
+            // Gelbooru's mapping flags even its "general" posts (rating "s") as
+            // NSFW, so the rating has the last word.
+            if (image.isNsfw && image.rating != "s" && !nsfw) ++hidden;
+            else response.images.push_back(std::move(image));
+        }
+    }
+    if (hidden) response.message = translation_.tr("NSFW favourites are hidden while NSFW is off.");
+    else if (response.images.empty()) response.message = translation_.tr("No favourites yet. Press the heart on an image.");
+    responses_.push_back(std::move(response));
+    changed();
+}
+
 void BooruService::makeRequest(const std::vector<std::string>& tags, bool nsfw, int limit, int page) {
     const std::string provider = currentProvider();
     Pending pending;
@@ -586,6 +657,8 @@ void BooruService::handleInput(const std::string& text) {
             if (!args.empty()) setProvider(args[0]);  // undefined.toLowerCase() throws: nothing happens
         } else if (command == "clear") {
             clearResponses();
+        } else if (command == "favorites") {
+            showFavorites();
         } else if (command == "next") {
             if (!responses_.empty()) {
                 const BooruResponse& last = responses_.back();

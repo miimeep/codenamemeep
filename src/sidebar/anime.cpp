@@ -32,7 +32,7 @@ constexpr int kBlinkMs = 500;                 // QStyleHints::cursorFlashTime / 
 constexpr int kBlinkStopMs = 10000;           // stop waking up for the caret after 10 s idle
 constexpr double kWheelStep = 875.0 * 875.0 / (2 * 1500.0);  // Flickable wheel flick: v = maxFlickVelocity / 4
 
-const char* const kCommandNames[] = {"mode", "clear", "next", "safe", "lewd", "key"};
+const char* const kCommandNames[] = {"mode", "clear", "next", "safe", "lewd", "key", "favorites"};
 const char* const kCommandDescriptions[] = {
     "Set the current API provider",
     "Clear the current list of images",
@@ -40,6 +40,7 @@ const char* const kCommandDescriptions[] = {
     "Disable NSFW content",
     "Allow NSFW content",
     "Set Gelbooru API key (e.g., &api_key=...&user_id=...)",
+    "Show your favourite images",
 };
 
 bool isSpace(char c) {
@@ -418,6 +419,7 @@ TextSize AnimeTab::measureWrapped(const std::string& text, const TextStyle& styl
 
 std::string AnimeTab::providerName(const std::string& key) const {
     if (key == "system") return env_.translation.tr("System");
+    if (key == "favorites") return env_.translation.tr("Favourites");
     const BooruProvider* provider = findBooruProvider(key);
     return provider ? provider->name : key;
 }
@@ -824,18 +826,18 @@ void AnimeTab::requestPreviews() {
         const Rect card = cardRect(r);
         if (card.bottom() < top || card.y > bottom) continue;
         const BooruResponse& response = responses[r];
-        PreviewStore::Source source;
-        if (response.provider == "gelbooru") {  // curlDownload
-            const BooruProvider* p = findBooruProvider(response.provider);
-            source.referer = p ? p->url : std::string{};
-        }
-        // BooruImage's own curl for the manual providers; Qt's network stack otherwise.
-        source.userAgent = manualDownloadProvider(response.provider) ? std::string{} : std::string("Mozilla/5.0");
         for (size_t i = 0; i < cards_[r].images.size() && i < response.images.size(); ++i) {
             const Rect img = imageRect(r, i);
             if (img.bottom() < top || img.y > bottom) continue;
             const BooruImage& image = response.images[i];
-            source.urls.clear();
+            const std::string& origin = image.provider.empty() ? response.provider : image.provider;
+            PreviewStore::Source source;
+            if (origin == "gelbooru") {  // curlDownload
+                const BooruProvider* p = findBooruProvider(origin);
+                source.referer = p ? p->url : std::string{};
+            }
+            // BooruImage's own curl for the manual providers; Qt's network stack otherwise.
+            source.userAgent = manualDownloadProvider(origin) ? std::string{} : std::string("Mozilla/5.0");
             if (!image.previewUrl.empty()) source.urls.push_back(image.previewUrl);
             if (!image.sampleUrl.empty() && image.sampleUrl != image.previewUrl) source.urls.push_back(image.sampleUrl);
             env_.previews.request(cards_[r].images[i].fileName, source);
@@ -1051,6 +1053,7 @@ void AnimeTab::responsesChanged() {
     }
     if (responses.empty()) {
         openMenus_.clear();
+        tagsShown_.reset();
         tagScroll_.clear();
         env_.previews.cancelDownloads();
         env_.previews.dropDecoded();  // /clear frees every decoded preview
@@ -1162,6 +1165,8 @@ AnimeTab::Hit AnimeTab::hitTest(double x, double y) const {
                 const double margin = std::max(box.radius - 15, 8.0);
                 const Rect menuButton{box.rect.right() - margin - 30, box.rect.y + margin, 30, 30};
                 if (menuButton.contains(lx, ly)) return {HitKind::ImageMenuButton, r, i};
+                const Rect heart{menuButton.x - 34, menuButton.y, 30, 30};
+                if (heart.contains(lx, ly)) return {HitKind::FavoriteButton, r, i};
                 return {HitKind::Image, r, i};
             }
             if (c.hasPage && c.nextPage.contains(lx, ly)) return {HitKind::NextPage, r};
@@ -1206,7 +1211,8 @@ void AnimeTab::pointerMotion(double x, double y) {
     if (pressActive_ && drag_ == Drag::None && (pressed_.kind == HitKind::List || pressed_.kind == HitKind::TagButton
                                                 || pressed_.kind == HitKind::Image || pressed_.kind == HitKind::Message
                                                 || pressed_.kind == HitKind::NextPage
-                                                || pressed_.kind == HitKind::ImageMenuButton)) {
+                                                || pressed_.kind == HitKind::ImageMenuButton
+                                                || pressed_.kind == HitKind::FavoriteButton)) {
         // Flickable steals the press once it moves past the drag threshold.
         const double dx = x - pressX_;
         const double dy = y - pressY_;
@@ -1277,7 +1283,19 @@ void AnimeTab::pointerLeave() {
 
 void AnimeTab::pointerButton(double x, double y, uint32_t button, bool pressed) {
     if (pressed) {
+        if (button == BTN_RIGHT) {
+            pointerMotion(x, y);
+            const Hit hit = hitTest(x, y);
+            const bool onImage = hit.kind == HitKind::Image || hit.kind == HitKind::ImageMenuButton
+                              || hit.kind == HitKind::FavoriteButton;
+            const auto key = std::make_pair(hit.response, hit.index);
+            if (onImage && tagsShown_ != key) tagsShown_ = key;
+            else tagsShown_.reset();
+            host_.redraw();
+            return;
+        }
         if (button != BTN_LEFT) return;
+        tagsShown_.reset();
         pointerMotion(x, y);
         pressed_ = hitTest(x, y);
         pressActive_ = true;
@@ -1346,6 +1364,7 @@ void AnimeTab::pointerButton(double x, double y, uint32_t button, bool pressed) 
 
 void AnimeTab::scroll(double dx, double dy, bool wheel) {
     if (!content_.contains(pointerX_, pointerY_) || drag_ != Drag::None) return;
+    tagsShown_.reset();
     const Hit hit = hitTest(pointerX_, pointerY_);
     if (dx != 0 && hit.response < cards_.size() && (hit.kind == HitKind::TagButton || hit.kind == HitKind::List)) {
         const Card& card = cards_[hit.response];
@@ -1434,6 +1453,13 @@ void AnimeTab::activate(const Hit& hit, double x, double y) {
             if (!openMenus_.erase(key)) openMenus_.insert(key);
             break;
         }
+        case HitKind::FavoriteButton: {
+            const auto& responses = env_.booru.responses();
+            if (hit.response < responses.size() && hit.index < responses[hit.response].images.size()) {
+                env_.booru.toggleFavorite(responses[hit.response].provider, responses[hit.response].images[hit.index]);
+            }
+            break;
+        }
         case HitKind::MenuItem:
             openMenus_.erase({hit.response, hit.index});
             menuAction(hit.response, hit.index, static_cast<int>(hit.sub));
@@ -1456,6 +1482,7 @@ void AnimeTab::imageClicked(size_t response, size_t image) {
     if (response >= responses.size() || image >= responses[response].images.size()) return;
     const BooruResponse& r = responses[response];
     const BooruImage& data = r.images[image];
+    const std::string& origin = data.provider.empty() ? r.provider : data.provider;
     if (!isWebUrl(data.fileUrl)) return;
     if (animeIsVideo(data.fileExt)) {
         std::string url = data.fileUrl;
@@ -1465,8 +1492,8 @@ void AnimeTab::imageClicked(size_t response, size_t image) {
         host_.spawn({"mpv", url});
         return;
     }
-    const BooruProvider* provider = findBooruProvider(r.provider);
-    const std::string referer = r.provider == "gelbooru" && provider ? provider->url : std::string{};
+    const BooruProvider* provider = findBooruProvider(origin);
+    const std::string referer = origin == "gelbooru" && provider ? provider->url : std::string{};
     // curl -sSL file_url [-H Referer] | swappy -f -   (arguments passed positionally, never spliced)
     std::string script = "curl -sSL --proto '=http,https' --proto-redir '=http,https' "
                          "--max-time 120 --max-filesize 268435456 \"$1\"";
@@ -1489,7 +1516,7 @@ void AnimeTab::menuAction(size_t response, size_t image, int action) {
             break;
         case 2: {
             if (!isWebUrl(data.fileUrl)) break;
-            const BooruProvider* provider = findBooruProvider(r.provider);
+            const BooruProvider* provider = findBooruProvider(data.provider.empty() ? r.provider : data.provider);
             const std::string target = data.isNsfw ? env_.nsfwDownloadDir : env_.downloadDir;
             const std::string fileName = booruPreviewFileName(data.fileUrl);
             // mkdir -p target && curl file_url -H Referer -o target/fileName && notify-send ...

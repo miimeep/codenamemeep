@@ -235,7 +235,35 @@ void testService() {
 
 }  // namespace
 
+void testFavorites() {
+    SettingsStore config, persistent;
+    Translation translation;
+    BooruService booru(config, persistent, translation);
+    BooruImage safe;
+    safe.fileUrl = "https://example.org/a.png";
+    safe.tags = "one two";
+    safe.rating = "s";
+    safe.isNsfw = true;  // as Gelbooru's general posts arrive
+    BooruImage lewd;
+    lewd.fileUrl = "https://example.org/b.png";
+    lewd.isNsfw = true;
+    booru.toggleFavorite("gelbooru", safe);
+    booru.toggleFavorite("yandere", lewd);
+    CHECK(booru.isFavorite(safe.fileUrl) && booru.isFavorite(lewd.fileUrl));
+    booru.handleInput("/favorites");
+    const BooruResponse& shown = booru.responses().back();
+    CHECK(shown.provider == "favorites" && shown.images.size() == 1);  // NSFW is off
+    CHECK(shown.images[0].provider == "gelbooru" && shown.images[0].tags == "one two");
+    persistent.set("booru.allowNsfw", true);
+    booru.showFavorites();
+    CHECK(booru.responses().back().images.size() == 2);
+    CHECK(booru.responses().back().images[0].fileUrl == lewd.fileUrl);  // newest first
+    booru.toggleFavorite("favorites", booru.responses().back().images[1]);
+    CHECK(!booru.isFavorite(safe.fileUrl) && booru.isFavorite(lewd.fileUrl));
+}
+
 int main() {
+    testFavorites();
     testProviders();
     testEncoding();
     testRequestUrls();
