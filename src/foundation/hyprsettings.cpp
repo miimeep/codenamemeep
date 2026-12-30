@@ -228,6 +228,70 @@ void sourceFromFastest(std::vector<MonitorRule>& rules) {
     }
 }
 
+// The screen a laptop (or all-in-one) is built with.
+bool builtInPanel(const std::string& output) {
+    return output.starts_with("eDP") || output.starts_with("LVDS") || output.starts_with("DSI");
+}
+
+std::string monitorLua(const MonitorRule& r) {
+    std::ostringstream lua;
+    if (r.disabled) {
+        lua << "hl.monitor({ output = " << luaQuote(r.output) << ", disabled = true })";
+        return lua.str();
+    }
+    const std::string mode = validMode(r.mode) ? r.mode : "preferred";
+    const std::string position = validPosition(r.position) ? r.position : "auto";
+    const double scale = std::isfinite(r.scale) ? std::clamp(r.scale, 0.25, 4.0) : 1.0;
+    lua << "hl.monitor({ output = " << luaQuote(r.output) << ", mode = " << luaQuote(mode)
+        << ", position = " << luaQuote(position) << ", scale = " << numberText(scale);
+    if (r.transform > 0 && r.transform <= 7) lua << ", transform = " << r.transform;
+    if (r.mirror != r.output && validMonitorName(r.mirror)) lua << ", mirror = " << luaQuote(r.mirror);
+    lua << " })";
+    return lua.str();
+}
+
+// A rule that turns the built-in screen off (or into a copy) holds only while
+// another screen is plugged in: unplugged, the laptop would be left dark.
+std::string panelGuardLua(const MonitorRule& r) {
+    MonitorRule alone = r;
+    alone.disabled = false;
+    alone.mirror.clear();
+    alone.position = "auto";
+    if (r.disabled) alone.mode = "preferred";
+    return "\n-- " + r.output + " is off or a copy only while another screen is plugged in.\n"
+           "do\n"
+           "    local function plugged()\n"
+           "        for card = 0, 9 do\n"
+           "            for _, kind in ipairs({ \"HDMI-A\", \"HDMI-B\", \"DP\", \"DVI-D\", \"DVI-I\", \"VGA\" }) do\n"
+           "                for n = 1, 8 do\n"
+           "                    local f = io.open(\"/sys/class/drm/card\" .. card .. \"-\" .. kind .. \"-\" .. n .. \"/status\", \"r\")\n"
+           "                    if f then\n"
+           "                        local status = f:read(\"l\")\n"
+           "                        f:close()\n"
+           "                        if status == \"connected\" then return true end\n"
+           "                    end\n"
+           "                end\n"
+           "            end\n"
+           "        end\n"
+           "        return false\n"
+           "    end\n"
+           "    local last\n"
+           "    local function apply()\n"
+           "        local other = plugged()\n"
+           "        if other == last then return end\n"
+           "        last = other\n"
+           "        if other then\n"
+           "            " + monitorLua(r) + "\n"
+           "        else\n"
+           "            " + monitorLua(alone) + "\n"
+           "        end\n"
+           "    end\n"
+           "    apply()\n"
+           "    hl.on(\"monitor.added\", apply)\n"
+           "    hl.on(\"monitor.removed\", apply)\n"
+           "end\n";
+}
+
 }  // namespace
 
 std::string MonitorInfo::currentMode() const {
@@ -485,7 +549,10 @@ std::string monitorLines(const std::string& settingsLua) {
     std::istringstream lines(settingsLua);
     std::string line;
     while (std::getline(lines, line)) {
-        if (line.compare(0, 11, "hl.monitor(") == 0) out += line + "\n";
+        // Indented ones too: the laptop screen's rules sit inside a function.
+        if (const size_t at = line.find_first_not_of(' '); at != std::string::npos && line.compare(at, 11, "hl.monitor(") == 0) {
+            out += line + "\n";
+        }
     }
     return out;
 }
@@ -551,25 +618,20 @@ std::string renderHyprSettings(const SettingsStore& config, const XkbNames* name
     bool monitorHeader = false;
     std::vector<MonitorRule> rules = monitorRules(config);
     sourceFromFastest(rules);
+    std::vector<const MonitorRule*> panels;  // built-in ones that are off or a copy
     for (const MonitorRule& r : rules) {
         if (!validMonitorName(r.output)) continue;
+        if (builtInPanel(r.output) && (r.disabled || !r.mirror.empty())) {
+            panels.push_back(&r);
+            continue;
+        }
         if (!monitorHeader) {
             lua << "\n";
             monitorHeader = true;
         }
-        if (r.disabled) {
-            lua << "hl.monitor({ output = " << luaQuote(r.output) << ", disabled = true })\n";
-            continue;
-        }
-        const std::string mode = validMode(r.mode) ? r.mode : "preferred";
-        const std::string position = validPosition(r.position) ? r.position : "auto";
-        const double scale = std::isfinite(r.scale) ? std::clamp(r.scale, 0.25, 4.0) : 1.0;
-        lua << "hl.monitor({ output = " << luaQuote(r.output) << ", mode = " << luaQuote(mode)
-            << ", position = " << luaQuote(position) << ", scale = " << numberText(scale);
-        if (r.transform > 0 && r.transform <= 7) lua << ", transform = " << r.transform;
-        if (r.mirror != r.output && validMonitorName(r.mirror)) lua << ", mirror = " << luaQuote(r.mirror);
-        lua << " })\n";
+        lua << monitorLua(r) << "\n";
     }
+    for (const MonitorRule* r : panels) lua << panelGuardLua(*r);
 
     // Keybinds.
     bool bindHeader = false;

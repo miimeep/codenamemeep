@@ -145,6 +145,13 @@ void testCursorMonitorsBinds() {
     CHECK(hiddenMonitors(some, {"HDMI-A-1"}).empty());
     CHECK(monitorRepairCommand("HDMI-A-1").find("output = \"HDMI-A-1\", disabled = true") != std::string::npos);
     CHECK(monitorRepairCommand("x'; rm").empty());
+    const std::string guarded = renderHyprSettings(store(R"J({"hyprland": {"monitors": [
+        {"output": "eDP-1", "disabled": true}, {"output": "HDMI-A-1", "mode": "1920x1080"}]}})J"));
+    CHECK(contains(guarded, "hl.monitor({ output = \"eDP-1\", disabled = true })"));
+    CHECK(contains(guarded, "hl.monitor({ output = \"eDP-1\", mode = \"preferred\", position = \"auto\", scale = 1 })"));
+    CHECK(contains(guarded, "hl.on(\"monitor.removed\", apply)"));
+    CHECK(luaParses(guarded));
+    CHECK(contains(monitorLines(guarded), "disabled = true") && contains(monitorLines(guarded), "HDMI-A-1"));
     CHECK(monitorLines(mon).size() > 0 && monitorLines(mon) == monitorLines(mon + "hl.bind(\"x\")\n"));
     CHECK(monitorLines(renderHyprSettings(store("{}"))).empty());
     CHECK(validMode("1920x1080@143.98") && validMode("1920x1080") && validMode("preferred"));
